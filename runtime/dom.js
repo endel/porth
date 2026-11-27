@@ -233,7 +233,7 @@ export class HTMLElement extends DOMNode {
   getAnimations() { return []; }
   insertAdjacentElement(position, element) { return this.appendChild(element); }
   insertAdjacentHTML() {}
-  // <video> and <audio>: nothing plays yet, and no format claims to
+  // <video>: nothing plays, and no format claims to
   canPlayType() { return ''; }
   play() { return Promise.resolve(); }
   pause() {}
@@ -254,6 +254,9 @@ export class HTMLElement extends DOMNode {
 
 // which element a pointer is captured by, if any
 export const pointerCapture = { target: null };
+
+// elements another module makes, by tag: audio by the audio module
+export const elementFactories = {};
 
 // canvas contexts are registered by type: webgl2 by the webgl module, 2d by canvas2d
 export const contextFactories = {};
@@ -352,6 +355,7 @@ class Document extends DOMNode {
     const tag = String(tagName).toLowerCase();
     if (tag === 'canvas') return new HTMLCanvasElement();
     if (tag === 'img') return new HTMLImageElement();
+    if (elementFactories[tag]) return elementFactories[tag]();
     return new HTMLElement(tag);
   }
   createElementNS(namespace, tagName) { return this.createElement(tagName); }

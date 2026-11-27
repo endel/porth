@@ -2,6 +2,7 @@
 import { HTMLCanvasElement } from './dom.js';
 import './canvas2d.js';
 import './web.js';
+import './audio.js';
 import './frames.js';
 import { WebGL2RenderingContext } from './webgl2.js';
 import {

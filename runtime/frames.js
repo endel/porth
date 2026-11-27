@@ -5,6 +5,7 @@ import {
 import { DOMEvent, document, contextFactories, pointerCapture } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
 import { pollNetwork } from './net.js';
+import { pollAudio } from './audio.js';
 import { stats } from './stats.js';
 
 let surface = null; // the canvas drawing into the window
@@ -191,6 +192,7 @@ const tick = () => {
   }
 
   pollNetwork();
+  pollAudio();
   const queue = frameQueue, now = performance.now();
   frameQueue = [];
   lastFrameAt = now;

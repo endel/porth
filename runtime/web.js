@@ -275,7 +275,7 @@ globalThis.Node = DOMNode;
 globalThis.Element = HTMLElement;
 globalThis.Document = document.constructor;
 for (const name of [
-  'HTMLVideoElement', 'HTMLAudioElement', 'HTMLMediaElement', 'HTMLDivElement', 'HTMLSpanElement', 'HTMLInputElement', 'HTMLTextAreaElement',
+  'HTMLVideoElement', 'HTMLMediaElement', 'HTMLDivElement', 'HTMLSpanElement', 'HTMLInputElement', 'HTMLTextAreaElement',
   'HTMLSelectElement', 'HTMLButtonElement', 'HTMLAnchorElement', 'HTMLScriptElement', 'HTMLLinkElement', 'HTMLStyleElement', 'HTMLIFrameElement',
   'SVGElement', 'SVGSVGElement', 'SVGImageElement', 'DocumentFragment', 'ShadowRoot', 'NodeList', 'HTMLCollection', 'VideoFrame', 'MediaStream',
   'TextMetrics', 'Gamepad', 'Touch', 'DataTransfer', 'File', 'FileList',

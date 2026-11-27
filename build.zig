@@ -53,6 +53,9 @@ pub fn build(b: *std.Build) void {
         mod.addCSourceFile(.{ .file = b.path("platform/win32/porth_win32.c"), .flags = &.{"-O2"} });
         mod.linkSystemLibrary("advapi32", .{});
         mod.linkSystemLibrary("ws2_32", .{});
+        // the certificate store and random source quic-zig's TLS reads
+        mod.linkSystemLibrary("crypt32", .{});
+        mod.linkSystemLibrary("bcrypt", .{});
     }
     if (os != .windows) {
         // the runtime's heap arena must start on a 4GB boundary: see platform/porth_mem.c
@@ -105,9 +108,23 @@ pub fn build(b: *std.Build) void {
 
     mod.addCSourceFiles(.{
         .root = b.path("platform"),
-        .files = &.{ "porth.c", "porth_gl.c", "porth_net.c", "porth_canvas.c", "porth_mem.c" },
+        .files = &.{ "porth.c", "porth_gl.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c" },
         .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
+    // sockets and TLS: quic-zig's, behind the handles in porth_net.zig
+    const quic = b.dependency("quic", .{ .target = target, .optimize = .fast });
+    const net = b.addObject(.{
+        .name = "porth_net",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("platform/porth_net.zig"),
+            .target = target,
+            .optimize = .fast,
+            .link_libc = true,
+            .strip = release and !symbols,
+            .imports = &.{.{ .name = "quic", .module = quic.module("quic") }},
+        }),
+    });
+    mod.addObject(net);
     // the 2d canvas's rasterizer
     const plutovg = b.dependency("plutovg", .{});
     mod.addIncludePath(plutovg.path("include"));

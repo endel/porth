@@ -12,6 +12,10 @@
             .url = "https://github.com/ada-url/ada/releases/download/v4.0.0/singleheader.zip",
             .hash = "N-V-__8AAE2qEQCdZdIUkOLHqlnKMBJ2U17r1avu5QwE6dPh",
         },
+        .quic = .{
+            .url = "git+https://github.com/endel/quic-zig#820efb8c18d94e42f30c4195f7b3e1c6486f2b44",
+            .hash = "quic-0.6.0-TPyrNPzgNgA8emkJMi8FXwCCxd0NXHH0in_ugyRzmE3k",
+        },
         .plutovg = .{
             .url = "https://github.com/sammycage/plutovg/archive/refs/tags/v1.3.3.tar.gz",
             .hash = "N-V-__8AAOAzEACa-VAmXKSx6R1lSesNZgzzj5gsWw2fncQH",

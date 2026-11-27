@@ -48,13 +48,13 @@ const uint8_t *porth_read_file(const char *path, size_t *size);
 void porth_random(void *buffer, size_t size);
 
 /**
- * TCP connections, never blocking once the host name is resolved: JS polls them from its event loop.
- * porth_tcp_connect returns a handle, or -1 when the host cannot be resolved.
+ * TCP connections (platform/porth_net.zig), under TLS when secure. Only resolving the host name blocks: JS polls
+ * them from its event loop. porth_tcp_connect returns a handle, or -1 when the host cannot be reached.
  */
-int porth_tcp_connect(const char *host, int port);
-/** 0 while connecting, 1 once connected, -1 after an error or close. */
+int porth_tcp_connect(const char *host, int port, int secure);
+/** 0 while connecting or in the TLS handshake, 1 once bytes flow, -1 after an error or close. */
 int porth_tcp_state(int handle);
-/** Bytes accepted (possibly fewer than given, 0 when the socket is full), or -1 on error. */
+/** Bytes accepted (possibly fewer than given, 0 while connecting or when the socket is full), or -1 on error. */
 long porth_tcp_send(int handle, const uint8_t *bytes, size_t size);
 /** Bytes read, 0 when none are waiting, or -1 once the peer closed or the connection failed. */
 long porth_tcp_recv(int handle, uint8_t *buffer, size_t capacity);

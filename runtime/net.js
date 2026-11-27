@@ -1,5 +1,5 @@
 // the network, over the platform's TCP sockets: an HTTP/1.1 client for fetch, and WebSocket.
-// No TLS yet: http: and ws: only
+// https: and wss: run the same code over TLS, which the platform's sockets do (platform/porth_net.zig)
 import { tcpConnect, tcpSend, tcpRecv, tcpClose } from './native.js';
 import { DOMEvent, DOMEventTarget } from './dom.js';
 
@@ -33,11 +33,11 @@ export const pollNetwork = () => { if (open.size > 0) poll(); };
 
 class Connection {
   // onData(bytes) for what arrives, onClose() once, after the last data
-  constructor(host, port, onData, onClose) {
+  constructor(host, port, secure, onData, onClose) {
     this._onData = onData;
     this._onClose = onClose;
     this._pending = [];
-    this._handle = tcpConnect(host, port);
+    this._handle = tcpConnect(host, port, secure);
     this.closed = this._handle < 0;
     if (this.closed) return;
     open.add(this);
@@ -117,8 +117,8 @@ const unchunk = bytes => {
 
 /** One request on its own connection. Resolves to { status, statusText, headers: [[name, value]], body: Uint8Array }. */
 export const httpRequest = (url, method, headers, body) => new Promise((resolve, reject) => {
-  const target = parseUrl(url, { http: 80 });
-  if (target.scheme !== 'http') return reject(new TypeError(`porth: ${target.scheme}: requests are not supported yet (no TLS)`));
+  const target = parseUrl(url, { http: 80, https: 443 });
+  if (target.port === undefined) return reject(new TypeError(`porth: ${target.scheme}: requests are not supported`));
   let received = new Uint8Array(0), head = null, bodyStart = 0, done = false;
   const finish = () => {
     if (done) return;
@@ -129,7 +129,7 @@ export const httpRequest = (url, method, headers, body) => new Promise((resolve,
     debug(`${method} ${url} ${head.status} (${payload.length} bytes)`);
     resolve({ status: head.status, statusText: head.statusText, headers: head.headers, body: payload });
   };
-  const connection = new Connection(target.host, target.port, bytes => {
+  const connection = new Connection(target.host, target.port, target.scheme === 'https', bytes => {
     received = concat(received, bytes);
     if (head === null) {
       const end = indexOfHeadEnd(received);
@@ -182,14 +182,16 @@ export class WebSocket extends DOMEventTarget {
     this._fragmentOpcode = 0;
     this._events = [];
 
-    const target = parseUrl(this.url, { ws: 80, http: 80 });
-    if (target.scheme !== 'ws' && target.scheme !== 'http') {
+    const target = parseUrl(this.url, { ws: 80, http: 80, wss: 443, https: 443 });
+    if (target.port === undefined) {
       // after the constructor returns, like a failed connection
-      setTimeout(() => this._fail(`porth: ${target.scheme}: sockets are not supported yet (no TLS)`), 0);
+      setTimeout(() => this._fail(`porth: ${target.scheme}: sockets are not supported`), 0);
       return;
     }
-    this._connection = new Connection(target.host, target.port, bytes => this._receive(bytes), () => {
-      if (!this._handshaken) debug(`websocket ${this.url}: connection ended during the handshake, ${this._buffer.length} bytes in: ${decoder.decode(this._buffer.subarray(0, 120))}`);
+    const secure = target.scheme === 'wss' || target.scheme === 'https';
+    this._connection = new Connection(target.host, target.port, secure, bytes => this._receive(bytes), () => {
+      // refused, or the TLS handshake failed: an error first, as a browser reports it
+      if (!this._handshaken) return this._fail(`porth: ${this.url}: connection ended during the handshake, ${this._buffer.length} bytes in: ${decoder.decode(this._buffer.subarray(0, 120))}`);
       this._closed(1006, '');
     });
     if (this._connection.closed) {

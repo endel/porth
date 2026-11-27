@@ -150,11 +150,13 @@ export const randomFill = bytes => {
   Porffor.c`porth_random(PW_VIEW(bytes), (size_t)NUM(size));`;
 };
 
-// --- tcp: see platform/porth_net.c
+// --- tcp: see platform/porth_net.zig
 
-export const tcpConnect = (host, port) => {
+// secure: under TLS, with the host as the name its certificate must carry
+export const tcpConnect = (host, port, secure) => {
+  const flag = secure ? 1 : 0;
   let out = -1;
-  Porffor.c`{ char *h = pw_cstr(host); out = porth_tcp_connect(h, (int)NUM(port)); free(h); }`;
+  Porffor.c`{ char *h = pw_cstr(host); out = porth_tcp_connect(h, (int)NUM(port), (int)NUM(flag)); free(h); }`;
   return out;
 };
 
@@ -183,4 +185,153 @@ export const arenaBase = () => {
   let out = 0;
   Porffor.c`out = (f64)(uintptr_t)MEM;`;
   return out;
+};
+
+// --- audio: see platform/porth_audio.c
+
+Porffor.c`#include "porth_audio.h"`;
+
+export const audioOpen = () => {
+  let out = 0;
+  Porffor.c`out = porth_audio_open();`;
+  return out === 1;
+};
+
+export const audioRate = () => {
+  let out = 0;
+  Porffor.c`out = porth_audio_rate();`;
+  return out;
+};
+
+export const audioTime = () => {
+  let out = 0;
+  Porffor.c`out = porth_audio_time();`;
+  return out;
+};
+
+export const audioSuspend = on => {
+  const flag = on ? 1 : 0;
+  Porffor.c`porth_audio_suspend((int)NUM(flag));`;
+};
+
+// a buffer id for encoded bytes (ogg vorbis, mp3, wav), 0 when they are none of those
+export const audioDecode = bytes => {
+  const size = bytes.byteLength;
+  let out = 0;
+  Porffor.c`out = porth_audio_buffer_decode((const uint8_t *)PW_VIEW(bytes), (size_t)NUM(size));`;
+  return out;
+};
+
+export const audioBufferCreate = (channels, frames, rate) => {
+  let out = 0;
+  Porffor.c`out = porth_audio_buffer_create((int)NUM(channels), (int)NUM(frames), NUM(rate));`;
+  return out;
+};
+
+export const audioBufferInfo = buffer => {
+  let channels = 0, frames = 0, rate = 0;
+  Porffor.c`channels = porth_audio_buffer_channels((int)NUM(buffer)); frames = porth_audio_buffer_frames((int)NUM(buffer)); rate = porth_audio_buffer_rate((int)NUM(buffer));`;
+  return { channels, frames, rate };
+};
+
+export const audioBufferRead = (buffer, channel, samples) => {
+  const frames = samples.length;
+  Porffor.c`porth_audio_buffer_read((int)NUM(buffer), (int)NUM(channel), (float *)PW_VIEW(samples), (int)NUM(frames));`;
+};
+
+export const audioBufferWrite = (buffer, channel, samples) => {
+  const frames = samples.length;
+  Porffor.c`porth_audio_buffer_write((int)NUM(buffer), (int)NUM(channel), (const float *)PW_VIEW(samples), (int)NUM(frames));`;
+};
+
+// kind: 1 gain, 2 stereo panner, 3 buffer source, 4 oscillator, 5 media
+export const audioNode = kind => {
+  let out = 0;
+  Porffor.c`out = porth_audio_node((int)NUM(kind));`;
+  return out;
+};
+
+export const audioConnect = (from, to) => {
+  Porffor.c`porth_audio_connect((int)NUM(from), (int)NUM(to));`;
+};
+
+export const audioDisconnect = (from, to) => {
+  Porffor.c`porth_audio_disconnect((int)NUM(from), (int)NUM(to));`;
+};
+
+export const audioParam = (node, slot, op, value, when, extra) => {
+  Porffor.c`porth_audio_param((int)NUM(node), (int)NUM(slot), (int)NUM(op), NUM(value), NUM(when), NUM(extra));`;
+};
+
+export const audioParamValue = (node, slot) => {
+  let out = 0;
+  Porffor.c`out = porth_audio_param_value((int)NUM(node), (int)NUM(slot));`;
+  return out;
+};
+
+export const audioSourceBuffer = (node, buffer) => {
+  Porffor.c`porth_audio_source_buffer((int)NUM(node), (int)NUM(buffer));`;
+};
+
+export const audioSourceLoop = (node, loop, from, to) => {
+  const flag = loop ? 1 : 0;
+  Porffor.c`porth_audio_source_loop((int)NUM(node), (int)NUM(flag), NUM(from), NUM(to));`;
+};
+
+export const audioSourceStart = (node, when, offset, duration) => {
+  Porffor.c`porth_audio_source_start((int)NUM(node), NUM(when), NUM(offset), NUM(duration));`;
+};
+
+export const audioSourceStop = (node, when) => {
+  Porffor.c`porth_audio_source_stop((int)NUM(node), NUM(when));`;
+};
+
+export const audioOscillatorType = (node, shape) => {
+  Porffor.c`porth_audio_oscillator_type((int)NUM(node), (int)NUM(shape));`;
+};
+
+// the file's duration in seconds (0 unknown), -1 when the bytes aren't audio
+export const audioMediaOpen = (node, bytes) => {
+  const size = bytes.byteLength;
+  let out = -1;
+  Porffor.c`out = porth_audio_media_open((int)NUM(node), (const uint8_t *)PW_VIEW(bytes), (size_t)NUM(size));`;
+  return out;
+};
+
+export const audioMediaPlay = (node, on) => {
+  const flag = on ? 1 : 0;
+  Porffor.c`porth_audio_media_play((int)NUM(node), (int)NUM(flag));`;
+};
+
+export const audioMediaSeek = (node, seconds) => {
+  Porffor.c`porth_audio_media_seek((int)NUM(node), NUM(seconds));`;
+};
+
+export const audioMediaTime = node => {
+  let out = 0;
+  Porffor.c`out = porth_audio_media_time((int)NUM(node));`;
+  return out;
+};
+
+export const audioMediaLoop = (node, on) => {
+  const flag = on ? 1 : 0;
+  Porffor.c`porth_audio_media_loop((int)NUM(node), (int)NUM(flag));`;
+};
+
+export const audioMediaVolume = (node, volume) => {
+  Porffor.c`porth_audio_media_volume((int)NUM(node), NUM(volume));`;
+};
+
+export const audioMediaEnded = node => {
+  let out = 0;
+  Porffor.c`out = porth_audio_media_ended((int)NUM(node));`;
+  return out === 1;
+};
+
+// (id, reason, value) triples of nodes the mixer freed into out; returns how many
+export const audioCollect = out => {
+  const capacity = out.length;
+  let count = 0;
+  Porffor.c`count = porth_audio_collect((double *)PW_VIEW(out), (int)NUM(capacity));`;
+  return count;
 };
