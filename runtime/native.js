@@ -74,6 +74,11 @@ export const maxFps = () => {
   return out;
 };
 
+export const setVsync = on => {
+  const flag = on ? 1 : 0;
+  Porffor.c`porth_vsync((int)NUM(flag));`;
+};
+
 export const present = () => {
   Porffor.c`porth_present();`;
 };

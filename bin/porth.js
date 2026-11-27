@@ -411,6 +411,8 @@ if (options.assets) fs.cpSync(options.assets, outDir, { recursive: true });
 if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(outDir, 'assets'), { recursive: true });
 for (const file of fs.readdirSync(bin)) {
   if (file.endsWith('.pdb')) continue;
+  // a new file, not new bytes in the old one: macOS kills a program whose executable changed under its cached signature
+  fs.rmSync(path.join(outDir, file), { force: true });
   fs.copyFileSync(path.join(bin, file), path.join(outDir, file));
 }
 const exe = path.join(outDir, targetOs === 'windows' ? `${name}.exe` : name);

@@ -28,8 +28,17 @@ const poll = () => {
     poller = null;
   }
 };
-/** Drains every open connection now: the frame loop calls it so messages land before the frame's callbacks. */
-export const pollNetwork = () => { if (open.size > 0) poll(); };
+// socket events waiting for their task
+let queued = 0;
+
+/**
+ * Reads every open connection now. Returns how many events wait to be delivered: the frame loop lets them run
+ * before the frame's callbacks, so a frame sees what arrived up to its start.
+ */
+export const pollNetwork = () => {
+  if (open.size > 0) poll();
+  return queued;
+};
 
 class Connection {
   // onData(bytes) for what arrives, onClose() once, after the last data
@@ -41,7 +50,7 @@ class Connection {
     this.closed = this._handle < 0;
     if (this.closed) return;
     open.add(this);
-    if (poller === null) poller = setInterval(poll, 2);
+    if (poller === null) poller = setInterval(poll, 1);
   }
   send(bytes) {
     if (this.closed) return;
@@ -180,7 +189,6 @@ export class WebSocket extends DOMEventTarget {
     this._handshaken = false;
     this._fragments = null;
     this._fragmentOpcode = 0;
-    this._events = [];
 
     const target = parseUrl(this.url, { ws: 80, http: 80, wss: 443, https: 443 });
     if (target.port === undefined) {
@@ -208,18 +216,14 @@ export class WebSocket extends DOMEventTarget {
 
   // each event gets a task of its own, as in a browser: handlers (and the promises they settle) for one run
   // before the next arrives, however the bytes were batched on the wire
+  // each event in a task of its own, as a browser delivers them: promises a handler settles run before the next.
+  // Immediates, not timers: a loop busy with frames still runs them, in order, before its next frame
   _emit(event) {
-    this._events.push(event);
-    if (this._events.length === 1) setTimeout(() => this._drain(), 0);
-  }
-  _drain() {
-    const event = this._events[0];
-    try {
+    queued++;
+    setImmediate(() => {
+      queued--;
       this.dispatchEvent(event);
-    } finally {
-      this._events.shift();
-      if (this._events.length > 0) setTimeout(() => this._drain(), 0);
-    }
+    });
   }
 
   _fail(message) {

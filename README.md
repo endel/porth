@@ -32,7 +32,7 @@ SDL3, plutovg, ada and [quic-zig](https://github.com/endel/quic-zig) (sockets an
 
 | target | builds from macOS | runs |
 |---|---|---|
-| macOS (host architecture) | yes | yes: ANGLE on Metal |
+| macOS (host architecture) | yes | yes: ANGLE on its OpenGL backend (`ANGLE_DEFAULT_PLATFORM=metal` selects Metal, which measured slower) |
 | Linux (x64, arm64) | yes | untested; uses the system's GLES 3 (Mesa) |
 | Windows (x64) | yes | untested; ANGLE on D3D11 |
 | iOS (arm64) | yes, to an ad-hoc signed `.app` | untested; the system's GLES 3 |
@@ -57,6 +57,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 | `PORTH_AUDIO=off` | open no audio device; the mix still runs, at the wall clock's pace |
 | `PORTH_AUDIO_DUMP=mix.f32` | write the mix as raw 48 kHz stereo float samples, to check sound unattended |
 | `PORTH_MAX_FPS=30` | cap frames below the display's rate; `0` lifts the cap, to measure headroom |
+| `PORTH_BENCH=1500` | measure that many frames and exit: vsync off, and the page's clock steps 1/60 s a frame so runs draw the same frames. Prints mean, median, p95, p99 and worst frame cost; `PORTH_BENCH_WARMUP=180` frames are skipped first |
 
 ## Layout
 

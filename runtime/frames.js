@@ -1,6 +1,6 @@
 // the frame loop: window events become DOM events, then requestAnimationFrame callbacks run and the frame is shown
 import {
-  arenaBase, openWindow, pump, windowSize, onScreen, maxFps, present, dumpFrame, eventCount, readEvent, eventChars, eventCode,
+  arenaBase, openWindow, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode,
 } from './native.js';
 import { DOMEvent, document, contextFactories, pointerCapture } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
@@ -9,15 +9,31 @@ import { pollAudio } from './audio.js';
 import { stats } from './stats.js';
 
 let surface = null; // the canvas drawing into the window
-let running = false;
+let running = false, yielded = false;
 let frameQueue = [], nextFrameHandle = 1, presented = 0;
 let frameInterval = 1000 / 60, lastFrameAt = 0;
 const cancelledFrames = new Set();
 const uncaught = !!process.env.PORTH_UNCAUGHT;
 
 // PORTH_MAX_FPS=30 caps frames below the display's rate; PORTH_MAX_FPS=0 lifts the cap, to measure headroom
-const fpsCap = process.env.PORTH_MAX_FPS;
+// PORTH_BENCH=1200 measures that many frames and exits: no cap, and the page's clock steps 1/60 s a frame
+// whatever the frame took, so two runs of a page that moves by its clock draw the same frames
+const benchFrames = Number(process.env.PORTH_BENCH ?? 0), benchWarmup = Number(process.env.PORTH_BENCH_WARMUP ?? 180);
+const fpsCap = benchFrames > 0 ? '0' : process.env.PORTH_MAX_FPS;
 const displayInterval = () => fpsCap === undefined ? 1000 / maxFps() : Number(fpsCap) > 0 ? 1000 / Number(fpsCap) : 0;
+// the real clock, for what frames cost, once the page's has been replaced
+const wallClock = performance.now.bind(performance);
+const benchScript = [], benchWhole = [];
+// real time until the first frame: loading waits on the clock
+let benchClock = 0;
+if (benchFrames > 0) performance.now = () => benchClock > 0 ? benchClock : wallClock();
+const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+const benchLine = (name, samples) => {
+  const sorted = samples.slice().sort((a, b) => a - b);
+  let sum = 0;
+  for (const x of sorted) sum += x;
+  return `${name} mean ${(sum / sorted.length).toFixed(2)} ms, median ${percentile(sorted, 0.5).toFixed(2)}, p95 ${percentile(sorted, 0.95).toFixed(2)}, p99 ${percentile(sorted, 0.99).toFixed(2)}, worst ${sorted[sorted.length - 1].toFixed(2)}`;
+};
 let seenShaders = 0, seenUploads = 0, seenCanvas = 0;
 let statFrames = 0, statWork = 0, statSince = 0, statWorst = 0, statGap = 0, statLast = 0;
 
@@ -26,7 +42,7 @@ const dumpPath = process.env.PORTH_DUMP, dumpAt = Number(process.env.PORTH_DUMP_
 // PORTH_ALWAYS_RENDER=1 keeps frames coming while the window is hidden (dump runs do too)
 // PORTH_DUMP_EVERY=60 PORTH_DUMP_COUNT=10 saves a strip of frames from PORTH_DUMP_AT on, without exiting
 const dumpEvery = Number(process.env.PORTH_DUMP_EVERY ?? 0), dumpCount = Number(process.env.PORTH_DUMP_COUNT ?? 10);
-const alwaysRender = !!dumpPath || !!process.env.PORTH_ALWAYS_RENDER;
+const alwaysRender = !!dumpPath || benchFrames > 0 || !!process.env.PORTH_ALWAYS_RENDER;
 
 // PORTH_DEBUG=1 traces the window and loop to stderr
 const debug = process.env.PORTH_DEBUG ? message => console.error(`porth: ${message}`) : () => {};
@@ -75,6 +91,8 @@ contextFactories.webgl2 = (canvas, attributes) => {
   pickSurface();
   syncWindowSize();
   frameInterval = displayInterval();
+  // an uncapped run measures the work, not the display
+  if (frameInterval === 0) setVsync(false);
   start();
   return new WebGL2RenderingContext(canvas, attributes);
 };
@@ -191,9 +209,16 @@ const tick = () => {
     return;
   }
 
-  pollNetwork();
+  // what the sockets brought is delivered first, each event in its own task, then this runs again
+  if (!yielded && pollNetwork() > 0) {
+    yielded = true;
+    setImmediate(tick);
+    return;
+  }
+  yielded = false;
   pollAudio();
-  const queue = frameQueue, now = performance.now();
+  if (benchFrames > 0) benchClock = benchClock > 0 ? benchClock + 1000 / 60 : wallClock();
+  const queue = frameQueue, now = performance.now(), began = wallClock();
   frameQueue = [];
   lastFrameAt = now;
   for (const [ handle, callback ] of queue) {
@@ -212,7 +237,7 @@ const tick = () => {
   }
 
   // PORTH_DEBUG: frames shown and time spent in the page's callbacks, every two seconds
-  const worked = performance.now() - now;
+  const worked = wallClock() - began;
   statFrames++;
   statWork += worked;
   if (worked > statWorst) statWorst = worked;
@@ -252,6 +277,15 @@ const tick = () => {
       process.exit(0);
     }
     present();
+    if (benchFrames > 0 && presented > benchWarmup) {
+      benchScript.push(worked);
+      benchWhole.push(wallClock() - began);
+      if (benchScript.length === benchFrames) {
+        console.error(`porth: bench ${benchFrames} frames after ${benchWarmup}: ${benchLine('script', benchScript)}`);
+        console.error(`porth: bench ${benchLine('script and present', benchWhole)}`);
+        process.exit(0);
+      }
+    }
   }
 
   // the swap only waits for vsync while the window is visible; whenever the frame came in under the display's interval, the timer makes up the rest

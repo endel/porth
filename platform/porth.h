@@ -23,6 +23,8 @@ double porth_screen_scale(void);
 
 int porth_on_screen(void);
 double porth_max_fps(void);
+/** Whether porth_present waits for the display: on by default. */
+void porth_vsync(int on);
 void porth_present(void);
 /** Writes the back buffer to a binary PPM. */
 void porth_dump(const char *path);

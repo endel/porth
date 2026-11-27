@@ -37,6 +37,23 @@ static SDL_GLContext context;
 static double width, height, scale = 1;
 static int closed;
 
+#if defined(__APPLE__) && !PORTH_MOBILE
+#include <objc/message.h>
+#include <objc/runtime.h>
+// macOS naps an app whose window isn't in front: its timers slip by tens of milliseconds, and with them the
+// sockets and the frame pacing. A program with a window open asks not to be, as a browser does for a playing tab.
+static void stay_awake(void) {
+  const uint64_t user_initiated_allowing_idle_sleep = 0x00FFFFFFull & ~(1ull << 20), latency_critical = 0xFF00000000ull;
+  id info = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("NSProcessInfo"), sel_registerName("processInfo"));
+  id reason = ((id (*)(Class, SEL, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "a window is open");
+  id activity = ((id (*)(id, SEL, uint64_t, id))objc_msgSend)(info, sel_registerName("beginActivityWithOptions:reason:"), user_initiated_allowing_idle_sleep | latency_critical, reason);
+  // held for the life of the process
+  ((id (*)(id, SEL))objc_msgSend)(activity, sel_registerName("retain"));
+}
+#else
+static void stay_awake(void) {}
+#endif
+
 static int init(void) {
   static int done;
   if (done) return done > 0;
@@ -144,6 +161,7 @@ int porth_open(const char *title, double w, double h, int antialias) {
   SDL_GL_SetSwapInterval(1);
   SDL_SetWindowMinimumSize(window, 160, 120);
   SDL_RaiseWindow(window);
+  stay_awake();
   measure();
   return 1;
 }
@@ -157,6 +175,8 @@ double porth_scale(void) { return scale; }
 int porth_on_screen(void) {
   return (SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) == 0;
 }
+
+void porth_vsync(int on) { SDL_GL_SetSwapInterval(on ? 1 : 0); }
 
 double porth_max_fps(void) {
   const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));

@@ -3,7 +3,7 @@
 
 // nothing can be compiled at run time: pixi's interpreted uniform and shader sync
 import 'pixi.js/unsafe-eval';
-import { loadTextures, uniformParsers } from 'pixi.js';
+import { GlShaderSystem, loadTextures, uniformParsers } from 'pixi.js';
 import { uniformParserFunctions } from 'PIXI_UNSAFE_EVAL/uniforms/uniformSyncFunctions.mjs';
 import { uboParserFunctions } from 'PIXI_UNSAFE_EVAL/ubo/uboSyncFunctions.mjs';
 
@@ -79,3 +79,48 @@ for (let at = uniformParserFunctions.length; at < 64; at++) {
 for (let at = uboParserFunctions.length; at < 64; at++) {
   uboParserFunctions[at] = (name, data, offset, uv, v) => resolve(at).ubo(name, data, offset, uv, v);
 }
+
+// Binding a shader syncs its resources. Pixi's interpreted sync asks what each resource is on every draw, with
+// instanceof chains; this decides once per program, as the code pixi generates in a browser does.
+const UNIFORMS = 0, BLOCK = 1, TEXTURE = 2;
+GlShaderSystem.prototype._generateShaderSync = function (shader, shaderSystem) {
+  const kinds = [], groups = [], keys = [], args = [];
+  const programData = shaderSystem._getProgramData(shader.glProgram);
+  let textureCount = 0;
+  for (const i in shader.groups) {
+    const group = shader.groups[i];
+    let names = shader._uniformBindMap[i];
+    if (group.layout) {
+      names = {};
+      for (const name in group.layout) names[group.layout[name]] = name;
+    }
+    for (const j in group.resources) {
+      const resource = group.resources[j], type = resource?._resourceType;
+      if (type === 'uniformGroup' && !resource.ubo) {
+        kinds.push(UNIFORMS); groups.push(i); keys.push(j); args.push(null);
+      } else if (type === 'uniformGroup' || type === 'bufferResource') {
+        const name = names[Number(j)];
+        if (shader.glProgram._uniformBlockData[name]) {
+          kinds.push(BLOCK); groups.push(i); keys.push(j); args.push(name);
+        }
+      } else if (type === 'textureSource' || type === 'textureView') {
+        const uniformData = programData.uniformData[names[Number(j)]];
+        if (uniformData) {
+          // the sampler's unit never changes for this program: set it now
+          shaderSystem._gl.uniform1i(uniformData.location, textureCount);
+          kinds.push(TEXTURE); groups.push(i); keys.push(j); args.push(textureCount++);
+        }
+      }
+    }
+  }
+  const count = kinds.length;
+  return (renderer, bound, syncData) => {
+    const all = bound.groups, program = bound.glProgram;
+    for (let k = 0; k < count; k++) {
+      const resource = all[groups[k]].resources[keys[k]], kind = kinds[k];
+      if (kind === UNIFORMS) renderer.uniformGroup.updateUniformGroup(resource, program, syncData);
+        else if (kind === BLOCK) renderer.shader.bindUniformBlock(resource, args[k]);
+        else renderer.texture.bind(resource, args[k]);
+    }
+  };
+};
