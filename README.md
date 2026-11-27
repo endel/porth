@@ -39,7 +39,7 @@ SDL3, plutovg, ada and [quic-zig](https://github.com/endel/quic-zig) (sockets an
 
 Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into the iOS bundle), `--bundle-id`, `--sign`.
 
-For finding faults: `--debug` names the function in runtime errors and keeps symbols (with `--release` too), `--porffor=<flag>` passes a flag to the compiler, and `--no-gc`, `--full-gc` and `--keep-pages` change the collector (off, full collections only, never return pages) to tell its faults from a program's.
+For finding faults: `--debug` names the function in runtime errors and keeps symbols (with `--release` too), `--porffor=<flag>` passes a flag to the compiler, `PORTH_PORFFOR=<checkout>` compiles with another porffor than the pinned one, and `--no-gc`, `--full-gc` and `--keep-pages` change the collector (off, full collections only, never return pages) to tell its faults from a program's.
 
 ## Environment
 

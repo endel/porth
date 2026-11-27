@@ -203,8 +203,9 @@ const prepare = () => {
 // --- js -> C units, by porffor
 
 const emitUnits = script => {
-  const porffor = path.join(root, 'vendor/porffor/runtime/index.js');
-  if (!fs.existsSync(porffor)) die('vendor/porffor is missing: run `git submodule update --init`');
+  // PORTH_PORFFOR=<checkout> compiles with another porffor than the pinned one, to try a newer compiler
+  const porffor = path.join(process.env.PORTH_PORFFOR ?? path.join(root, 'vendor/porffor'), 'runtime/index.js');
+  if (!fs.existsSync(porffor)) die(process.env.PORTH_PORFFOR ? `no porffor at ${process.env.PORTH_PORFFOR}` : 'vendor/porffor is missing: run `git submodule update --init`');
 
   // browser globals first, then the page's script untouched
   const stub = path.join(work, 'entry.js');
