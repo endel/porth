@@ -1,0 +1,94 @@
+# porth
+
+Compile a browser game written in TypeScript or JavaScript to a native binary. [Porffor](https://github.com/CanadaHonk/porffor) compiles the script ahead of time to C; porth supplies the browser it expects (a `<canvas>` with WebGL2, `requestAnimationFrame`, DOM input events) on top of SDL3 and ANGLE, and builds the result with zig for each platform.
+
+```sh
+porth build game.ts                    # dist/macos/game
+porth build game.ts --target windows   # dist/windows/game.exe + ANGLE dlls
+porth build game.ts --target linux
+porth build game.ts --target ios       # dist/ios/game.app
+porth run game.ts
+```
+
+The entry is the page's script, unchanged: no porth import, no shims. three.js works (`examples/minecraft`), and so does a pixi.js v8 + `@pixi/3d` + Colyseus game: rendering, HUD text, input, and a live match against a local server.
+
+A Vite-style project builds as it is: TypeScript and JSX, imported images and CSS, `import.meta.env` (`VITE_*` from the environment). Files the page fetches by URL go in with `--assets`:
+
+```sh
+porth build dev/net.ts --assets public -o out
+PORTH_URL='http://localhost:2567/?name=Mac' ./out/net   # the page's address: its server and query
+```
+
+## Requirements
+
+- zig 0.17+
+- node 26+ (porffor needs `--experimental-import-text`)
+- Xcode, for iOS only
+- `git submodule update --init` for `vendor/porffor`, and `npm install` (esbuild)
+
+SDL3, plutovg and ada are fetched by zig; ANGLE and the SDL3 iOS framework are downloaded into `~/.cache/porth` on first use.
+
+## Status
+
+| target | builds from macOS | runs |
+|---|---|---|
+| macOS (host architecture) | yes | yes: ANGLE on Metal |
+| Linux (x64, arm64) | yes | untested; uses the system's GLES 3 (Mesa) |
+| Windows (x64) | yes | untested; ANGLE on D3D11 |
+| iOS (arm64) | yes, to an ad-hoc signed `.app` | untested; the system's GLES 3 |
+
+Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into the iOS bundle), `--bundle-id`, `--sign`.
+
+For finding faults: `--debug` names the function in runtime errors and keeps symbols (with `--release` too), `--porffor=<flag>` passes a flag to the compiler, and `--no-gc`, `--full-gc` and `--keep-pages` change the collector (off, full collections only, never return pages) to tell its faults from a program's.
+
+## Environment
+
+| variable | |
+|---|---|
+| `PORTH_URL=http://host:port/?a=b` | what `location` reports, as if the page were loaded from there |
+| `PORTH_WINDOW_SIZE=1280x800` | window content size (`innerWidth` x `innerHeight`) |
+| `PORTH_DEBUG=1` | trace the window, requests, sockets, key and button events, frame times and what long frames spent them on |
+| `PORTH_TRACE_THROWS=1` | in a `--debug` build, print the native call chain of every throw |
+| `PORTH_INPUT="60 down W; 240 up W; 100 move 640 400; 120 press 0"` | key and mouse events posted at those loop counts, to drive a run unattended |
+| `PORTH_DUMP=out.ppm` `PORTH_DUMP_AT=120` | save that frame and exit |
+| `PORTH_DUMP_EVERY=60` `PORTH_DUMP_COUNT=10` | with the two above: save a strip of frames (`out-00.ppm`, ...) and keep running |
+| `PORTH_ALWAYS_RENDER=1` | keep rendering while the window is hidden |
+| `PORTH_MAX_FPS=30` | cap frames below the display's rate; `0` lifts the cap, to measure headroom |
+
+## Layout
+
+- `bin/porth.js`: the CLI. esbuild resolves the page's imports and compiles each module to plain JS (one output per module, so porffor emits one C unit each and rebuilds stay incremental); porffor compiles those to C; `zig build` links them. Xcode's tools link and bundle for iOS.
+- `build.zig`: the units plus the platform layer, SDL3 and ada, for one target.
+- `runtime/`: the browser, in JS, compiled into every program. `dom.js`, `frames.js` (frame loop and input), `webgl2.js` and `webgl2-generated.js` (`npm run generate`), `canvas2d.js`, `web.js` (fetch, images, storage, navigator and the smaller APIs), `net.js` (HTTP and WebSocket), `resources.js` (where URLs lead), `native.js` (the calls into the platform layer).
+- `runtime/preludes/`: settings a library needs before the page runs. `pixi.js` selects pixi's no-eval build and supplies functions for uniform parsers that libraries give as code.
+- `platform/porth.c`: window, GLES context, events and image decoding over SDL3. `porth_gl.*` resolves GLES at runtime, so no target links a GL library. `porth_canvas.c` draws the 2d canvas with plutovg; `porth_net.c` is non-blocking TCP.
+- `platform/porth_mem.c`: keeps porffor's heap arena on a 4GB boundary. Its collector tells heap pointers by their low 32 bits and only hints at the address; a displaced arena (about one launch in seven of a windowed program on macOS) loses live objects.
+- `platform/win32/`: the POSIX surface porffor's C runtime expects, for Windows.
+- `platform/include/stub/`: libuv and OpenSSL headers only. Porffor's node runtime includes them, a browser-style program never calls them, and the linker strips the code. On Windows, where the linker resolves symbols first, the CLI generates trap stubs for them.
+- `vendor/porffor`: the compiler, pinned and unmodified.
+
+## How a browser page becomes a native one
+
+- **No code is generated at run time.** `new Function` and `eval` of built strings can't exist in a compiled binary. The page's `Function` is pointed at one that refuses, so libraries that probe for it take their interpreted paths.
+- **No workers.** `new Worker` throws, as it does under a policy that forbids them.
+- **Node's globals stay out.** Porffor binds names like `fetch`, `crypto` and `Response` to its Node runtime (and the network stack behind it) wherever they appear. The CLI renames the page's uses to porth's browser versions.
+- **URLs are files.** A root-relative URL (`/assets/x.png`) is looked up beside the executable, a relative one under the working directory first. `http:` and `ws:` go to the network.
+- **A page's errors don't end it.** A listener or frame callback that throws is reported and the loop goes on, as in a browser.
+- **Fonts** come from the system, plus any `.ttf`/`.otf` in a `fonts/` folder beside the executable, matched by family name. A family that isn't found falls back to a system sans.
+
+## Not there yet
+
+- One WebGL canvas is shown, and it is the window; a canvas smaller than the window draws in its corner.
+- TLS: `https:` and `wss:` fail. Text WebSocket frames work, compression doesn't.
+- Audio, gamepads, pointer lock, IME text input. Touch arrives as mouse events. `localStorage` lasts as long as the process.
+- 2d canvas: shadows, `Path2D`, conic gradients, `letterSpacing` and per-corner `roundRect` radii. Web fonts named in CSS or loaded with `FontFace` are not fetched.
+- A DOM that lays out: elements exist and hold state, nothing draws them. A React or CSS interface has no native counterpart yet.
+- Images are what stb_image reads (PNG, JPEG, GIF, BMP): no WebP, AVIF or SVG.
+- `node:crypto`, `node:tls`, `node:zlib` and libuv-backed APIs are not linked.
+- Linux, Windows and iOS builds link but have not been run; the networking, 2d canvas and bundling steps above were added and tried on macOS only.
+- macOS `.app` bundles, icons, Windows GUI subsystem (a console window opens with the game).
+- An `index.html` entry: for now, set what the page's markup provides (`document.title`, ...) in a script imported first, as `examples/minecraft/page.js` does.
+
+## Writing inline C in `runtime/`
+
+`Porffor.c` text refers to JS locals by name, and porffor renames some of them: block-scoped `let`/`const`, and names that clash with libc (`index`, `open`, `time`...). Keep C-visible locals at function level with plain names. `NUM(x)` reads a local whether porffor typed it as a number or a JS value. Set globals with direct `globalThis.x = ...` writes: porffor binds free reads of `x` to those.

@@ -1,0 +1,71 @@
+// porth platform layer: one window with a GLES 3.0 context, its input events, and image decoding
+#ifndef PORTH_H
+#define PORTH_H
+#include <stddef.h>
+#include <stdint.h>
+#include "porth_gl.h"
+
+/** The framebuffer that shows in the window: 0, except where the system draws GLES through one of its own (iOS). */
+unsigned porth_default_framebuffer(void);
+
+/** Opens a window with w x h CSS pixels of content and makes a GLES 3.0 context current. Returns 0 on failure. */
+int porth_open(const char *title, double w, double h, int antialias);
+
+/** Drains window events without blocking. Returns 0 once the window is closed, 2 when it resized, else 1. */
+int porth_pump(void);
+
+/** Content size in CSS pixels, and device pixels per CSS pixel. */
+double porth_width(void);
+double porth_height(void);
+double porth_scale(void);
+/** devicePixelRatio of the primary display, usable before a window exists. */
+double porth_screen_scale(void);
+
+int porth_on_screen(void);
+double porth_max_fps(void);
+void porth_present(void);
+/** Writes the back buffer to a binary PPM. */
+void porth_dump(const char *path);
+
+enum { PORTH_DOWN = 1, PORTH_UP, PORTH_MOVE, PORTH_KEYDOWN, PORTH_KEYUP, PORTH_WHEEL };
+/** The leading doubles are copied to JS as one Float64Array. */
+typedef struct {
+  double type, button, x, y, key, repeat, mods, dx, dy;
+  char chars[16]; /* what the key types, unshifted, utf-8 */
+  char code[24];  /* DOM KeyboardEvent.code */
+} porth_event;
+#define PORTH_EVENT_FIELDS 9
+
+/** Events queued by the last porth_pump. */
+int porth_event_count(void);
+const porth_event *porth_event_at(int i);
+
+/** Directory of the executable (the bundle's resources on iOS), with a trailing separator. */
+const char *porth_base_path(void);
+/** Reads a whole file. The bytes stay valid until the next call; NULL when it cannot be read. */
+const uint8_t *porth_read_file(const char *path, size_t *size);
+/** Fills a buffer from the system's secure random source. */
+void porth_random(void *buffer, size_t size);
+
+/**
+ * TCP connections, never blocking once the host name is resolved: JS polls them from its event loop.
+ * porth_tcp_connect returns a handle, or -1 when the host cannot be resolved.
+ */
+int porth_tcp_connect(const char *host, int port);
+/** 0 while connecting, 1 once connected, -1 after an error or close. */
+int porth_tcp_state(int handle);
+/** Bytes accepted (possibly fewer than given, 0 when the socket is full), or -1 on error. */
+long porth_tcp_send(int handle, const uint8_t *bytes, size_t size);
+/** Bytes read, 0 when none are waiting, or -1 once the peer closed or the connection failed. */
+long porth_tcp_recv(int handle, uint8_t *buffer, size_t capacity);
+void porth_tcp_close(int handle);
+
+/** Like porth_decode, from encoded bytes in memory. */
+int porth_decode_memory(const uint8_t *bytes, size_t size);
+/** Decodes an image file to straight-alpha RGBA8, row 0 at the top. The pixels stay valid until the next call. */
+int porth_decode(const char *path);
+const uint8_t *porth_image_pixels(void);
+int porth_image_width(void);
+int porth_image_height(void);
+
+#endif

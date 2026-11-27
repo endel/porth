@@ -1,0 +1,21 @@
+.{
+    .name = .porth,
+    .version = "0.0.1",
+    .fingerprint = 0x3fa1921c40767fb,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .sdl = .{
+            .url = "git+https://github.com/castholm/SDL.git?ref=v0.6.1+3.4.20#ce475292f172d506468218f939ef607d9be5e083",
+            .hash = "sdl-0.6.1+3.4.20-SDL--rskqQH3W9l4AJX-kdZ93M9XuhsqLrUsd2fnUE_X",
+        },
+        .ada = .{
+            .url = "https://github.com/ada-url/ada/releases/download/v4.0.0/singleheader.zip",
+            .hash = "N-V-__8AAE2qEQCdZdIUkOLHqlnKMBJ2U17r1avu5QwE6dPh",
+        },
+        .plutovg = .{
+            .url = "https://github.com/sammycage/plutovg/archive/refs/tags/v1.3.3.tar.gz",
+            .hash = "N-V-__8AAOAzEACa-VAmXKSx6R1lSesNZgzzj5gsWw2fncQH",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "platform" },
+}

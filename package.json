@@ -1,0 +1,15 @@
+{
+  "name": "porth",
+  "version": "0.0.1",
+  "description": "Compile browser games written in TypeScript to native binaries: porffor plus a native WebGL2 and DOM runtime",
+  "type": "module",
+  "bin": {
+    "porth": "./bin/porth.js"
+  },
+  "scripts": {
+    "generate": "node scripts/gen-webgl.js && node scripts/gen-gl-loader.js"
+  },
+  "dependencies": {
+    "esbuild": "^0.25.12"
+  }
+}

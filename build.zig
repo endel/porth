@@ -1,0 +1,161 @@
+//! Links the C units porffor emitted for a program with porth's platform layer.
+//! Driven by bin/porth.js, which passes the units and target.
+
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const os = target.result.os.tag;
+
+    const name = b.option([]const u8, "name", "Name of the executable") orelse "app";
+    const units = b.option([]const u8, "units", "Directory of the C units porffor emitted") orelse
+        fatal("-Dunits is required: run this build through bin/porth.js");
+    const unit_files = b.option([]const u8, "unit-files", "Comma-separated .c files in the units directory") orelse
+        fatal("-Dunit-files is required: run this build through bin/porth.js");
+    const root = b.option([]const u8, "root", "Absolute path of the porth checkout") orelse
+        fatal("-Droot is required: run this build through bin/porth.js");
+    const release = b.option(bool, "release", "Optimize the program for speed (slower build)") orelse false;
+    const symbols = b.option(bool, "symbols", "Keep symbols in an optimized build, for debuggers") orelse false;
+    const stubs = b.option([]const u8, "stubs", "C file trapping symbols of libraries that are not linked");
+    const angle = b.option([]const u8, "angle", "Directory holding the ANGLE libraries to ship beside the executable");
+    const unit_objects = b.option([]const u8, "unit-objects", "Directory of prebuilt objects for the units, instead of compiling them");
+    const sdk = b.option([]const u8, "sdk", "Apple SDK to compile against (iOS)");
+    const main_unit = b.option([]const u8, "main-unit", "The unit defining main, renamed where the platform owns it (iOS)");
+
+    // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
+    const ios = os == .ios;
+    if (ios and (sdk == null or main_unit == null)) fatal("iOS builds need -Dsdk and -Dmain-unit");
+
+    // release-mode module so zig adds no sanitizers: generated code leans on wrapping arithmetic
+    const mod = b.createModule(.{
+        .target = target,
+        .optimize = .fast,
+        .link_libc = if (ios) null else true,
+        .link_libcpp = if (ios) null else true,
+        .sanitize_c = .off,
+        .strip = release and !symbols,
+    });
+    const artifact = if (ios)
+        b.addLibrary(.{ .linkage = .static, .name = name, .root_module = mod })
+    else
+        b.addExecutable(.{ .name = name, .root_module = mod });
+    if (!ios) {
+        // generated recursion is deep
+        artifact.stack_size = 0x4000000;
+        artifact.link_gc_sections = true;
+    }
+
+    var c_flags: std.ArrayList([]const u8) = .empty;
+    if (os == .windows) {
+        // porffor's runtime is posix: this header stands in for what mingw lacks
+        c_flags.appendSlice(b.allocator, &.{ "-include", b.pathJoin(&.{ root, "platform/win32/porth_win32.h" }) }) catch @panic("OOM");
+        mod.addIncludePath(b.path("platform/win32"));
+        mod.addCSourceFile(.{ .file = b.path("platform/win32/porth_win32.c"), .flags = &.{"-O2"} });
+        mod.linkSystemLibrary("advapi32", .{});
+        mod.linkSystemLibrary("ws2_32", .{});
+    }
+    if (os != .windows) {
+        // the runtime's heap arena must start on a 4GB boundary: see platform/porth_mem.c
+        c_flags.appendSlice(b.allocator, &.{"-Dmmap=porth_mmap"}) catch @panic("OOM");
+    }
+    if (ios) {
+        mod.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sdk.?, "usr/include" }) });
+        mod.addIncludePath(b.path("platform/ios"));
+    }
+    if (symbols and os != .windows) {
+        // throws go through porth_longjmp, and every call keeps its frame, so PORTH_TRACE_THROWS can name the chain
+        c_flags.appendSlice(b.allocator, &.{ "-D_longjmp=porth_longjmp", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls" }) catch @panic("OOM");
+        mod.addCSourceFile(.{ .file = b.path("platform/porth_debug.c"), .flags = &.{"-O1"} });
+    }
+    c_flags.appendSlice(b.allocator, &.{
+        if (release) "-O3" else "-O1",
+        "-w",
+        "-fno-unwind-tables",
+        "-fno-asynchronous-unwind-tables",
+        // unused node runtime code (tls, crypto, uv) must be strippable: its libraries are not linked
+        "-ffunction-sections",
+        "-fdata-sections",
+        // js arithmetic rounds every op, no fused multiply-add
+        "-ffp-contract=off",
+    }) catch @panic("OOM");
+
+    var files: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeScalar(u8, unit_files, ',');
+    while (it.next()) |file| {
+        if (ios and std.mem.eql(u8, file, main_unit.?)) continue;
+        files.append(b.allocator, file) catch @panic("OOM");
+    }
+    if (unit_objects) |dir| {
+        // units compiled elsewhere (another C compiler, for comparison): link their objects as they are
+        for (files.items) |file| {
+            const object = b.fmt("{s}/{s}.o", .{ dir, file[0 .. file.len - 2] });
+            mod.addObjectFile(.{ .cwd_relative = object });
+        }
+    } else mod.addCSourceFiles(.{ .root = .{ .cwd_relative = units }, .files = files.items, .flags = c_flags.items });
+    if (ios) {
+        var main_flags = c_flags.clone(b.allocator) catch @panic("OOM");
+        main_flags.append(b.allocator, "-Dmain=porf_main") catch @panic("OOM");
+        mod.addCSourceFile(.{ .file = .{ .cwd_relative = b.pathJoin(&.{ units, main_unit.? }) }, .flags = main_flags.items });
+    }
+    mod.addIncludePath(.{ .cwd_relative = units });
+    mod.addIncludePath(b.path("platform"));
+    mod.addIncludePath(b.path("platform/include"));
+    // headers only: porf.h includes these whenever the node runtime is in the program
+    mod.addIncludePath(b.path("platform/include/stub"));
+
+    mod.addCSourceFiles(.{
+        .root = b.path("platform"),
+        .files = &.{ "porth.c", "porth_gl.c", "porth_net.c", "porth_canvas.c", "porth_mem.c" },
+        .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+    });
+    // the 2d canvas's rasterizer
+    const plutovg = b.dependency("plutovg", .{});
+    mod.addIncludePath(plutovg.path("include"));
+    mod.addCMacro("PLUTOVG_BUILD_STATIC", "1");
+    mod.addCSourceFiles(.{
+        .root = plutovg.path("source"),
+        .files = &.{
+            "plutovg-blend.c",    "plutovg-canvas.c", "plutovg-font.c",  "plutovg-ft-math.c",   "plutovg-ft-raster.c", "plutovg-ft-stroker.c",
+            "plutovg-matrix.c",   "plutovg-paint.c",  "plutovg-path.c",  "plutovg-rasterize.c", "plutovg-surface.c",
+        },
+        .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+    });
+
+    if (stubs) |file| mod.addCSourceFile(.{ .file = .{ .cwd_relative = file }, .flags = &.{"-O1"} });
+
+    // node:url's parser, the one native library a browser-style program really calls into
+    const ada = b.dependency("ada", .{});
+    mod.addIncludePath(ada.path(""));
+
+    if (ios) {
+        // headers only: the app links Apple's SDL3.framework build
+        mod.addIncludePath(b.dependency("sdl", .{}).path("include"));
+    } else {
+        mod.linkLibrary(b.dependency("sdl", .{ .target = target, .optimize = .fast }).artifact("SDL3"));
+        mod.addCSourceFile(.{
+            .file = ada.path("ada.cpp"),
+            .flags = &.{ "-std=c++20", "-O2", "-fno-exceptions", "-fno-rtti", "-ffunction-sections", "-fdata-sections" },
+        });
+    }
+
+    if (os == .macos) mod.addRPathSpecial("@executable_path");
+
+    b.installArtifact(artifact);
+
+    if (angle) |dir| {
+        const libs: []const []const u8 = switch (os) {
+            .macos => &.{ "libEGL.dylib", "libGLESv2.dylib" },
+            .windows => &.{ "libEGL.dll", "libGLESv2.dll" },
+            else => &.{},
+        };
+        for (libs) |lib| {
+            const src: std.Build.LazyPath = .{ .cwd_relative = b.pathJoin(&.{ dir, lib }) };
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(src, .bin, lib).step);
+        }
+    }
+}
+
+fn fatal(message: []const u8) noreturn {
+    std.log.err("{s}", .{message});
+    std.process.exit(1);
+}

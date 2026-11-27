@@ -1,0 +1,263 @@
+// the frame loop: window events become DOM events, then requestAnimationFrame callbacks run and the frame is shown
+import {
+  arenaBase, openWindow, pump, windowSize, onScreen, maxFps, present, dumpFrame, eventCount, readEvent, eventChars, eventCode,
+} from './native.js';
+import { DOMEvent, document, contextFactories, pointerCapture } from './dom.js';
+import { WebGL2RenderingContext } from './webgl2.js';
+import { pollNetwork } from './net.js';
+import { stats } from './stats.js';
+
+let surface = null; // the canvas drawing into the window
+let running = false;
+let frameQueue = [], nextFrameHandle = 1, presented = 0;
+let frameInterval = 1000 / 60, lastFrameAt = 0;
+const cancelledFrames = new Set();
+const uncaught = !!process.env.PORTH_UNCAUGHT;
+
+// PORTH_MAX_FPS=30 caps frames below the display's rate; PORTH_MAX_FPS=0 lifts the cap, to measure headroom
+const fpsCap = process.env.PORTH_MAX_FPS;
+const displayInterval = () => fpsCap === undefined ? 1000 / maxFps() : Number(fpsCap) > 0 ? 1000 / Number(fpsCap) : 0;
+let seenShaders = 0, seenUploads = 0, seenCanvas = 0;
+let statFrames = 0, statWork = 0, statSince = 0, statWorst = 0, statGap = 0, statLast = 0;
+
+// PORTH_DUMP=out.ppm PORTH_DUMP_AT=120 saves that frame and exits, for checks without a person watching
+const dumpPath = process.env.PORTH_DUMP, dumpAt = Number(process.env.PORTH_DUMP_AT ?? 120);
+// PORTH_ALWAYS_RENDER=1 keeps frames coming while the window is hidden (dump runs do too)
+// PORTH_DUMP_EVERY=60 PORTH_DUMP_COUNT=10 saves a strip of frames from PORTH_DUMP_AT on, without exiting
+const dumpEvery = Number(process.env.PORTH_DUMP_EVERY ?? 0), dumpCount = Number(process.env.PORTH_DUMP_COUNT ?? 10);
+const alwaysRender = !!dumpPath || !!process.env.PORTH_ALWAYS_RENDER;
+
+// PORTH_DEBUG=1 traces the window and loop to stderr
+const debug = process.env.PORTH_DEBUG ? message => console.error(`porth: ${message}`) : () => {};
+
+debug(`heap arena at 0x${arenaBase().toString(16)}`);
+
+const start = () => {
+  if (running) return;
+  running = true;
+  setTimeout(tick, 0);
+};
+
+globalThis.requestAnimationFrame = callback => {
+  const handle = nextFrameHandle++;
+  frameQueue.push([ handle, callback ]);
+  start();
+  return handle;
+};
+globalThis.cancelAnimationFrame = handle => {
+  cancelledFrames.add(handle);
+};
+
+// every webgl canvas draws through the window's one context; the one on the page is the window's surface
+// (libraries probe for webgl with throwaway canvases before making theirs)
+const glCanvases = [];
+const pickSurface = () => {
+  const shown = glCanvases.find(x => document.contains(x)) ?? glCanvases[glCanvases.length - 1];
+  if (shown === surface) return;
+  if (surface !== null) surface._surface = false;
+  surface = shown;
+  surface._surface = true;
+};
+
+contextFactories.webgl2 = (canvas, attributes) => {
+  if (surface !== null) {
+    glCanvases.push(canvas);
+    pickSurface();
+    return new WebGL2RenderingContext(canvas, attributes);
+  }
+  debug(`opening a ${innerWidth}x${innerHeight} window, antialias ${attributes.antialias !== false}`);
+  if (!openWindow(document.title || 'porffor', innerWidth, innerHeight, attributes.antialias !== false)) {
+    debug('no GLES 3.0 context');
+    return null;
+  }
+  glCanvases.push(canvas);
+  pickSurface();
+  syncWindowSize();
+  frameInterval = displayInterval();
+  start();
+  return new WebGL2RenderingContext(canvas, attributes);
+};
+
+const syncWindowSize = () => {
+  const size = windowSize();
+  globalThis.innerWidth = size.width;
+  globalThis.outerWidth = size.width;
+  globalThis.innerHeight = size.height;
+  globalThis.outerHeight = size.height;
+  globalThis.devicePixelRatio = size.scale;
+};
+
+// --- input
+
+const namedKeys = new Set([
+  'Enter', 'Tab', 'Backspace', 'Escape', 'Delete', 'Home', 'End', 'PageUp', 'PageDown',
+  'ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+]);
+
+const modifiers = (init, mods) => {
+  init.shiftKey = (mods & 1) !== 0;
+  init.ctrlKey = (mods & 2) !== 0;
+  init.altKey = (mods & 4) !== 0;
+  init.metaKey = (mods & 8) !== 0;
+  return init;
+};
+
+let pointerX = 0, pointerY = 0, buttons = 0;
+const buttonBit = button => button === 0 ? 1 : button === 1 ? 4 : button === 2 ? 2 : 1 << button;
+
+const dispatchPointer = (types, x, y, button, mods) => {
+  const target = pointerCapture.target ?? surface ?? document.body;
+  for (const type of types) {
+    const init = modifiers({
+      bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, offsetX: x, offsetY: y,
+      screenX: x, screenY: y, x, y, movementX: x - pointerX, movementY: y - pointerY, button, buttons,
+      pointerId: 1, pointerType: 'mouse', isPrimary: true, pressure: buttons ? 0.5 : 0, width: 1, height: 1,
+    }, mods);
+    target.dispatchEvent(new DOMEvent(type, init));
+  }
+  pointerX = x;
+  pointerY = y;
+};
+
+const event = new Float64Array(9);
+const dispatchInput = () => {
+  const count = eventCount();
+  for (let i = 0; i < count; i++) {
+    readEvent(i, event);
+    const type = event[0], button = event[1], x = event[2], y = event[3], mods = event[6];
+    // buttons and keys are traced under PORTH_DEBUG; movement would drown them out
+    if (type !== 3 && type !== 6) debug(`input ${[ '', 'button down', 'button up', '', 'key down', 'key up' ][type]} ${type < 3 ? `${button} at ${Math.round(x)},${Math.round(y)}` : eventCode(i)} (frame ${presented})`);
+    if (type === 1) {
+      buttons |= buttonBit(button);
+      dispatchPointer(button === 2 ? [ 'pointerdown', 'mousedown', 'contextmenu' ] : [ 'pointerdown', 'mousedown' ], x, y, button, mods);
+    } else if (type === 2) {
+      buttons &= ~buttonBit(button);
+      dispatchPointer(button === 0 ? [ 'pointerup', 'mouseup', 'click' ] : [ 'pointerup', 'mouseup' ], x, y, button, mods);
+    } else if (type === 3) {
+      dispatchPointer([ 'pointermove', 'mousemove' ], x, y, -1, mods);
+    } else if (type === 6) {
+      const target = pointerCapture.target ?? surface ?? document.body;
+      target.dispatchEvent(new DOMEvent('wheel', modifiers({
+        bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, offsetX: x, offsetY: y,
+        deltaX: event[7], deltaY: event[8], deltaZ: 0, deltaMode: 0, buttons,
+      }, mods)));
+    } else if (type === 4 || type === 5) {
+      const code = eventCode(i), chars = eventChars(i);
+      const key = namedKeys.has(code) ? code : code === 'Space' ? ' ' : (mods & 1) !== 0 ? chars.toUpperCase() : chars;
+      const target = document.activeElement ?? document.body;
+      target.dispatchEvent(new DOMEvent(type === 4 ? 'keydown' : 'keyup', modifiers({
+        bubbles: true, cancelable: true, code, key: key || 'Unidentified', repeat: event[5] !== 0, location: 0, isComposing: false,
+      }, mods)));
+    }
+  }
+};
+
+// --- the loop
+
+const tick = () => {
+  let visible = true;
+  if (surface !== null) {
+    pickSurface();
+    const status = pump();
+    // closing the window ends the program, like closing a browser tab
+    if (status === 0) {
+      debug('window closed');
+      process.exit(0);
+    }
+    if (status === 2) {
+      syncWindowSize();
+      frameInterval = displayInterval();
+      globalThis.dispatchEvent(new DOMEvent('resize'));
+    }
+    dispatchInput();
+    visible = alwaysRender || onScreen();
+    if (visible === document.hidden) {
+      debug(visible ? 'window visible, frames resume' : 'window hidden, frames paused');
+      document.hidden = !visible;
+      document.visibilityState = visible ? 'visible' : 'hidden';
+      document.dispatchEvent(new DOMEvent('visibilitychange'));
+    }
+  }
+
+  // a hidden window gets no frames, like a background tab
+  if (frameQueue.length === 0 || !visible) {
+    if (surface === null && frameQueue.length === 0) {
+      debug('no window and no frames queued, loop idle');
+      running = false;
+      return;
+    }
+    setTimeout(tick, frameQueue.length === 0 ? 8 : 100);
+    return;
+  }
+
+  pollNetwork();
+  const queue = frameQueue, now = performance.now();
+  frameQueue = [];
+  lastFrameAt = now;
+  for (const [ handle, callback ] of queue) {
+    if (cancelledFrames.delete(handle)) continue;
+    // PORTH_UNCAUGHT=1 lets an error leave the callback uncaught: the runtime then stops where it was thrown,
+    // which is where a debugger's backtrace is the page's call chain
+    if (uncaught) callback(now);
+    else {
+      // reported, and the loop goes on: a browser doesn't close the tab over a frame callback's error
+      try {
+        callback(now);
+      } catch (err) {
+        console.error('Uncaught (in an animation frame)', err);
+      }
+    }
+  }
+
+  // PORTH_DEBUG: frames shown and time spent in the page's callbacks, every two seconds
+  const worked = performance.now() - now;
+  statFrames++;
+  statWork += worked;
+  if (worked > statWorst) statWorst = worked;
+  // a frame that missed two display intervals says what it spent its time on
+  if (worked > 2 * Math.max(frameInterval, 8) && presented > 1) {
+    debug(`long frame ${presented}: ${worked.toFixed(1)} ms (shaders ${(stats.shaders - seenShaders).toFixed(1)}, texture uploads ${(stats.uploads - seenUploads).toFixed(1)}, 2d canvas ${(stats.canvas - seenCanvas).toFixed(1)})`);
+  }
+  seenShaders = stats.shaders;
+  seenUploads = stats.uploads;
+  seenCanvas = stats.canvas;
+  if (statLast > 0 && now - statLast > statGap) statGap = now - statLast;
+  statLast = now;
+  if (now - statSince >= 2000) {
+    debug(`${(statFrames * 1000 / (now - statSince)).toFixed(1)} fps, script ${(statWork / statFrames).toFixed(2)} ms per frame (worst ${statWorst.toFixed(1)}), longest gap between frames ${statGap.toFixed(1)} ms; shaders ${stats.shaders.toFixed(0)} ms, texture uploads ${stats.uploads.toFixed(0)} ms, 2d canvas ${stats.canvas.toFixed(0)} ms`);
+    stats.shaders = 0;
+    stats.uploads = 0;
+    stats.canvas = 0;
+    seenShaders = 0;
+    seenUploads = 0;
+    seenCanvas = 0;
+    statWorst = 0;
+    statGap = 0;
+    statFrames = 0;
+    statWork = 0;
+    statSince = now;
+  }
+
+  if (surface !== null) {
+    presented++;
+    if (presented === 1) debug(`first frame after ${Math.round(now)}ms`);
+    if (dumpPath && dumpEvery > 0) {
+      // a strip of frames: out-00.ppm, out-01.ppm, ... and the program runs on
+      const taken = (presented - dumpAt) / dumpEvery;
+      if (taken >= 0 && taken < dumpCount && Number.isInteger(taken)) dumpFrame(dumpPath.replace(/(\.[a-z]+)?$/, `-${String(taken).padStart(2, '0')}$1`));
+    } else if (dumpPath && presented === dumpAt) {
+      dumpFrame(dumpPath);
+      process.exit(0);
+    }
+    present();
+  }
+
+  // the swap only waits for vsync while the window is visible; whenever the frame came in under the display's interval, the timer makes up the rest
+  const spent = performance.now() - lastFrameAt;
+  if (spent < frameInterval - 1) setTimeout(tick, frameInterval - spent);
+    else setImmediate(tick);
+};
+
+// webgl 1 pages get the webgl2 context: its api is a superset but for extensions that became core
+contextFactories.webgl = contextFactories.webgl2;
+contextFactories['experimental-webgl'] = contextFactories.webgl2;

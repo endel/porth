@@ -1,0 +1,422 @@
+#!/usr/bin/env node
+// porth build game.ts [--target macos|linux|windows|ios] [--release] [-o dir]
+// porth run game.ts [--release] [-- ...args]
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { buildSync, transformSync } from 'esbuild';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const cache = path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache'), 'porth');
+
+// prebuilt ANGLE per target: [ cache name, url, archive kind, directory holding the libraries ]
+const angleBuilds = {
+  macos: [ 'kivy-chromium-7151_rev1-macos-universal', 'https://github.com/kivy/angle-builder/releases/download/chromium-7151_rev1/angle-macos-universal.tar.gz', 'tar', '.' ],
+  'windows-x86_64': [ 'mmozeiko-2026-11-22-x64', 'https://github.com/mmozeiko/build-angle/releases/download/2026-11-22/angle-x64-2026-11-22.zip', 'zip', null ],
+  'windows-aarch64': [ 'mmozeiko-2026-11-22-arm64', 'https://github.com/mmozeiko/build-angle/releases/download/2026-11-22/angle-arm64-2026-11-22.zip', 'zip', null ],
+};
+const hostArch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+const hostOs = { darwin: 'macos', linux: 'linux', win32: 'windows' }[process.platform];
+
+const die = message => {
+  console.error(`porth: ${message}`);
+  process.exit(1);
+};
+
+const usage = () => {
+  console.log(`Usage: porth <build|run> <entry.ts|js> [options] [-- args]
+
+  --target <t>   macos, linux, windows, ios, or a zig triple (default: this machine)
+  --release      optimize for speed (slower build)
+  --debug        name the function in runtime error messages, keep symbols
+  --porffor=<flag>  pass a flag to the porffor compiler (repeatable), like --porffor=--no-ic
+  --no-gc        never collect garbage (memory only grows): to tell a collector fault from a program's
+  --full-gc      only full collections, no minor ones
+  --keep-pages   never return freed heap pages to the system
+  -o <dir>       output directory (default: dist/<target>)
+  --name <name>  executable name (default: the entry's file name)
+  --assets <dir> files the program loads, copied beside the executable (into the bundle on iOS)
+  --bundle-id <id>  iOS bundle identifier (default: dev.porth.<name>)
+  --sign <identity> iOS code signing identity (default: ad-hoc, which only simulators accept)`);
+  process.exit(0);
+};
+
+const argv = process.argv.slice(2);
+const command = argv.shift();
+if (!command || command === 'help' || command === '--help' || command === '-h') usage();
+if (command !== 'build' && command !== 'run') die(`unknown command '${command}'`);
+
+const options = { porffor: [], target: hostOs, release: false, out: null, name: null, assets: null, bundleId: null, sign: '-' };
+let entry = null, programArgs = [];
+for (let i = 0; i < argv.length; i++) {
+  const arg = argv[i];
+  if (arg === '--') { programArgs = argv.slice(i + 1); break; }
+  if (arg === '--release') options.release = true;
+  else if (arg === '--debug') options.debug = true;
+  else if (arg === '--no-gc') options.noGc = true;
+  else if (arg.startsWith('--porffor=')) options.porffor.push(arg.slice(10));
+  else if (arg === '--full-gc') options.fullGc = true;
+  else if (arg === '--keep-pages') options.keepPages = true;
+  else if (arg === '--target') options.target = argv[++i];
+  else if (arg === '-o') options.out = argv[++i];
+  else if (arg === '--name') options.name = argv[++i];
+  else if (arg === '--assets') options.assets = argv[++i];
+  else if (arg === '--bundle-id') options.bundleId = argv[++i];
+  else if (arg === '--sign') options.sign = argv[++i];
+  else if (arg[0] === '-') die(`unknown option '${arg}'`);
+  else if (entry === null) entry = arg;
+  else die(`unexpected argument '${arg}'`);
+}
+if (!entry) die('no entry file given');
+if (!fs.existsSync(entry)) die(`cannot find ${entry}`);
+entry = fs.realpathSync(entry);
+
+const triples = { macos: `${hostArch}-macos`, linux: 'x86_64-linux-gnu', windows: 'x86_64-windows-gnu', ios: 'aarch64-ios.15.0' };
+const triple = triples[options.target] ?? options.target;
+const targetOs = [ 'macos', 'linux', 'windows', 'ios' ].find(x => triple.includes(x)) ?? die(`unsupported target '${options.target}'`);
+if (command === 'run' && targetOs !== hostOs) die(`cannot run a ${targetOs} build on ${hostOs}`);
+
+const name = options.name ?? path.basename(entry).replace(/\.[^.]+$/, '');
+const outDir = path.resolve(options.out ?? path.join('dist', options.target));
+const work = path.join(cache, 'build', crypto.createHash('sha1').update(`${entry}\0${triple}`).digest('hex').slice(0, 16));
+
+const step = (label, fn) => {
+  const start = performance.now();
+  const result = fn();
+  console.error(`\x1b[2m${String(Math.round(performance.now() - start)).padStart(7)}ms\x1b[0m  ${label}`);
+  return result;
+};
+
+// --- the page's module graph, readied for porffor by esbuild: jsx and types compiled away, asset and css
+// imports made modules, import.meta.env filled in. One output module per source module, so porffor emits one
+// C unit each: units compile in parallel, and only changed ones again.
+
+const assetExtensions = [ 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'glb', 'gltf', 'bin', 'ktx2', 'mp3', 'ogg', 'wav', 'woff', 'woff2', 'ttf' ];
+const scriptLoaders = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.json': 'json' };
+const importedAssets = path.join(work, 'assets');
+
+// names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
+const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function' ];
+
+const prepare = () => {
+  const out = path.join(work, 'src');
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.rmSync(importedAssets, { recursive: true, force: true });
+  fs.mkdirSync(out, { recursive: true });
+
+  // vite's env: VITE_* from the environment, production mode
+  const env = { MODE: 'production', DEV: false, PROD: true, SSR: false, BASE_URL: '/' };
+  for (const key in process.env) if (key.startsWith('VITE_')) env[key] = process.env[key];
+  const define = {
+    'import.meta.env': JSON.stringify(env), 'process.env.NODE_ENV': '"production"',
+    // runtime/web.js has the browser's versions: porffor would bind these names to node's, network stack and all
+    // (and its stand-in for Function, which refuses to compile code at run time)
+    ...Object.fromEntries(browserGlobals.flatMap(x => [ [ x, `__porth_${x}` ], [ `globalThis.${x}`, `globalThis.__porth_${x}` ] ])),
+  };
+
+  // library settings a native build needs, in a module of their own: imports run before any statement beside them
+  let start = `import ${JSON.stringify(entry)};\n`;
+  const nodePaths = [];
+  try {
+    // pixi: its no-eval build, main-thread image decoding, and functions for uniform parsers given as code
+    const unsafeEval = path.dirname(createRequire(entry).resolve('pixi.js/unsafe-eval'));
+    const prelude = path.join(work, 'prelude-pixi.js');
+    fs.writeFileSync(prelude, fs.readFileSync(path.join(root, 'runtime/preludes/pixi.js'), 'utf8').replaceAll('PIXI_UNSAFE_EVAL', unsafeEval));
+    start = `import ${JSON.stringify(prelude)};\n${start}`;
+    // the prelude sits outside the project: its imports resolve from the entry's packages
+    for (let dir = path.dirname(entry); dir !== path.dirname(dir); dir = path.dirname(dir)) nodePaths.push(path.join(dir, 'node_modules'));
+  } catch {}
+
+  // a bundle that is never written: esbuild's resolution of every import in the graph is what's wanted
+  let graph;
+  try {
+    graph = buildSync({
+      // resolved as if it sat beside the entry
+      stdin: { contents: start, resolveDir: path.dirname(entry), loader: 'js' },
+      absWorkingDir: '/',
+      nodePaths,
+      bundle: true,
+      write: false,
+      metafile: true,
+      outdir: '/out',
+      format: 'esm',
+      platform: 'browser',
+      target: 'es2022',
+      jsx: 'automatic',
+      external: [ 'node:*' ],
+      loader: { ...Object.fromEntries(assetExtensions.map(x => [ `.${x}`, 'file' ])), '.css': 'empty' },
+      define,
+      logLevel: 'warning',
+    }).metafile.inputs;
+  } catch {
+    die('could not resolve the program\'s imports');
+  }
+
+  const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '') + (graph[file]?.format === 'cjs' ? '.cjs' : '.mjs'));
+  const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const file in graph) {
+    // esbuild's own helper modules (<define:...>) have nothing on disk
+    if (file !== '<stdin>' && (file[0] === '<' || file.includes(':'))) continue;
+    const source = '/' + file.replace(/[?#].*$/, ''), extension = path.extname(source).toLowerCase();
+    let code;
+    if (file === '<stdin>') {
+      code = start;
+    } else if (assetExtensions.includes(extension.slice(1))) {
+      // served from the page's root, like a bundler's asset url
+      const bytes = fs.readFileSync(source);
+      const name = `${path.basename(source, extension)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${extension}`;
+      fs.mkdirSync(importedAssets, { recursive: true });
+      fs.writeFileSync(path.join(importedAssets, name), bytes);
+      code = `export default ${JSON.stringify(`/assets/${name}`)};\n`;
+    } else if (extension === '.css') {
+      code = file.includes('?raw') ? `export default ${JSON.stringify(fs.readFileSync(source, 'utf8'))};\n` : '';
+    } else {
+      const loader = scriptLoaders[extension] ?? 'js';
+      try {
+        code = transformSync(fs.readFileSync(source, 'utf8'), {
+          loader, sourcefile: source, target: 'es2022', jsx: 'automatic', define, logLevel: 'warning',
+          ...(loader === 'json' ? { format: 'esm' } : {}),
+        }).code;
+      } catch {
+        die(`could not transform ${source}`);
+      }
+    }
+    // every specifier becomes the path esbuild resolved it to
+    if (graph[file].imports.length > 0 && code) {
+      for (const record of graph[file].imports) {
+        if (record.external || !record.original) continue;
+        const target = JSON.stringify(mirror(record.path));
+        code = code.replace(new RegExp(`(\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)(["'])${escape(record.original)}\\2`, 'g'), (_, before) => before + target);
+      }
+    }
+    const to = mirror(file);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.writeFileSync(to, code);
+  }
+  return mirror('<stdin>');
+};
+
+// --- js -> C units, by porffor
+
+const emitUnits = script => {
+  const porffor = path.join(root, 'vendor/porffor/runtime/index.js');
+  if (!fs.existsSync(porffor)) die('vendor/porffor is missing: run `git submodule update --init`');
+
+  // browser globals first, then the page's script untouched
+  const stub = path.join(work, 'entry.js');
+  fs.mkdirSync(work, { recursive: true });
+  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\nimport ${JSON.stringify(script)};\n`);
+
+  const units = path.join(work, 'units');
+  fs.rmSync(units, { recursive: true, force: true });
+  const porf = spawnSync(process.execPath, [
+    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', units + '/', '--quiet', ...(options.debug ? [ '-d' ] : []), ...(options.noGc ? [ '--no-gc' ] : []), ...options.porffor,
+  ], { stdio: 'inherit', cwd: path.dirname(entry) });
+  if (porf.status === 9) die(`node ${process.version} lacks --experimental-import-text, which porffor needs: use a newer node`);
+  if (porf.status !== 0) die('porffor could not compile the program');
+  if (options.keepPages) {
+    // freed heap pages stay mapped: the collector never hands memory back to the system
+    const file = path.join(units, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
+    const discard = 'void porf_gc_madv_dontneed(u8* lo, u8* hi) {';
+    if (!source.includes(discard)) die('--keep-pages: the collector in this porffor is not the one this option knows');
+    fs.writeFileSync(file, source.replace(discard, discard + '\n  return;'));
+  }
+  if (options.fullGc) {
+    // every collection a full one: porffor's emitted runtime switches to minor collections past 8MB live
+    const file = path.join(units, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
+    const minor = 'const int full = porf_gc_last_live_bytes < 8388608ull || porf_gc_survival > 50;';
+    if (!source.includes(minor)) die('--full-gc: the collector in this porffor is not the one this option knows');
+    fs.writeFileSync(file, source.replace(minor, 'const int full = 1;'));
+  }
+  return units;
+};
+
+// --- ANGLE: prebuilt, shipped beside the executable
+
+// linux uses the system's GLES
+const fetchAngle = () => {
+  const build = angleBuilds[targetOs] ?? angleBuilds[`${targetOs}-${triple.split('-')[0]}`];
+  if (!build) return null;
+  const [ id, url, kind ] = build;
+  const dir = path.join(cache, 'angle', id);
+  if (!fs.existsSync(dir)) {
+    const temp = `${dir}.${process.pid}`;
+    fs.mkdirSync(temp, { recursive: true });
+    const unpack = kind === 'zip' ? 'curl -fsSL "$0" -o "$1/a.zip" && unzip -q "$1/a.zip" -d "$1" && rm "$1/a.zip"' : 'curl -fsSL "$0" | tar xz -C "$1"';
+    const got = spawnSync('sh', [ '-c', unpack, url, temp ], { stdio: 'inherit' });
+    if (got.status !== 0) {
+      fs.rmSync(temp, { recursive: true, force: true });
+      die(`could not download ANGLE from ${url}`);
+    }
+    fs.renameSync(temp, dir);
+  }
+  // archives nest the libraries differently: find them
+  const wanted = targetOs === 'windows' ? 'libEGL.dll' : 'libEGL.dylib';
+  const found = fs.readdirSync(dir, { recursive: true }).find(x => path.basename(x) === wanted);
+  if (!found) die(`${wanted} is missing from ${dir}`);
+  return path.dirname(path.join(dir, found));
+};
+
+// --- C units + platform layer -> executable, by zig
+
+// libraries the node runtime declares but a browser-style program never reaches: their code is stripped as
+// unused, except by COFF linkers, which resolve every symbol first
+const unlinked = /^_?(uv_|SSL_|EVP_|OSSL_|ERR_|BIO_|PEM_|X509|EC_|BN_|RAND_|RSA_|DH_|HMAC|OPENSSL_|CRYPTO_|ASN1_|OBJ_|PKCS|TLS_|d2i_|i2d_|BROTLI|Brotli|ZSTD_|deflate|inflate|crc32|adler32|zlib)/;
+
+const xcrun = (...args) => {
+  const got = spawnSync('xcrun', args, { encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'inherit' ] });
+  if (got.error?.code === 'ENOENT') die('iOS builds need Xcode (xcrun was not found)');
+  if (got.status !== 0) die(`xcrun ${args[0]} ${args[1] ?? ''} failed`);
+  return got.stdout.trim();
+};
+const iosSdk = targetOs === 'ios' ? xcrun('--sdk', 'iphoneos', '--show-sdk-path') : null;
+
+const link = (units, angle) => {
+  const files = fs.readdirSync(units).filter(x => x.endsWith('.c'));
+  const mainUnit = files.find(x => /^int main\(/m.test(fs.readFileSync(path.join(units, x), 'utf8')));
+  const prefix = path.join(work, 'out');
+  const stubs = path.join(work, 'stubs.c');
+  const build = () => {
+    fs.rmSync(prefix, { recursive: true, force: true });
+    const zig = spawnSync('zig', [
+      'build', '--build-file', path.join(root, 'build.zig'),
+      '--prefix', prefix,
+      // shared across programs, so SDL builds once per target
+      '--cache-dir', path.join(cache, 'zig'),
+      // the host's own target stays implicit, so zig finds the system SDK
+      ...(triple === triples[hostOs] ? [] : [ `-Dtarget=${triple}` ]),
+      `-Droot=${root}`, `-Dname=${name}`, `-Dunits=${units}`, `-Dunit-files=${files.join(',')}`,
+      ...(options.release ? [ '-Drelease' ] : []),
+      ...(options.debug ? [ '-Dsymbols' ] : []),
+      ...(angle ? [ `-Dangle=${angle}` ] : []),
+      // PORTH_UNIT_OBJECTS=<dir>: link units compiled by another C compiler, to compare
+      ...(process.env.PORTH_UNIT_OBJECTS ? [ `-Dunit-objects=${process.env.PORTH_UNIT_OBJECTS}` ] : []),
+      ...(fs.existsSync(stubs) ? [ `-Dstubs=${stubs}` ] : []),
+      ...(iosSdk ? [ `-Dsdk=${iosSdk}`, `-Dmain-unit=${mainUnit}` ] : []),
+    ], { stdio: [ 'inherit', 'inherit', 'pipe' ], encoding: 'utf8', maxBuffer: 1 << 28 });
+    if (zig.error?.code === 'ENOENT') die('zig is not installed (0.17 or newer is needed)');
+    return zig;
+  };
+
+  let zig = build();
+  if (zig.status !== 0) {
+    // every undefined symbol belongs to an unlinked library: trap them and link again
+    const missing = [ ...new Set([ ...zig.stderr.matchAll(/undefined symbol: (\S+)/g) ].map(x => x[1])) ];
+    if (missing.length > 0 && missing.every(x => unlinked.test(x))) {
+      const known = fs.existsSync(stubs) ? [ ...fs.readFileSync(stubs, 'utf8').matchAll(/^void (\w+)\(/gm) ].map(x => x[1]) : [];
+      const all = [ ...new Set([ ...known, ...missing ]) ].sort();
+      fs.writeFileSync(stubs, `// symbols of libraries porth does not link for this target: reaching one ends the program
+#include <stdio.h>
+#include <stdlib.h>
+static void missing(const char *name) {
+  fprintf(stderr, "porth: %s was called, but its library is not linked on this target\\n", name);
+  abort();
+}
+${all.map(x => `void ${x}(void) { missing("${x}"); }`).join('\n')}
+`);
+      zig = build();
+    }
+  }
+  if (zig.status !== 0) {
+    process.stderr.write(zig.stderr);
+    die('the native build failed');
+  }
+  return path.join(prefix, targetOs === 'ios' ? 'lib' : 'bin');
+};
+
+// --- iOS: Apple's linker and bundle layout around the library zig compiled
+
+const MIN_IOS = '15.0';
+
+// SDL publishes its Apple frameworks in a disk image
+const fetchSdlFramework = () => {
+  const dir = path.join(cache, 'sdl', 'SDL3.xcframework');
+  if (!fs.existsSync(dir)) {
+    const version = '3.4.20', dmg = path.join(cache, 'sdl', `SDL3-${version}.dmg`), mount = path.join(cache, 'sdl', 'mnt');
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    const got = spawnSync('sh', [ '-c', 'curl -fsSL "$0" -o "$1" && hdiutil attach -nobrowse -readonly -mountpoint "$2" "$1" >/dev/null && cp -R "$2/SDL3.xcframework" "$3.tmp" && mv "$3.tmp" "$3"; hdiutil detach "$2" >/dev/null',
+      `https://github.com/libsdl-org/SDL/releases/download/release-${version}/SDL3-${version}.dmg`, dmg, mount, dir ], { stdio: 'inherit' });
+    if (got.status !== 0 || !fs.existsSync(dir)) die('could not fetch the SDL3 frameworks for iOS');
+  }
+  return path.join(dir, 'ios-arm64');
+};
+
+const bundleIos = lib => {
+  const frameworks = fetchSdlFramework();
+  const arch = [ '-arch', 'arm64', `-miphoneos-version-min=${MIN_IOS}` ];
+
+  // ada links against Apple's libc++, so Apple's compiler builds it
+  const adaObject = path.join(work, 'ada.o');
+  if (!fs.existsSync(adaObject)) {
+    const pkgs = path.join(root, 'zig-pkg');
+    const adaDir = fs.readdirSync(pkgs).map(x => path.join(pkgs, x)).find(x => fs.existsSync(path.join(x, 'ada.cpp')));
+    xcrun('--sdk', 'iphoneos', 'clang++', ...arch, '-std=c++20', '-O2', '-fno-exceptions', '-fno-rtti', '-c', path.join(adaDir, 'ada.cpp'), '-o', adaObject);
+  }
+
+  const app = path.join(outDir, `${name}.app`);
+  fs.rmSync(app, { recursive: true, force: true });
+  fs.mkdirSync(path.join(app, 'Frameworks'), { recursive: true });
+  xcrun('--sdk', 'iphoneos', 'clang++', ...arch, path.join(lib, `lib${name}.a`), adaObject,
+    '-F', frameworks, '-framework', 'SDL3', '-framework', 'OpenGLES', '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'QuartzCore',
+    '-Wl,-dead_strip', '-Wl,-rpath,@executable_path/Frameworks', '-Wl,-stack_size,0x1000000', '-o', path.join(app, name));
+  fs.cpSync(path.join(frameworks, 'SDL3.framework'), path.join(app, 'Frameworks/SDL3.framework'), { recursive: true });
+  for (const extra of [ 'Headers', 'CMake', 'INSTALL.md', 'README.md' ]) fs.rmSync(path.join(app, 'Frameworks/SDL3.framework', extra), { recursive: true, force: true });
+
+  const id = options.bundleId ?? `dev.porth.${name.replace(/[^A-Za-z0-9-]/g, '-')}`;
+  fs.writeFileSync(path.join(app, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>${name}</string>
+  <key>CFBundleIdentifier</key><string>${id}</string>
+  <key>CFBundleName</key><string>${name}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+  <key>MinimumOSVersion</key><string>${MIN_IOS}</string>
+  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+  <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+  <key>UILaunchScreen</key><dict/>
+  <key>UIRequiresFullScreen</key><true/>
+  <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortrait</string></array>
+</dict>
+</plist>
+`);
+  if (options.assets) fs.cpSync(options.assets, app, { recursive: true });
+  if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(app, 'assets'), { recursive: true });
+  const sign = spawnSync('codesign', [ '--force', '--sign', options.sign, path.join(app, 'Frameworks/SDL3.framework') ], { stdio: 'inherit' });
+  const signApp = spawnSync('codesign', [ '--force', '--sign', options.sign, app ], { stdio: 'inherit' });
+  if (sign.status !== 0 || signApp.status !== 0) die('code signing failed');
+  return app;
+};
+
+const script = step('prepared modules', prepare);
+const units = step('compiled to C', () => emitUnits(script));
+const angle = fetchAngle();
+const bin = step(`built for ${triple}`, () => link(units, angle));
+
+fs.mkdirSync(outDir, { recursive: true });
+if (targetOs === 'ios') {
+  const app = step('bundled', () => bundleIos(bin));
+  console.error(path.relative(process.cwd(), app));
+  process.exit(0);
+}
+if (options.assets) fs.cpSync(options.assets, outDir, { recursive: true });
+// files the script imported: it refers to them as /assets/<name>
+if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(outDir, 'assets'), { recursive: true });
+for (const file of fs.readdirSync(bin)) {
+  if (file.endsWith('.pdb')) continue;
+  fs.copyFileSync(path.join(bin, file), path.join(outDir, file));
+}
+const exe = path.join(outDir, targetOs === 'windows' ? `${name}.exe` : name);
+console.error(`${path.relative(process.cwd(), exe)} (${(fs.statSync(exe).size / 1e6).toFixed(1)}MB)`);
+
+if (command === 'run') {
+  const run = spawnSync(exe, programArgs, { stdio: 'inherit', cwd: path.dirname(entry) });
+  process.exit(run.status ?? 1);
+}
