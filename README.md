@@ -28,7 +28,7 @@ PORTH_URL='http://localhost:2567/?name=Mac' ./out/net   # the page's address: it
 - Xcode, for iOS only
 - `git submodule update --init` for `vendor/porffor`, and `npm install` (esbuild)
 
-SDL3, plutovg, ada and [quic-zig](https://github.com/endel/quic-zig) (sockets and TLS) are fetched by zig; stb_image, stb_vorbis, dr_mp3 and dr_wav are in `platform/vendor`; ANGLE and the SDL3 iOS framework are downloaded into `~/.cache/porth` on first use.
+SDL3, plutovg, ada, [quic-zig](https://github.com/endel/quic-zig) (sockets and TLS) and wasmz (only for programs using WebAssembly) are fetched by zig; stb_image, stb_vorbis, dr_mp3 and dr_wav are in `platform/vendor`; ANGLE and the SDL3 iOS framework are downloaded into `~/.cache/porth` on first use.
 
 ## Status
 
@@ -58,6 +58,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 | `PORTH_ALWAYS_RENDER=1` | keep rendering while the window is hidden |
 | `PORTH_ARENA=0x400010000` | map porffor's heap arena at that address (`hint`: wherever the system puts it), to reproduce what an arena off a 4GB boundary does |
 | `PORTH_TLS_INSECURE=1` | accept any certificate on `https:` and `wss:`: a development server's self-signed one |
+| `PORTH_WASM_SIMD=1` | let WebAssembly feature probes for SIMD pass (off by default: wasmz crashes in meshoptimizer's SIMD decoder) |
 | `PORTH_AUDIO=off` | open no audio device; the mix still runs, at the wall clock's pace |
 | `PORTH_AUDIO_DUMP=mix.f32` | write the mix as raw 48 kHz stereo float samples, to check sound unattended |
 | `PORTH_MAX_FPS=30` | cap frames below the display's rate; `0` lifts the cap, to measure headroom |
@@ -68,6 +69,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - `bin/porth.js`: the CLI. esbuild resolves the page's imports and compiles each module to plain JS (one output per module, so porffor emits one C unit each and rebuilds stay incremental); porffor compiles those to C; `zig build` links them. Xcode's tools link and bundle for iOS.
 - `build.zig`: the units plus the platform layer, SDL3 and ada, for one target.
 - `runtime/`: the browser, in JS, compiled into every program. `dom.js`, `frames.js` (frame loop and input), `webgl2.js` and `webgl2-generated.js` (`npm run generate`), `canvas2d.js`, `audio.js` (Web Audio and `<audio>`), `web.js` (fetch, images, storage, navigator and the smaller APIs), `net.js` (HTTP and WebSocket), `resources.js` (where URLs lead), `native.js` (the calls into the platform layer).
+- `runtime/wasm.js`: `WebAssembly` over wasmz's C API, in programs that use it.
 - `runtime/preludes/`: settings a library needs before the page runs. `pixi.js` selects pixi's no-eval build and supplies functions for uniform parsers that libraries give as code.
 - `platform/porth.c`: window, GLES context, events and image decoding over SDL3. `porth_gl.*` resolves GLES at runtime, so no target links a GL library. `porth_canvas.c` draws the 2d canvas with plutovg; `porth_net.zig` is non-blocking TCP, under quic-zig's TLS 1.3 client for `https:` and `wss:`, with certificates checked against the system's roots; `porth_audio.c` mixes the Web Audio graph on SDL's audio thread.
 - `platform/porth_mem.c`: keeps porffor's heap arena on a 4GB boundary. Its collector tells heap pointers by their low 32 bits and only hints at the address; a displaced arena (about one launch in seven of a windowed program on macOS) loses live objects.
@@ -79,6 +81,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 
 - **No code is generated at run time.** `new Function` and `eval` of built strings can't exist in a compiled binary. The page's `Function` is pointed at one that refuses, so libraries that probe for it take their interpreted paths.
 - **No workers.** `new Worker` throws, as it does under a policy that forbids them.
+- **WebAssembly is interpreted.** A program that names `WebAssembly` gets [wasmz](https://github.com/Ray-D-Song/wasmz) linked in (`--no-wasm` leaves it out, `--wasm` forces it). There is no JIT, so a module runs several times slower than in a browser: fine for a decoder at load time, costly for per-frame work. `memory.buffer` is a copy, written back before each call into the module and refreshed after it; i64 crosses as a number; tables and reference types don't cross. Feature probes for SIMD fail unless `PORTH_WASM_SIMD=1`, so libraries pick their plain builds.
 - **Node's globals stay out.** Porffor binds names like `fetch`, `crypto` and `Response` to its Node runtime (and the network stack behind it) wherever they appear. The CLI renames the page's uses to porth's browser versions.
 - **URLs are files.** A root-relative URL (`/assets/x.png`) is looked up beside the executable, a relative one under the working directory first. `http:`, `https:`, `ws:` and `wss:` go to the network.
 - **A page's errors don't end it.** A listener or frame callback that throws is reported and the loop goes on, as in a browser.

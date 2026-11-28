@@ -21,6 +21,7 @@ pub fn build(b: *std.Build) void {
     const unit_objects = b.option([]const u8, "unit-objects", "Directory of prebuilt objects for the units, instead of compiling them");
     const sdk = b.option([]const u8, "sdk", "Apple SDK to compile against (iOS)");
     const main_unit = b.option([]const u8, "main-unit", "The unit defining main, renamed where the platform owns it (iOS)");
+    const wasm = b.option(bool, "wasm", "Link wasmz, the interpreter behind the page's WebAssembly") orelse false;
 
     // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
     const ios = os == .ios;
@@ -137,6 +138,63 @@ pub fn build(b: *std.Build) void {
         },
         .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
+
+    // WebAssembly: runtime/wasm.js calls wasmz's C API. Its package exports the interpreter's module but not the
+    // C API's, so the module graph of its build.zig is repeated here, against the pinned commit.
+    if (wasm) {
+        if (b.lazyDependency("wasmz", .{})) |dep| {
+            const options = b.addOptions();
+            options.addOption(bool, "profiling", false);
+            const payload = b.createModule(.{ .root_source_file = dep.path("src/parser/payload.zig"), .target = target, .optimize = .fast });
+            const parser = b.createModule(.{
+                .root_source_file = dep.path("src/parser/root.zig"),
+                .target = target,
+                .optimize = .fast,
+                .imports = &.{.{ .name = "payload", .module = payload }},
+            });
+            const core = b.createModule(.{
+                .root_source_file = dep.path("src/core/root.zig"),
+                .target = target,
+                .optimize = .fast,
+                .imports = &.{.{ .name = "payload", .module = payload }},
+            });
+            const zigrc = b.createModule(.{ .root_source_file = dep.path("src/libs/zigrc/root.zig"), .target = target, .optimize = .fast });
+            const interpreter = b.createModule(.{
+                .root_source_file = dep.path("src/root.zig"),
+                .target = target,
+                .optimize = .fast,
+                .imports = &.{
+                    .{ .name = "zigrc", .module = zigrc },
+                    .{ .name = "parser", .module = parser },
+                    .{ .name = "payload", .module = payload },
+                    .{ .name = "core", .module = core },
+                    .{ .name = "build_options", .module = options.createModule() },
+                },
+            });
+            const wasi = b.createModule(.{
+                .root_source_file = dep.path("src/wasi/root.zig"),
+                .target = target,
+                .optimize = .fast,
+                .imports = &.{
+                    .{ .name = "core", .module = core },
+                    .{ .name = "wasmz", .module = interpreter },
+                    .{ .name = "build_options", .module = options.createModule() },
+                },
+            });
+            mod.addObject(b.addObject(.{
+                .name = "wasmz",
+                .root_module = b.createModule(.{
+                    .root_source_file = dep.path("src/capi.zig"),
+                    .target = target,
+                    .optimize = .fast,
+                    .link_libc = true,
+                    .strip = release and !symbols,
+                    .imports = &.{ .{ .name = "wasmz", .module = interpreter }, .{ .name = "wasi", .module = wasi } },
+                }),
+            }));
+            mod.addIncludePath(b.path("platform/vendor"));
+        }
+    }
 
     if (stubs) |file| mod.addCSourceFile(.{ .file = .{ .cwd_relative = file }, .flags = &.{"-O1"} });
 

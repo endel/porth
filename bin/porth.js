@@ -37,6 +37,7 @@ const usage = () => {
   --no-gc        never collect garbage (memory only grows): to tell a collector fault from a program's
   --full-gc      only full collections, no minor ones
   --keep-pages   never return freed heap pages to the system
+  --wasm, --no-wasm  link the WebAssembly interpreter or leave it out (default: linked when the program names WebAssembly)
   -o <dir>       output directory (default: dist/<target>)
   --name <name>  executable name (default: the entry's file name)
   --assets <dir> files the program loads, copied beside the executable (into the bundle on iOS)
@@ -61,6 +62,8 @@ for (let i = 0; i < argv.length; i++) {
   else if (arg.startsWith('--porffor=')) options.porffor.push(arg.slice(10));
   else if (arg === '--full-gc') options.fullGc = true;
   else if (arg === '--keep-pages') options.keepPages = true;
+  else if (arg === '--wasm') options.wasm = true;
+  else if (arg === '--no-wasm') options.wasm = false;
   else if (arg === '--target') options.target = argv[++i];
   else if (arg === '-o') options.out = argv[++i];
   else if (arg === '--name') options.name = argv[++i];
@@ -100,7 +103,7 @@ const scriptLoaders = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', 
 const importedAssets = path.join(work, 'assets');
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
-const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream' ];
+const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'WebAssembly' ];
 
 const prepare = () => {
   const out = path.join(work, 'src');
@@ -193,6 +196,8 @@ const prepare = () => {
         code = code.replace(new RegExp(`(\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)(["'])${escape(record.original)}\\2`, 'g'), (_, before) => before + target);
       }
     }
+    // the interpreter is linked only into programs that name WebAssembly
+    if (options.wasm === undefined && code && code.includes('__porth_WebAssembly')) options.wasm = true;
     const to = mirror(file);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.writeFileSync(to, code);
@@ -210,7 +215,8 @@ const emitUnits = script => {
   // browser globals first, then the page's script untouched
   const stub = path.join(work, 'entry.js');
   fs.mkdirSync(work, { recursive: true });
-  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\nimport ${JSON.stringify(script)};\n`);
+  const wasm = options.wasm ? `import ${JSON.stringify(path.join(root, 'runtime/wasm.js'))};\n` : '';
+  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}import ${JSON.stringify(script)};\n`);
 
   const units = path.join(work, 'units');
   fs.rmSync(units, { recursive: true, force: true });
@@ -294,6 +300,7 @@ const link = (units, angle) => {
       ...(options.release ? [ '-Drelease' ] : []),
       ...(options.debug ? [ '-Dsymbols' ] : []),
       ...(angle ? [ `-Dangle=${angle}` ] : []),
+      ...(options.wasm ? [ '-Dwasm' ] : []),
       // PORTH_UNIT_OBJECTS=<dir>: link units compiled by another C compiler, to compare
       ...(process.env.PORTH_UNIT_OBJECTS ? [ `-Dunit-objects=${process.env.PORTH_UNIT_OBJECTS}` ] : []),
       ...(fs.existsSync(stubs) ? [ `-Dstubs=${stubs}` ] : []),
