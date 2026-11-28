@@ -12,7 +12,7 @@ let surface = null; // the canvas drawing into the window
 let shownDraws = 0; // the draw count when the window was last presented
 let running = false, yielded = false;
 let frameQueue = [], nextFrameHandle = 1, presented = 0;
-let frameInterval = 1000 / 60, lastFrameAt = 0;
+let frameInterval = 1000 / 60, lastFrameAt = 0, frameDue = 0;
 const cancelledFrames = new Set();
 const uncaught = !!process.env.PORTH_UNCAUGHT;
 
@@ -36,7 +36,7 @@ const benchLine = (name, samples) => {
   return `${name} mean ${(sum / sorted.length).toFixed(2)} ms, median ${percentile(sorted, 0.5).toFixed(2)}, p95 ${percentile(sorted, 0.95).toFixed(2)}, p99 ${percentile(sorted, 0.99).toFixed(2)}, worst ${sorted[sorted.length - 1].toFixed(2)}`;
 };
 let seenShaders = 0, seenUploads = 0, seenCanvas = 0;
-let statFrames = 0, statWork = 0, statSince = 0, statWorst = 0, statGap = 0, statLast = 0;
+let statFrames = 0, statWork = 0, statSince = 0, statWorst = 0, statGap = 0, statLast = 0, statPresent = 0;
 
 // PORTH_DUMP=out.ppm PORTH_DUMP_AT=120 saves that frame and exits, for checks without a person watching
 const dumpPath = process.env.PORTH_DUMP, dumpAt = Number(process.env.PORTH_DUMP_AT ?? 120);
@@ -267,7 +267,7 @@ const tick = () => {
   if (statLast > 0 && now - statLast > statGap) statGap = now - statLast;
   statLast = now;
   if (now - statSince >= 2000) {
-    debug(`${(statFrames * 1000 / (now - statSince)).toFixed(1)} fps, script ${(statWork / statFrames).toFixed(2)} ms per frame (worst ${statWorst.toFixed(1)}), longest gap between frames ${statGap.toFixed(1)} ms; shaders ${stats.shaders.toFixed(0)} ms, texture uploads ${stats.uploads.toFixed(0)} ms, 2d canvas ${stats.canvas.toFixed(0)} ms`);
+    debug(`${(statFrames * 1000 / (now - statSince)).toFixed(1)} fps, script ${(statWork / statFrames).toFixed(2)} ms per frame (worst ${statWorst.toFixed(1)}), longest gap between frames ${statGap.toFixed(1)} ms, present ${(statPresent / statFrames).toFixed(2)} ms; shaders ${stats.shaders.toFixed(0)} ms, texture uploads ${stats.uploads.toFixed(0)} ms, 2d canvas ${stats.canvas.toFixed(0)} ms`);
     stats.shaders = 0;
     stats.uploads = 0;
     stats.canvas = 0;
@@ -278,6 +278,7 @@ const tick = () => {
     statGap = 0;
     statFrames = 0;
     statWork = 0;
+    statPresent = 0;
     statSince = now;
   }
 
@@ -292,7 +293,9 @@ const tick = () => {
       dumpFrame(dumpPath);
       process.exit(0);
     }
+    const swapAt = wallClock();
     present();
+    statPresent += wallClock() - swapAt;
     shownDraws = drawCount();
     if (benchFrames > 0 && presented > benchWarmup) {
       benchScript.push(worked);
@@ -305,9 +308,16 @@ const tick = () => {
     }
   }
 
-  // the swap only waits for vsync while the window is visible; whenever the frame came in under the display's interval, the timer makes up the rest
-  const spent = performance.now() - lastFrameAt;
-  if (spent < frameInterval - 1) setTimeout(tick, frameInterval - spent);
+  // the swap only waits for vsync on some drivers, and only while the window is visible: otherwise a timer paces,
+  // against a deadline carried from frame to frame so a late wake-up is made up by the next
+  const at = performance.now();
+  if (at - lastFrameAt >= frameInterval - 1) {
+    frameDue = at;
+    setImmediate(tick);
+    return;
+  }
+  frameDue = Math.max(frameDue, lastFrameAt - frameInterval) + frameInterval;
+  if (frameDue - at > 0.5) setTimeout(tick, frameDue - at);
     else setImmediate(tick);
 };
 
