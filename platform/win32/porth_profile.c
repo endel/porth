@@ -1,0 +1,297 @@
+// PORTH_PROFILE=1 (or a file to write): where the main thread's CPU time goes, printed when the program exits.
+// A second thread stops the main one about two thousand times a second and notes its call stack. Each sample
+// weighs what the thread's cycle counter advanced since the last, so time spent waiting counts for nothing.
+// Names come from the executable's .pdb (a --debug build has one beside it) and the exports of the libraries.
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <dbghelp.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define DEPTH 32
+#define MAX_SAMPLES 400000
+#define MAX_NAMES 16384
+#define SLOTS 262144
+
+typedef struct {
+  unsigned long long cycles;
+  int depth;
+  DWORD64 frames[DEPTH];
+} sample;
+
+typedef struct {
+  char name[120];
+  int in_exe, seen;
+  unsigned long long self, inclusive, under;
+} entry;
+
+static HANDLE main_thread, sampler;
+static DWORD64 stack_top, exe_lo, exe_hi;
+static sample *samples;
+static volatile LONG taken, stopping;
+static const char *destination;
+
+// The unwind tables of every loaded module, read from their headers. The system's own lookup takes a lock, and the
+// stopped thread may be the one holding it (it does while a library loads): asking then would wait forever
+typedef struct {
+  DWORD64 base, end;
+  const RUNTIME_FUNCTION *functions;
+  unsigned count;
+} module;
+static module modules[512];
+static int module_count;
+
+BOOL WINAPI K32EnumProcessModules(HANDLE process, HMODULE *list, DWORD bytes, DWORD *needed);
+
+// only with the main thread running: this takes the loader's lock
+static void list_modules(void) {
+  static HMODULE handles[512];
+  DWORD bytes = 0;
+  if (!K32EnumProcessModules(GetCurrentProcess(), handles, sizeof(handles), &bytes)) return;
+  int count = (int)(bytes / sizeof(HMODULE));
+  if (count > 512) count = 512;
+  module_count = 0;
+  for (int i = 0; i < count; i++) {
+    const char *base = (const char *)handles[i];
+    const IMAGE_NT_HEADERS *headers = (const void *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    const IMAGE_DATA_DIRECTORY *tables = &headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    module *m = &modules[module_count++];
+    m->base = (DWORD64)base;
+    m->end = m->base + headers->OptionalHeader.SizeOfImage;
+    m->functions = (const void *)(base + tables->VirtualAddress);
+    m->count = tables->VirtualAddress ? tables->Size / sizeof(RUNTIME_FUNCTION) : 0;
+  }
+}
+
+static const RUNTIME_FUNCTION *function_at(DWORD64 address, DWORD64 *base) {
+  for (int i = 0; i < module_count; i++) {
+    const module *m = &modules[i];
+    if (address < m->base || address >= m->end) continue;
+    const DWORD rva = (DWORD)(address - m->base);
+    unsigned lo = 0, hi = m->count;
+    while (lo < hi) {
+      const unsigned mid = (lo + hi) / 2;
+      if (rva < m->functions[mid].BeginAddress) hi = mid;
+      else if (rva >= m->functions[mid].EndAddress) lo = mid + 1;
+      else {
+        *base = m->base;
+        return &m->functions[mid];
+      }
+    }
+    return NULL;
+  }
+  return NULL;
+}
+
+// A stack that can't be walked (code without unwind tables, a frame half built) can lead the walk anywhere,
+// unmapped memory included: the fault is caught and the sample keeps the frames it had
+static DWORD sampler_id;
+static CONTEXT walk_start;
+static volatile LONG walking, walk_faulted;
+
+static LONG CALLBACK walk_fault(EXCEPTION_POINTERS *info) {
+  if (!walking || GetCurrentThreadId() != sampler_id) return EXCEPTION_CONTINUE_SEARCH;
+  walk_faulted = 1;
+  *info->ContextRecord = walk_start;
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static void walk(sample *s, CONTEXT *ctx) {
+  const DWORD64 floor = ctx->Rsp;
+  walk_faulted = 0;
+  // a fault comes back here, with walk_faulted set
+  RtlCaptureContext(&walk_start);
+  if (!walk_faulted) {
+    walking = 1;
+    while (s->depth < DEPTH && ctx->Rip) {
+      s->frames[s->depth++] = ctx->Rip;
+      DWORD64 base, establisher, before = ctx->Rsp;
+      void *handler;
+      const RUNTIME_FUNCTION *fn = function_at(ctx->Rip, &base);
+      if (fn) RtlVirtualUnwind(0, base, ctx->Rip, (PRUNTIME_FUNCTION)fn, ctx, &handler, &establisher, NULL);
+      else {
+        // a leaf: its return address is on top of the stack
+        ctx->Rip = *(DWORD64 *)ctx->Rsp;
+        ctx->Rsp += 8;
+      }
+      // a walk that left the stack or stopped climbing has lost its way
+      if (ctx->Rsp <= before || ctx->Rsp < floor || ctx->Rsp >= stack_top - 8) break;
+    }
+  }
+  walking = 0;
+}
+
+static DWORD WINAPI sampling(void *unused) {
+  (void)unused;
+  sampler_id = GetCurrentThreadId();
+  AddVectoredExceptionHandler(1, walk_fault);
+  HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 2 /* high resolution */, TIMER_ALL_ACCESS);
+  ULONG64 last = 0, now = 0;
+  QueryThreadCycleTime(main_thread, &last);
+  // PORTH_PROFILE_AFTER=3 leaves the first seconds out: loading, when it is the frames that are asked about
+  const char *after = getenv("PORTH_PROFILE_AFTER");
+  const ULONGLONG begin = GetTickCount64() + (after ? (ULONGLONG)(atof(after) * 1000) : 0);
+  for (unsigned round = 0; !stopping && taken < MAX_SAMPLES; round++) {
+    // libraries load late (the GL driver with the window): look again a few times a second
+    if (round % 512 == 0) list_modules();
+    LARGE_INTEGER due;
+    due.QuadPart = -5000;
+    if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, INFINITE);
+    else Sleep(1);
+    if (SuspendThread(main_thread) == (DWORD)-1) break;
+    CONTEXT ctx;
+    ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    QueryThreadCycleTime(main_thread, &now);
+    if (now > last && GetTickCount64() >= begin && GetThreadContext(main_thread, &ctx)) {
+      sample *s = &samples[taken];
+      s->cycles = now - last;
+      s->depth = 0;
+      walk(s, &ctx);
+      InterlockedIncrement(&taken);
+    }
+    last = now;
+    ResumeThread(main_thread);
+  }
+  return 0;
+}
+
+static entry *names;
+static int name_count;
+static struct { DWORD64 address; int name; } *slots;
+
+static int by_self(const void *a, const void *b) { return ((const entry *)b)->self > ((const entry *)a)->self ? 1 : -1; }
+static int by_inclusive(const void *a, const void *b) { return ((const entry *)b)->inclusive > ((const entry *)a)->inclusive ? 1 : -1; }
+static int by_under(const void *a, const void *b) { return ((const entry *)b)->under > ((const entry *)a)->under ? 1 : -1; }
+
+static BOOL (WINAPI *sym_from_addr)(HANDLE, DWORD64, DWORD64 *, SYMBOL_INFO *);
+
+static int name_of(DWORD64 address) {
+  unsigned slot = (unsigned)((address * 0x9E3779B97F4A7C15ull) >> 46) % SLOTS;
+  while (slots[slot].address && slots[slot].address != address) slot = (slot + 1) % SLOTS;
+  if (slots[slot].address) return slots[slot].name;
+
+  char text[120], module[MAX_PATH] = "?";
+  HMODULE owner = NULL;
+  if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const char *)address, &owner) && owner) {
+    char path[MAX_PATH];
+    GetModuleFileNameA(owner, path, sizeof(path));
+    const char *slash = strrchr(path, '\\');
+    snprintf(module, sizeof(module), "%s", slash ? slash + 1 : path);
+  }
+  const int in_exe = address >= exe_lo && address < exe_hi;
+  union { SYMBOL_INFO info; char room[sizeof(SYMBOL_INFO) + 256]; } symbol;
+  memset(&symbol, 0, sizeof(symbol));
+  symbol.info.SizeOfStruct = sizeof(SYMBOL_INFO);
+  symbol.info.MaxNameLen = 255;
+  DWORD64 offset = 0;
+  if (sym_from_addr && sym_from_addr(GetCurrentProcess(), address, &offset, &symbol.info)) {
+    if (in_exe) snprintf(text, sizeof(text), "%.110s", symbol.info.Name);
+    else snprintf(text, sizeof(text), "%.40s!%.70s", module, symbol.info.Name);
+  } else snprintf(text, sizeof(text), "%.60s+0x%llx", module, (unsigned long long)(address - (DWORD64)owner));
+
+  int index = 0;
+  while (index < name_count && strcmp(names[index].name, text)) index++;
+  if (index == name_count) {
+    if (name_count == MAX_NAMES) index = 0;
+    else {
+      memset(&names[index], 0, sizeof(entry));
+      snprintf(names[index].name, sizeof(names[index].name), "%s", text);
+      names[index].in_exe = in_exe;
+      names[index].seen = -1;
+      name_count++;
+    }
+  }
+  slots[slot].address = address;
+  slots[slot].name = index;
+  return index;
+}
+
+static void table(FILE *out, const char *title, int (*order)(const void *, const void *), size_t field, unsigned long long total) {
+  qsort(names, name_count, sizeof(entry), order);
+  fprintf(out, "\n%s\n", title);
+  for (int i = 0; i < name_count && i < 45; i++) {
+    const unsigned long long cycles = *(unsigned long long *)((char *)&names[i] + field);
+    if (cycles * 1000 < total) break;
+    fprintf(out, "  %5.1f%%  %s\n", 100.0 * cycles / total, names[i].name);
+  }
+}
+
+static void report(void) {
+  stopping = 1;
+  WaitForSingleObject(sampler, 2000);
+  const int count = taken;
+  FILE *out = strcmp(destination, "1") ? fopen(destination, "w") : stderr;
+  if (!out) out = stderr;
+
+  HMODULE dbghelp = LoadLibraryA("dbghelp.dll");
+  if (dbghelp) {
+    DWORD (WINAPI *options)(DWORD) = (void *)GetProcAddress(dbghelp, "SymSetOptions");
+    BOOL (WINAPI *initialize)(HANDLE, const char *, BOOL) = (void *)GetProcAddress(dbghelp, "SymInitialize");
+    sym_from_addr = (void *)GetProcAddress(dbghelp, "SymFromAddr");
+    BOOL (WINAPI *module_info)(HANDLE, DWORD64, IMAGEHLP_MODULE64 *) = (void *)GetProcAddress(dbghelp, "SymGetModuleInfo64");
+    if (options) options(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_ANYTHING);
+    // the .pdb is looked for where the executable is, wherever the program was started from
+    char beside[MAX_PATH];
+    GetModuleFileNameA(NULL, beside, sizeof(beside));
+    char *slash = strrchr(beside, '\\');
+    if (slash) *slash = 0;
+    if (!initialize || !initialize(GetCurrentProcess(), beside, TRUE)) sym_from_addr = NULL;
+    IMAGEHLP_MODULE64 info;
+    memset(&info, 0, sizeof(info));
+    info.SizeOfStruct = sizeof(info);
+    // a lookup first: symbols load when first asked for
+    union { SYMBOL_INFO info; char room[sizeof(SYMBOL_INFO) + 256]; } probe;
+    memset(&probe, 0, sizeof(probe));
+    probe.info.SizeOfStruct = sizeof(SYMBOL_INFO);
+    probe.info.MaxNameLen = 255;
+    DWORD64 offset;
+    if (sym_from_addr) sym_from_addr(GetCurrentProcess(), (DWORD64)(void *)report, &offset, &probe.info);
+    if (!sym_from_addr || !module_info || !module_info(GetCurrentProcess(), exe_lo, &info) || info.SymType != SymPdb)
+      fprintf(out, "porth: no symbols for the program's own functions (dbghelp kind %d, %s): build with --debug\n", (int)info.SymType, info.LoadedPdbName);
+  }
+
+  names = calloc(MAX_NAMES, sizeof(entry));
+  slots = calloc(SLOTS, sizeof(*slots));
+  unsigned long long total = 0;
+  for (int i = 0; i < count; i++) {
+    const sample *s = &samples[i];
+    total += s->cycles;
+    int innermost_exe = -1;
+    for (int f = 0; f < s->depth; f++) {
+      // a return address belongs to the call before it
+      const int index = name_of(f ? s->frames[f] - 1 : s->frames[f]);
+      entry *e = &names[index];
+      if (f == 0) e->self += s->cycles;
+      if (e->seen != i) {
+        e->seen = i;
+        e->inclusive += s->cycles;
+      }
+      if (innermost_exe < 0 && e->in_exe) innermost_exe = index;
+    }
+    if (innermost_exe >= 0) names[innermost_exe].under += s->cycles;
+  }
+  if (total == 0) total = 1;
+  fprintf(out, "porth: profile of the main thread, %d samples\n", count);
+  table(out, "self: where the thread was", by_self, offsetof(entry, self), total);
+  table(out, "the program's own function nearest the top of the stack (libraries it called count for it)", by_under, offsetof(entry, under), total);
+  table(out, "inclusive: anywhere on the stack", by_inclusive, offsetof(entry, inclusive), total);
+  if (out != stderr) fclose(out);
+}
+
+__attribute__((constructor)) static void start(void) {
+  destination = getenv("PORTH_PROFILE");
+  if (!destination || !*destination) return;
+  samples = malloc(sizeof(sample) * MAX_SAMPLES);
+  if (!samples || !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &main_thread, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
+  stack_top = (DWORD64)((NT_TIB *)NtCurrentTeb())->StackBase;
+  const HMODULE exe = GetModuleHandleA(NULL);
+  const IMAGE_NT_HEADERS *headers = (const void *)((const char *)exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew);
+  exe_lo = (DWORD64)exe;
+  exe_hi = exe_lo + headers->OptionalHeader.SizeOfImage;
+  sampler = CreateThread(NULL, 0, sampling, NULL, 0, NULL);
+  if (sampler) atexit(report);
+}
+#endif

@@ -68,6 +68,10 @@ int porth_mprotect(void *addr, size_t length, int prot);
 long porth_sysconf(int name);
 #define sysconf porth_sysconf
 
+// the event loop's sleep between timers: the system's own wakes on a 15.6ms tick, which is 64 frames a second at best
+int porth_nanosleep(const struct timespec *request, struct timespec *remaining);
+#define nanosleep porth_nanosleep
+
 // aligned(16384) data: COFF sections stop at 8192, and nothing maps that data on windows
 #define aligned(n) aligned((n) > 8192 ? 8192 : (n))
 

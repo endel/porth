@@ -101,6 +101,8 @@ const step = (label, fn) => {
 const assetExtensions = [ 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'glb', 'gltf', 'bin', 'ktx2', 'mp3', 'ogg', 'wav', 'woff', 'woff2', 'ttf' ];
 const scriptLoaders = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.json': 'json' };
 const importedAssets = path.join(work, 'assets');
+// esbuild names the graph's files relative to this: '/', or the entry's drive on Windows
+const fsRoot = path.parse(entry).root;
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
 const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'WebAssembly' ];
@@ -140,12 +142,12 @@ const prepare = () => {
     graph = buildSync({
       // resolved as if it sat beside the entry
       stdin: { contents: start, resolveDir: path.dirname(entry), loader: 'js' },
-      absWorkingDir: '/',
+      absWorkingDir: fsRoot,
       nodePaths,
       bundle: true,
       write: false,
       metafile: true,
-      outdir: '/out',
+      outdir: path.join(fsRoot, 'out'),
       format: 'esm',
       platform: 'browser',
       target: 'es2022',
@@ -159,12 +161,13 @@ const prepare = () => {
     die('could not resolve the program\'s imports');
   }
 
-  const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '') + (graph[file]?.format === 'cjs' ? '.cjs' : '.mjs'));
+  // a file on another drive than the entry's keeps its drive's name, as a directory
+  const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '').replace(/^([A-Za-z]):/, '$1') + (graph[file]?.format === 'cjs' ? '.cjs' : '.mjs'));
   const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const file in graph) {
     // esbuild's own helper modules (<define:...>) have nothing on disk
-    if (file !== '<stdin>' && (file[0] === '<' || file.includes(':'))) continue;
-    const source = '/' + file.replace(/[?#].*$/, ''), extension = path.extname(source).toLowerCase();
+    if (file !== '<stdin>' && (file[0] === '<' || /^[a-z-]{2,}:/.test(file))) continue;
+    const source = path.resolve(fsRoot, file.replace(/[?#].*$/, '')), extension = path.extname(source).toLowerCase();
     let code;
     if (file === '<stdin>') {
       code = start;
@@ -218,27 +221,38 @@ const emitUnits = script => {
   const wasm = options.wasm ? `import ${JSON.stringify(path.join(root, 'runtime/wasm.js'))};\n` : '';
   fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}import ${JSON.stringify(script)};\n`);
 
-  const units = path.join(work, 'units');
-  fs.rmSync(units, { recursive: true, force: true });
+  // emitted aside: only what changed replaces the last build's units
+  const units = path.join(work, 'units'), fresh = path.join(work, 'units.new');
+  fs.rmSync(fresh, { recursive: true, force: true });
   const porf = spawnSync(process.execPath, [
-    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', units + '/', '--quiet', ...(options.debug ? [ '-d' ] : []), ...(options.noGc ? [ '--no-gc' ] : []), ...options.porffor,
+    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', fresh + '/', '--quiet', ...(options.debug ? [ '-d' ] : []), ...(options.noGc ? [ '--no-gc' ] : []), ...options.porffor,
   ], { stdio: 'inherit', cwd: path.dirname(entry) });
   if (porf.status === 9) die(`node ${process.version} lacks --experimental-import-text, which porffor needs: use a newer node`);
   if (porf.status !== 0) die('porffor could not compile the program');
   if (options.keepPages) {
     // freed heap pages stay mapped: the collector never hands memory back to the system
-    const file = path.join(units, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
+    const file = path.join(fresh, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
     const discard = 'void porf_gc_madv_dontneed(u8* lo, u8* hi) {';
     if (!source.includes(discard)) die('--keep-pages: the collector in this porffor is not the one this option knows');
     fs.writeFileSync(file, source.replace(discard, discard + '\n  return;'));
   }
   if (options.fullGc) {
     // every collection a full one: porffor's emitted runtime switches to minor collections past 8MB live
-    const file = path.join(units, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
+    const file = path.join(fresh, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
     const minor = 'const int full = porf_gc_last_live_bytes < 8388608ull || porf_gc_survival > 50;';
     if (!source.includes(minor)) die('--full-gc: the collector in this porffor is not the one this option knows');
     fs.writeFileSync(file, source.replace(minor, 'const int full = 1;'));
   }
+  // a unit that came out the same stays the file it was: zig compiles again whatever has a new timestamp,
+  // the same bytes or not
+  fs.mkdirSync(units, { recursive: true });
+  const emitted = fs.readdirSync(fresh);
+  for (const file of fs.readdirSync(units)) if (!emitted.includes(file)) fs.rmSync(path.join(units, file));
+  for (const file of emitted) {
+    const to = path.join(units, file), bytes = fs.readFileSync(path.join(fresh, file));
+    if (!fs.existsSync(to) || !bytes.equals(fs.readFileSync(to))) fs.writeFileSync(to, bytes);
+  }
+  fs.rmSync(fresh, { recursive: true, force: true });
   return units;
 };
 
@@ -253,9 +267,15 @@ const fetchAngle = () => {
   if (!fs.existsSync(dir)) {
     const temp = `${dir}.${process.pid}`;
     fs.mkdirSync(temp, { recursive: true });
-    const unpack = kind === 'zip' ? 'curl -fsSL "$0" -o "$1/a.zip" && unzip -q "$1/a.zip" -d "$1" && rm "$1/a.zip"' : 'curl -fsSL "$0" | tar xz -C "$1"';
-    const got = spawnSync('sh', [ '-c', unpack, url, temp ], { stdio: 'inherit' });
-    if (got.status !== 0) {
+    // no shell: Windows has none. Its tar and macOS's are bsdtar, which reads zip archives too; elsewhere unzip does.
+    // Named in full on Windows, where a GNU tar (Git's) may come first on the path
+    const archive = path.join(temp, 'archive');
+    const tar = hostOs === 'windows' ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+    const ran = (tool, ...args) => spawnSync(tool, args, { stdio: 'inherit' }).status === 0;
+    const got = ran('curl', '-fsSL', url, '-o', archive) &&
+      (kind === 'zip' && hostOs === 'linux' ? ran('unzip', '-q', archive, '-d', temp) : ran(tar, '-xf', archive, '-C', temp));
+    fs.rmSync(archive, { force: true });
+    if (!got) {
       fs.rmSync(temp, { recursive: true, force: true });
       die(`could not download ANGLE from ${url}`);
     }
@@ -294,8 +314,9 @@ const link = (units, angle) => {
       '--prefix', prefix,
       // shared across programs, so SDL builds once per target
       '--cache-dir', path.join(cache, 'zig'),
-      // the host's own target stays implicit, so zig finds the system SDK
-      ...(triple === triples[hostOs] ? [] : [ `-Dtarget=${triple}` ]),
+      // the host's own target stays implicit, so zig finds the system SDK. Not on Windows: zig's idea of this machine
+      // is its exact CPU (a program that won't start on an older one) and Visual Studio's ABI wherever that is installed
+      ...(triple === triples[hostOs] && hostOs !== 'windows' ? [] : [ `-Dtarget=${triple}` ]),
       `-Droot=${root}`, `-Dname=${name}`, `-Dunits=${units}`, `-Dunit-files=${files.join(',')}`,
       ...(options.release ? [ '-Drelease' ] : []),
       ...(options.debug ? [ '-Dsymbols' ] : []),
@@ -418,7 +439,8 @@ if (options.assets) fs.cpSync(options.assets, outDir, { recursive: true });
 // files the script imported: it refers to them as /assets/<name>
 if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(outDir, 'assets'), { recursive: true });
 for (const file of fs.readdirSync(bin)) {
-  if (file.endsWith('.pdb')) continue;
+  // a --debug build's symbols go with it: PORTH_PROFILE and debuggers look for them beside the executable
+  if (file.endsWith('.pdb') && !options.debug) continue;
   // a new file, not new bytes in the old one: macOS kills a program whose executable changed under its cached signature
   fs.rmSync(path.join(outDir, file), { force: true });
   fs.copyFileSync(path.join(bin, file), path.join(outDir, file));
