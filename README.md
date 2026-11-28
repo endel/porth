@@ -55,6 +55,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 | `PORTH_DUMP=out.ppm` `PORTH_DUMP_AT=120` | save that frame and exit |
 | `PORTH_DUMP_EVERY=60` `PORTH_DUMP_COUNT=10` | with the two above: save a strip of frames (`out-00.ppm`, ...) and keep running |
 | `PORTH_ALWAYS_RENDER=1` | keep rendering while the window is hidden |
+| `PORTH_ARENA=0x400010000` | map porffor's heap arena at that address (`hint`: wherever the system puts it), to reproduce what an arena off a 4GB boundary does |
 | `PORTH_TLS_INSECURE=1` | accept any certificate on `https:` and `wss:`: a development server's self-signed one |
 | `PORTH_AUDIO=off` | open no audio device; the mix still runs, at the wall clock's pace |
 | `PORTH_AUDIO_DUMP=mix.f32` | write the mix as raw 48 kHz stereo float samples, to check sound unattended |
