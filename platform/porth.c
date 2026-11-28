@@ -1,4 +1,5 @@
 #include "porth.h"
+#include "porth_window.h"
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
@@ -138,8 +139,29 @@ static SDL_EGLAttrib *angle_platform(void *userdata) {
 }
 #endif
 
+static SDL_Window *create_window(const char *title, double w, double h, SDL_WindowFlags api) {
+  const SDL_DisplayID display = SDL_GetPrimaryDisplay();
+  const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(display);
+  const double units = display_scale(display) / (mode && mode->pixel_density > 0 ? mode->pixel_density : 1);
+  // PORTH_HIDDEN=1 never shows the window: unattended runs that only dump frames
+  const char *hidden_env = getenv("PORTH_HIDDEN");
+  hidden = hidden_env && hidden_env[0] && hidden_env[0] != '0';
+  // a hidden window is one pixel per point: it has no backing at its display's density to measure
+  const SDL_WindowFlags flags = api | SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (PORTH_MOBILE ? SDL_WINDOW_FULLSCREEN : 0);
+  return SDL_CreateWindow(title, (int)(w * (hidden ? 1 : units) + 0.5), (int)(h * (hidden ? 1 : units) + 0.5), flags);
+}
+
+static void shown(void) {
+  SDL_SetWindowMinimumSize(window, 160, 120);
+  if (!hidden) {
+    SDL_RaiseWindow(window);
+    stay_awake();
+  }
+  measure();
+}
+
 int porth_open(const char *title, double w, double h, int antialias) {
-  if (!init()) return 0;
+  if (!init() || window) return 0;
 #if defined(__APPLE__) && !PORTH_MOBILE
   find_angle();
   const char *backend = getenv("PORTH_ANGLE");
@@ -159,20 +181,11 @@ int porth_open(const char *title, double w, double h, int antialias) {
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-  const SDL_DisplayID display = SDL_GetPrimaryDisplay();
-  const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(display);
-  const double units = display_scale(display) / (mode && mode->pixel_density > 0 ? mode->pixel_density : 1);
-  // PORTH_HIDDEN=1 never shows the window: unattended runs that only dump frames
-  const char *hidden_env = getenv("PORTH_HIDDEN");
-  hidden = hidden_env && hidden_env[0] && hidden_env[0] != '0';
-  // a hidden window is one pixel per point: it has no backing at its display's density to measure
-  const SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (PORTH_MOBILE ? SDL_WINDOW_FULLSCREEN : 0);
-
   // not every driver has a multisampled config: fall back to none
   for (int samples = antialias ? 4 : 0; !window; samples = 0) {
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, samples ? 1 : 0);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, samples);
-    window = SDL_CreateWindow(title, (int)(w * (hidden ? 1 : units) + 0.5), (int)(h * (hidden ? 1 : units) + 0.5), flags);
+    window = create_window(title, w, h, SDL_WINDOW_OPENGL);
     if (window && !(context = SDL_GL_CreateContext(window))) {
       SDL_DestroyWindow(window);
       window = NULL;
@@ -193,13 +206,22 @@ int porth_open(const char *title, double w, double h, int antialias) {
 #endif
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
   SDL_GL_SetSwapInterval(1);
-  SDL_SetWindowMinimumSize(window, 160, 120);
-  if (!hidden) {
-    SDL_RaiseWindow(window);
-    stay_awake();
-  }
-  measure();
+  shown();
   return 1;
+}
+
+static const porth_presenter *presenter;
+
+SDL_Window *porth_open_window(const char *title, double w, double h, SDL_WindowFlags api, const porth_presenter *with) {
+  if (!init() || window) return NULL;
+  window = create_window(title, w, h, api);
+  if (!window) {
+    fprintf(stderr, "porth: no window: %s\n", SDL_GetError());
+    return NULL;
+  }
+  presenter = with;
+  shown();
+  return window;
 }
 
 unsigned porth_default_framebuffer(void) { return default_framebuffer; }
@@ -212,7 +234,10 @@ int porth_on_screen(void) {
   return (SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) == 0;
 }
 
-void porth_vsync(int on) { SDL_GL_SetSwapInterval(on ? 1 : 0); }
+void porth_vsync(int on) {
+  if (presenter) presenter->vsync(on);
+    else SDL_GL_SetSwapInterval(on ? 1 : 0);
+}
 
 double porth_max_fps(void) {
   const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
@@ -220,7 +245,10 @@ double porth_max_fps(void) {
 }
 
 unsigned porth_draws;
-void porth_present(void) { SDL_GL_SwapWindow(window); }
+void porth_present(void) {
+  if (presenter) presenter->present();
+    else SDL_GL_SwapWindow(window);
+}
 
 // --- input: pump() queues what js needs from each event
 
@@ -386,6 +414,10 @@ int porth_pump(void) {
 
 // rows are bottom-up in gl: flip them so row 0 is the top
 void porth_dump(const char *path) {
+  if (presenter) {
+    presenter->dump(path);
+    return;
+  }
   int w = 0, h = 0;
   SDL_GetWindowSizeInPixels(window, &w, &h);
   uint8_t *px = malloc((size_t)w * h * 4);

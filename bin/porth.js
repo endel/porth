@@ -19,6 +19,10 @@ const angleBuilds = {
   'windows-x86_64': [ 'mmozeiko-2026-11-22-x64', 'https://github.com/mmozeiko/build-angle/releases/download/2026-11-22/angle-x64-2026-11-22.zip', 'zip', null ],
   'windows-aarch64': [ 'mmozeiko-2026-11-22-arm64', 'https://github.com/mmozeiko/build-angle/releases/download/2026-11-22/angle-arm64-2026-11-22.zip', 'zip', null ],
 };
+// prebuilt Dawn (WebGPU) per target, from its nightly releases: [ cache name, url ]
+const dawnRelease = 'v20261127.173033', dawnCommit = 'e4775a0d00343d02d32daecd45e1eb683224214b';
+const dawnBuild = runner => [ `${dawnRelease}-${runner}`, `https://github.com/google/dawn/releases/download/${dawnRelease}/Dawn-${dawnCommit}-${runner}-Release.tar.gz` ];
+const dawnBuilds = { 'macos-aarch64': dawnBuild('macos-latest'), 'macos-x86_64': dawnBuild('macos-15-intel') };
 const hostArch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
 const hostOs = { darwin: 'macos', linux: 'linux', win32: 'windows' }[process.platform];
 
@@ -38,6 +42,7 @@ const usage = () => {
   --full-gc      only full collections, no minor ones
   --keep-pages   never return freed heap pages to the system
   --wasm, --no-wasm  link the WebAssembly interpreter or leave it out (default: linked when the program names WebAssembly)
+  --webgpu, --no-webgpu  link Dawn for WebGPU or leave it out (default: linked when the program names navigator.gpu)
   -o <dir>       output directory (default: dist/<target>)
   --name <name>  executable name (default: the entry's file name)
   --assets <dir> files the program loads, copied beside the executable (into the bundle on iOS)
@@ -64,6 +69,8 @@ for (let i = 0; i < argv.length; i++) {
   else if (arg === '--keep-pages') options.keepPages = true;
   else if (arg === '--wasm') options.wasm = true;
   else if (arg === '--no-wasm') options.wasm = false;
+  else if (arg === '--webgpu') options.webgpu = true;
+  else if (arg === '--no-webgpu') options.webgpu = false;
   else if (arg === '--target') options.target = argv[++i];
   else if (arg === '-o') options.out = argv[++i];
   else if (arg === '--name') options.name = argv[++i];
@@ -82,6 +89,10 @@ const triples = { macos: `${hostArch}-macos`, linux: 'x86_64-linux-gnu', windows
 const triple = triples[options.target] ?? options.target;
 const targetOs = [ 'macos', 'linux', 'windows', 'ios' ].find(x => triple.includes(x)) ?? die(`unsupported target '${options.target}'`);
 if (command === 'run' && targetOs !== hostOs) die(`cannot run a ${targetOs} build on ${hostOs}`);
+
+// WebGPU needs a Dawn build for the target: where there is none, a page finds no navigator.gpu and takes its WebGL path
+const dawnTarget = `${targetOs}-${triple.split('-')[0]}`, dawnAvailable = dawnTarget in dawnBuilds;
+if (options.webgpu && !dawnAvailable) die(`no WebGPU for ${dawnTarget} yet`);
 
 const name = options.name ?? path.basename(entry).replace(/\.[^.]+$/, '');
 const outDir = path.resolve(options.out ?? path.join('dist', options.target));
@@ -201,6 +212,8 @@ const prepare = () => {
     }
     // the interpreter is linked only into programs that name WebAssembly
     if (options.wasm === undefined && code && code.includes('__porth_WebAssembly')) options.wasm = true;
+    // Dawn likewise, into programs that ask for a WebGPU adapter or context
+    if (options.webgpu === undefined && code && /\bnavigator\??\.gpu\b|["']webgpu["']/.test(code)) options.webgpu = dawnAvailable;
     const to = mirror(file);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.writeFileSync(to, code);
@@ -219,7 +232,8 @@ const emitUnits = script => {
   const stub = path.join(work, 'entry.js');
   fs.mkdirSync(work, { recursive: true });
   const wasm = options.wasm ? `import ${JSON.stringify(path.join(root, 'runtime/wasm.js'))};\n` : '';
-  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}import ${JSON.stringify(script)};\n`);
+  const webgpu = options.webgpu ? `import ${JSON.stringify(path.join(root, 'runtime/webgpu.js'))};\n` : '';
+  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${webgpu}import ${JSON.stringify(script)};\n`);
 
   // emitted aside: only what changed replaces the last build's units
   const units = path.join(work, 'units'), fresh = path.join(work, 'units.new');
@@ -288,6 +302,28 @@ const fetchAngle = () => {
   return path.dirname(path.join(dir, found));
 };
 
+// --- Dawn: prebuilt, linked into the executable
+
+const fetchDawn = () => {
+  const [ id, url ] = dawnBuilds[dawnTarget];
+  const dir = path.join(cache, 'dawn', id);
+  if (!fs.existsSync(dir)) {
+    const temp = `${dir}.${process.pid}`;
+    fs.mkdirSync(temp, { recursive: true });
+    const archive = path.join(temp, 'archive');
+    const ran = (tool, ...args) => spawnSync(tool, args, { stdio: 'inherit' }).status === 0;
+    // the archive holds one directory, named after the commit
+    const got = ran('curl', '-fsSL', url, '-o', archive) && ran('tar', '-xf', archive, '-C', temp, '--strip-components', '1');
+    fs.rmSync(archive, { force: true });
+    if (!got || !fs.existsSync(path.join(temp, 'lib/libwebgpu_dawn.a'))) {
+      fs.rmSync(temp, { recursive: true, force: true });
+      die(`could not download Dawn from ${url}`);
+    }
+    fs.renameSync(temp, dir);
+  }
+  return dir;
+};
+
 // --- C units + platform layer -> executable, by zig
 
 // libraries the node runtime declares but a browser-style program never reaches: their code is stripped as
@@ -302,7 +338,7 @@ const xcrun = (...args) => {
 };
 const iosSdk = targetOs === 'ios' ? xcrun('--sdk', 'iphoneos', '--show-sdk-path') : null;
 
-const link = (units, angle) => {
+const link = (units, angle, dawn) => {
   const files = fs.readdirSync(units).filter(x => x.endsWith('.c'));
   const mainUnit = files.find(x => /^int main\(/m.test(fs.readFileSync(path.join(units, x), 'utf8')));
   const prefix = path.join(work, 'out');
@@ -322,6 +358,7 @@ const link = (units, angle) => {
       ...(options.debug ? [ '-Dsymbols' ] : []),
       ...(angle ? [ `-Dangle=${angle}` ] : []),
       ...(options.wasm ? [ '-Dwasm' ] : []),
+      ...(dawn ? [ `-Ddawn=${dawn}` ] : []),
       // PORTH_UNIT_OBJECTS=<dir>: link units compiled by another C compiler, to compare
       ...(process.env.PORTH_UNIT_OBJECTS ? [ `-Dunit-objects=${process.env.PORTH_UNIT_OBJECTS}` ] : []),
       ...(fs.existsSync(stubs) ? [ `-Dstubs=${stubs}` ] : []),
@@ -425,9 +462,11 @@ const bundleIos = lib => {
 };
 
 const script = step('prepared modules', prepare);
+// the header runtime/webgpu.js compiles against comes with the library
+const dawn = options.webgpu ? fetchDawn() : null;
 const units = step('compiled to C', () => emitUnits(script));
 const angle = fetchAngle();
-const bin = step(`built for ${triple}`, () => link(units, angle));
+const bin = step(`built for ${triple}`, () => link(units, angle, dawn));
 
 fs.mkdirSync(outDir, { recursive: true });
 if (targetOs === 'ios') {

@@ -22,6 +22,7 @@ pub fn build(b: *std.Build) void {
     const sdk = b.option([]const u8, "sdk", "Apple SDK to compile against (iOS)");
     const main_unit = b.option([]const u8, "main-unit", "The unit defining main, renamed where the platform owns it (iOS)");
     const wasm = b.option(bool, "wasm", "Link wasmz, the interpreter behind the page's WebAssembly") orelse false;
+    const dawn = b.option([]const u8, "dawn", "Directory of a Dawn build (include/, lib/libwebgpu_dawn.a): links WebGPU");
 
     // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
     const ios = os == .ios;
@@ -195,6 +196,19 @@ pub fn build(b: *std.Build) void {
                 }),
             }));
             mod.addIncludePath(b.path("platform/vendor"));
+        }
+    }
+
+    // WebGPU: runtime/webgpu.js calls Dawn through platform/porth_gpu.c
+    if (dawn) |dir| {
+        mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ dir, "include" }) });
+        mod.addCSourceFile(.{
+            .file = b.path("platform/porth_gpu.c"),
+            .flags = if (release) &.{ "-O2", "-ffunction-sections", "-fdata-sections", "-DPORTH_GPU_FAST" } else &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+        });
+        mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ dir, "lib/libwebgpu_dawn.a" }) });
+        if (os == .macos) {
+            for ([_][]const u8{ "Metal", "QuartzCore", "IOSurface", "IOKit", "Foundation", "Cocoa" }) |framework| mod.linkFramework(framework, .{});
         }
     }
 

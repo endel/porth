@@ -2,7 +2,7 @@
 
 # porth
 
-Compile a browser game written in TypeScript or JavaScript to a native binary. [Porffor](https://github.com/CanadaHonk/porffor) compiles the script ahead of time to C; porth supplies the browser it expects (a `<canvas>` with WebGL2, `requestAnimationFrame`, DOM input events) on top of SDL3 and ANGLE, and builds the result with zig for each platform.
+Compile a browser game written in TypeScript or JavaScript to a native binary. [Porffor](https://github.com/CanadaHonk/porffor) compiles the script ahead of time to C; porth supplies the browser it expects (a `<canvas>` with WebGL2 or WebGPU, `requestAnimationFrame`, DOM input events) on top of SDL3, ANGLE and Dawn, and builds the result with zig for each platform.
 
 ```sh
 porth build game.ts                    # dist/macos/game
@@ -28,7 +28,7 @@ PORTH_URL='http://localhost:2567/?name=Mac' ./out/net   # the page's address: it
 - Xcode, for iOS only
 - `git submodule update --init` for `vendor/porffor`, and `npm install` (esbuild)
 
-SDL3, plutovg, ada, [quic-zig](https://github.com/endel/quic-zig) (sockets and TLS) and wasmz (only for programs using WebAssembly) are fetched by zig; stb_image, stb_vorbis, dr_mp3 and dr_wav are in `platform/vendor`; ANGLE and the SDL3 iOS framework are downloaded into `~/.cache/porth` on first use.
+SDL3, plutovg, ada, [quic-zig](https://github.com/endel/quic-zig) (sockets and TLS) and wasmz (only for programs using WebAssembly) are fetched by zig; stb_image, stb_vorbis, dr_mp3 and dr_wav are in `platform/vendor`; ANGLE, the SDL3 iOS framework and Dawn (only for programs using WebGPU) are downloaded into `~/.cache/porth` on first use.
 
 ## Status
 
@@ -39,7 +39,9 @@ SDL3, plutovg, ada, [quic-zig](https://github.com/endel/quic-zig) (sockets and T
 | Windows (x64) | yes, and from Windows | yes: ANGLE on D3D11, on the faster GPU where there are two |
 | iOS (arm64) | yes, to an ad-hoc signed `.app` | untested; the system's GLES 3 |
 
-Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into the iOS bundle), `--bundle-id`, `--sign`.
+WebGPU is macOS only so far, on Dawn's Metal backend: see [WebGPU](#webgpu).
+
+Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into the iOS bundle), `--bundle-id`, `--sign`, `--webgpu` and `--no-webgpu`.
 
 For finding faults: `--debug` names the function in runtime errors and keeps symbols (with `--release` too), `--porffor=<flag>` passes a flag to the compiler, `PORTH_PORFFOR=<checkout>` compiles with another porffor than the pinned one, and `--no-gc`, `--full-gc` and `--keep-pages` change the collector (off, full collections only, never return pages) to tell its faults from a program's.
 
@@ -62,6 +64,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 | `PORTH_AUDIO=off` | open no audio device; the mix still runs, at the wall clock's pace |
 | `PORTH_AUDIO_DUMP=mix.f32` | write the mix as raw 48 kHz stereo float samples, to check sound unattended |
 | `PORTH_ANGLE=metal` | macOS: draw through ANGLE's Metal backend instead of Apple's OpenGL. Frames wait for the display inside the first draw call, uncapped runs included |
+| `PORTH_GPU_VALIDATE=1` | WebGPU: keep Dawn's validation and shader bounds checks in a `--release` build (`0` drops them from any build) |
 | `PORTH_MAX_FPS=30` | cap frames below the display's rate; `0` lifts the cap, to measure headroom |
 | `PORTH_PROFILE=1` `PORTH_PROFILE_AFTER=3` | Windows: sample the main thread and print where its CPU time went when the program exits (or write it to the file named), leaving out the first seconds. A `--debug` build names the program's own functions |
 | `PORTH_BENCH=1500` | measure that many frames and exit: vsync off, and the page's clock steps 1/60 s a frame so runs draw the same frames. Prints mean, median, p95, p99 and worst frame cost; `PORTH_BENCH_WARMUP=180` frames are skipped first |
@@ -72,11 +75,14 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - `build.zig`: the units plus the platform layer, SDL3 and ada, for one target.
 - `runtime/`: the browser, in JS, compiled into every program. `dom.js`, `frames.js` (frame loop and input), `webgl2.js` and `webgl2-generated.js` (`npm run generate`), `canvas2d.js`, `audio.js` (Web Audio and `<audio>`), `web.js` (fetch, images, storage, navigator and the smaller APIs), `net.js` (HTTP and WebSocket), `resources.js` (where URLs lead), `native.js` (the calls into the platform layer).
 - `runtime/wasm.js`: `WebAssembly` over wasmz's C API, in programs that use it.
+- `runtime/webgpu.js`: `navigator.gpu` and the `GPU*` objects over Dawn, in programs that use them. `webgpu-enums.js` is generated from Dawn's `webgpu.h` (`npm run generate:webgpu`).
 - `runtime/preludes/`: settings a library needs before the page runs. `pixi.js` selects pixi's no-eval build and supplies functions for uniform parsers that libraries give as code.
 - `platform/porth.c`: window, GLES context, events and image decoding over SDL3. `porth_gl.*` resolves GLES at runtime, so no target links a GL library. `porth_canvas.c` draws the 2d canvas with plutovg; `porth_net.zig` is non-blocking TCP, under quic-zig's TLS 1.3 client for `https:` and `wss:`, with certificates checked against the system's roots; `porth_audio.c` mixes the Web Audio graph on SDL's audio thread.
+- `platform/porth_gpu.c`: the WebGPU device, the window's surface and the readers of the descriptors `runtime/webgpu.js` flattens into numbers. `porth_window.h` is how it takes the window from `porth.c`.
 - `platform/porth_mem.c`: keeps porffor's heap arena on a 4GB boundary. Its collector tells heap pointers by their low 32 bits and only hints at the address; a displaced arena (about one launch in seven of a windowed program on macOS) loses live objects.
 - `platform/win32/`: the POSIX surface porffor's C runtime expects, for Windows, and the `PORTH_PROFILE` sampler.
 - `platform/include/stub/`: libuv and OpenSSL headers only. Porffor's node runtime includes them, a browser-style program never calls them, and the linker strips the code. On Windows, where the linker resolves symbols first, the CLI generates trap stubs for them.
+- `scripts/bench.js`, `examples/bench/`: the same pages and microbenchmarks run in a porth build and in a browser, side by side (`npm run bench -- pages`, `npm run bench -- micro js three webgl canvas2d webgpu`). Results stay in `dist/bench/results.json`.
 - `vendor/porffor`: the compiler, pinned and unmodified.
 
 ## How a browser page becomes a native one
@@ -90,6 +96,21 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - **Sound needs no gesture.** An `AudioContext` starts running. Ogg Vorbis, MP3 and WAV decode; `canPlayType` says no to AAC, so a page that ships both picks the one that plays.
 - **Fonts** come from the system, plus any `.ttf`/`.otf` in a `fonts/` folder beside the executable, matched by family name. A family that isn't found falls back to a system sans.
 
+## WebGPU
+
+A program that names `navigator.gpu` gets [Dawn](https://dawn.googlesource.com/dawn) linked into the executable (`--no-webgpu` leaves it out, and the page then takes whatever fallback it has). There is no ANGLE and no shader translation in between: WGSL goes to Dawn, which draws with Metal. `examples/webgpu-triangle` uses the API directly, `examples/webgpu-cubes` through three.js's `WebGPURenderer`.
+
+- **macOS only so far.** Dawn's prebuilt libraries for Linux and Windows are static and built against libstdc++ and MSVC's C++ library, neither of which zig links: those targets need Dawn as a shared library behind its C API. On them a page finds no `navigator.gpu`.
+- **A `--release` build runs without validation.** Dawn's `skip_validation` and `disable_robustness` toggles are on: a mistake that a browser would report as a validation error is undefined behaviour instead, and error scopes report nothing. Develop without `--release`, where errors are printed, or set `PORTH_GPU_VALIDATE=1`. It bought 13% on a frame that is all API calls (20000 draws, each with its own bind group offset: 7.7 ms against 8.8).
+- **A window draws with one API.** The first context opens it, for WebGL or for WebGPU; a context of the other kind is then `null`.
+- **Mapped ranges are copies.** `getMappedRange` returns an `ArrayBuffer` in porffor's heap, written back by `unmap`. `queue.writeBuffer` and `writeTexture` read the page's memory in place.
+- **Pipelines compile where they are created.** The `Async` variants resolve at once, having blocked.
+- **Nothing is freed by garbage collection.** Porffor has no finalizers, so `destroy()` is what releases buffers, textures and query sets; encoders, passes, command buffers and the window's texture are released as they are used up. Bind groups, samplers, layouts, pipelines and shader modules live as long as the process. A texture hands back the same view for the same description.
+- **The display paces frames, capped or not.** Metal hands out the window's texture when the display frees one, so `getCurrentTexture()` can sleep up to a refresh interval even under `PORTH_MAX_FPS=0` or `PORTH_BENCH`. That wait is left out of the script time `PORTH_DEBUG` and `PORTH_BENCH` report, and is in their whole-frame time.
+- **Not there:** external textures (`importExternalTexture`, video), labels and debug groups, compilation messages (errors go to stderr), `copyExternalImageToTexture` from a WebGL or WebGPU canvas or into formats other than 8-bit rgba, bgra and `rgba16float`. The window is opaque whatever `alphaMode` asks for.
+
+Measured on an M1 Pro, 4000 cubes with a draw call each (`examples/webgpu-cubes`, `--release`, `PORTH_BENCH`): three.js's `WebGPURenderer` takes 86 ms a frame on WebGPU and 297 ms on its WebGL2 fallback, and `WebGLRenderer` draws the same scene in 35 ms. The time is three's own script, which does more per object in the newer renderer, not the GPU API under it: use WebGPU for what only it does (compute, storage buffers), not to make a `WebGLRenderer` scene faster.
+
 ## Not there yet
 
 - One WebGL canvas is shown, and it is the window; a canvas smaller than the window draws in its corner.
@@ -100,6 +121,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - A DOM that lays out: elements exist and hold state, nothing draws them. A React or CSS interface has no native counterpart yet.
 - Images are what stb_image reads (PNG, JPEG, GIF, BMP): no WebP, AVIF or SVG.
 - `node:crypto`, `node:tls`, `node:zlib` and libuv-backed APIs are not linked.
+- WebGPU outside macOS: see [WebGPU](#webgpu).
 - Linux and iOS builds link but have not been run. On Windows the three.js examples run (rendering, input, the 2d canvas); networking, TLS, audio and bundling were tried on macOS only.
 - macOS `.app` bundles, icons, Windows GUI subsystem (a console window opens with the game).
 - An `index.html` entry: for now, set what the page's markup provides (`document.title`, ...) in a script imported first, as `examples/minecraft/page.js` does.

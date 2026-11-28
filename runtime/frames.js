@@ -35,7 +35,7 @@ const benchLine = (name, samples) => {
   for (const x of sorted) sum += x;
   return `${name} mean ${(sum / sorted.length).toFixed(2)} ms, median ${percentile(sorted, 0.5).toFixed(2)}, p95 ${percentile(sorted, 0.95).toFixed(2)}, p99 ${percentile(sorted, 0.99).toFixed(2)}, worst ${sorted[sorted.length - 1].toFixed(2)}`;
 };
-let seenShaders = 0, seenUploads = 0, seenCanvas = 0;
+let seenShaders = 0, seenUploads = 0, seenCanvas = 0, seenWait = 0;
 let statFrames = 0, statWork = 0, statSince = 0, statWorst = 0, statGap = 0, statLast = 0, statPresent = 0;
 
 // PORTH_DUMP=out.ppm PORTH_DUMP_AT=120 saves that frame and exits, for checks without a person watching
@@ -77,24 +77,38 @@ const pickSurface = () => {
   surface._surface = true;
 };
 
-contextFactories.webgl2 = (canvas, attributes) => {
-  if (surface !== null) {
+// the first canvas to ask for a context opens the window, with the graphics API it asked for: `open` is
+// native.js's openWindow for GLES, runtime/webgpu.js's for WebGPU. A window draws with one API for its whole life
+let windowApi = null;
+export const showCanvas = (canvas, api, open) => {
+  if (surface === null) {
+    debug(`opening a ${innerWidth}x${innerHeight} ${api} window`);
+    if (!open(document.title || 'porffor', innerWidth, innerHeight)) {
+      debug(`no ${api} context`);
+      return false;
+    }
+    windowApi = api;
     glCanvases.push(canvas);
     pickSurface();
-    return new WebGL2RenderingContext(canvas, attributes);
+    syncWindowSize();
+    frameInterval = displayInterval();
+    // an uncapped run measures the work, not the display
+    if (frameInterval === 0) setVsync(false);
+    start();
+    return true;
   }
-  debug(`opening a ${innerWidth}x${innerHeight} window, antialias ${attributes.antialias !== false}`);
-  if (!openWindow(document.title || 'porffor', innerWidth, innerHeight, attributes.antialias !== false)) {
-    debug('no GLES 3.0 context');
-    return null;
+  if (windowApi !== api) {
+    debug(`a ${api} context was asked for, but the window draws with ${windowApi}`);
+    return false;
   }
   glCanvases.push(canvas);
   pickSurface();
-  syncWindowSize();
-  frameInterval = displayInterval();
-  // an uncapped run measures the work, not the display
-  if (frameInterval === 0) setVsync(false);
-  start();
+  return true;
+};
+
+contextFactories.webgl2 = (canvas, attributes) => {
+  const antialias = attributes.antialias !== false;
+  if (!showCanvas(canvas, 'webgl', (title, width, height) => openWindow(title, width, height, antialias))) return null;
   return new WebGL2RenderingContext(canvas, attributes);
 };
 
@@ -252,7 +266,9 @@ const tick = () => {
   }
 
   // PORTH_DEBUG: frames shown and time spent in the page's callbacks, every two seconds
-  const worked = wallClock() - began;
+  // a callback that asked for the window's texture may have slept until the display had one free
+  const worked = wallClock() - began - (stats.wait - seenWait);
+  seenWait = stats.wait;
   statFrames++;
   statWork += worked;
   if (worked > statWorst) statWorst = worked;
