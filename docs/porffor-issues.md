@@ -52,7 +52,7 @@ What to ask for: write a unit only when its content changed.
 
 ### 5. Stack walks through generated code are unreliable on Windows
 
-After the calling-convention change in item 8, porth's sampling profiler (`platform/win32/porth_profile.c`, `RtlVirtualUnwind` over `.pdata`) often loses the chain inside generated functions.
+After the switch of generated code to the System V calling convention (CanadaHonk/porffor#493), porth's sampling profiler (`platform/win32/porth_profile.c`, `RtlVirtualUnwind` over `.pdata`) often loses the chain inside generated functions.
 Self times are correct; caller attribution is not.
 The cause was not isolated: porth also compiles units with `-fno-unwind-tables`, which may matter as much as the convention.
 
@@ -66,30 +66,3 @@ Two things a naive shim gets wrong:
 - **Math calls:** without `-fno-math-errno`, `sqrt` is a call into the C library instead of an instruction; about 5% on a math-heavy scene.
 
 What to ask for: a small platform header in porffor itself, and a documented set of recommended C flags.
-
-## Fixed on the fork, worth sending upstream
-
-### 7. Windows paths do not resolve (`1879d449`)
-
-The module resolver keeps paths posix-style and tests for a leading `/`.
-On Windows the entry, the working directory and `realpath` results carry a drive letter and backslashes, so the first error was `cannot resolve 'C:\...'` for the entry file itself.
-The walks up to a `package.json` also never ended, since they stop at `/`, and `file://` URLs were stripped one character short.
-
-The fix normalizes to forward slashes at the edges, treats `C:/` as a root, and ends the walks when `dirname(dir) === dir`.
-Touches `compiler/modules.js`, `compiler/parse.js`, `runtime/index.js`.
-Not tested: an entry that imports a file from another drive.
-
-### 8. Every call spills its arguments on Windows x64 (`39d9ff83`)
-
-A JS value is a 16-byte struct (`f64` value, `u64` type).
-The Windows x64 convention passes and returns structs of that size through memory, where System V uses two registers.
-Marking generated functions `__attribute__((sysv_abi))` under clang on Windows x64 cut script time by 25 to 30% on the three.js scenes and made the executables smaller.
-One line in `compiler/render.js`, as `PORF_CC`.
-
-This only holds with clang (zig cc); MSVC has no equivalent, so a build with `cl` would keep the slow convention.
-
-### 9. `precompile.js` does nothing on Windows (`6d121e6c`)
-
-The entry check compares `import.meta.url` with a hand-built `file://${process.argv[1]}`, which never matches a Windows path, so the script exits 0 without writing anything.
-The dynamic import of builtin modules builds its URL the same way.
-Both now go through `pathToFileURL`.
