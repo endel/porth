@@ -31,6 +31,12 @@ int main(int argc, char **argv) { return SDL_RunApp(argc, argv, app_main, NULL);
 #define PORTH_MOBILE 0
 #endif
 
+#ifdef _WIN32
+// on a laptop with two GPUs, ask the drivers for the fast one: a game left on the integrated one draws at a fraction of the speed
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+#endif
+
 static SDL_Window *window;
 static unsigned default_framebuffer;
 static SDL_GLContext context;
@@ -58,6 +64,13 @@ static int init(void) {
   static int done;
   if (done) return done > 0;
   SDL_SetMainReady();
+  // iOS draws GLES itself; elsewhere it is ANGLE's or the system's EGL
+  if (!PORTH_MOBILE) SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
+#ifdef _WIN32
+  // SDL on Windows picks between WGL and EGL as it starts: left with WGL, every window first loads the desktop OpenGL
+  // driver and makes a context with it, only to find the program wanted EGL
+  SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "1");
+#endif
   done = SDL_Init(SDL_INIT_VIDEO) ? 1 : -1;
   if (done < 0) fprintf(stderr, "porth: SDL_Init failed: %s\n", SDL_GetError());
   return done > 0;
@@ -117,8 +130,6 @@ int porth_open(const char *title, double w, double h, int antialias) {
 #if defined(__APPLE__) && !PORTH_MOBILE
   find_angle();
 #endif
-  // iOS draws GLES itself; elsewhere it is ANGLE's or the system's EGL
-  if (!PORTH_MOBILE) SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
@@ -158,6 +169,7 @@ int porth_open(const char *title, double w, double h, int antialias) {
 #if PORTH_MOBILE
   default_framebuffer = (unsigned)SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_OPENGL_FRAMEBUFFER_NUMBER, 0);
 #endif
+  if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
   SDL_GL_SetSwapInterval(1);
   SDL_SetWindowMinimumSize(window, 160, 120);
   SDL_RaiseWindow(window);

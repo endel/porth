@@ -50,7 +50,7 @@ pub fn build(b: *std.Build) void {
         // porffor's runtime is posix: this header stands in for what mingw lacks
         c_flags.appendSlice(b.allocator, &.{ "-include", b.pathJoin(&.{ root, "platform/win32/porth_win32.h" }) }) catch @panic("OOM");
         mod.addIncludePath(b.path("platform/win32"));
-        mod.addCSourceFile(.{ .file = b.path("platform/win32/porth_win32.c"), .flags = &.{"-O2"} });
+        mod.addCSourceFiles(.{ .root = b.path("platform/win32"), .files = &.{ "porth_win32.c", "porth_profile.c" }, .flags = &.{"-O2"} });
         mod.linkSystemLibrary("advapi32", .{});
         mod.linkSystemLibrary("ws2_32", .{});
         // the certificate store and random source quic-zig's TLS reads
@@ -80,6 +80,8 @@ pub fn build(b: *std.Build) void {
         "-fdata-sections",
         // js arithmetic rounds every op, no fused multiply-add
         "-ffp-contract=off",
+        // nothing reads errno after a math call: without it sqrt is an instruction, not a call into the C library
+        "-fno-math-errno",
     }) catch @panic("OOM");
 
     var files: std.ArrayList([]const u8) = .empty;

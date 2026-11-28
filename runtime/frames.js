@@ -11,7 +11,7 @@ import { stats } from './stats.js';
 let surface = null; // the canvas drawing into the window
 let running = false, yielded = false;
 let frameQueue = [], nextFrameHandle = 1, presented = 0;
-let frameInterval = 1000 / 60, lastFrameAt = 0;
+let frameInterval = 1000 / 60, frameDue = 0;
 const cancelledFrames = new Set();
 const uncaught = !!process.env.PORTH_UNCAUGHT;
 
@@ -220,7 +220,6 @@ const tick = () => {
   if (benchFrames > 0) benchClock = benchClock > 0 ? benchClock + 1000 / 60 : wallClock();
   const queue = frameQueue, now = performance.now(), began = wallClock();
   frameQueue = [];
-  lastFrameAt = now;
   for (const [ handle, callback ] of queue) {
     if (cancelledFrames.delete(handle)) continue;
     // PORTH_UNCAUGHT=1 lets an error leave the callback uncaught: the runtime then stops where it was thrown,
@@ -289,8 +288,11 @@ const tick = () => {
   }
 
   // the swap only waits for vsync while the window is visible; whenever the frame came in under the display's interval, the timer makes up the rest
-  const spent = performance.now() - lastFrameAt;
-  if (spent < frameInterval - 1) setTimeout(tick, frameInterval - spent);
+  // Frames are due an interval apart counted from when the last was due, not from when it ran: a timer that wakes a
+  // little late would otherwise push back every frame after it. One that fell a whole interval behind starts the count again
+  const after = performance.now();
+  frameDue = frameDue + frameInterval > after - frameInterval ? frameDue + frameInterval : after;
+  if (frameDue - after > 1) setTimeout(tick, frameDue - after);
     else setImmediate(tick);
 };
 

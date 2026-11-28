@@ -9,6 +9,7 @@
 #include <string.h>
 #include <errno.h>
 #include <signal.h>
+#include <time.h>
 #include <process.h>
 #include <direct.h>
 
@@ -67,6 +68,35 @@ long porth_sysconf(int name) {
   if (name == 84) return (long)info.dwNumberOfProcessors;
   errno = EINVAL;
   return -1;
+}
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+// a high-resolution waitable timer (windows 10 1803 on) wakes within a fraction of a millisecond, without
+// raising the whole system's tick as timeBeginPeriod does. Older systems get the plain timer and a 1ms tick
+int porth_nanosleep(const struct timespec *request, struct timespec *remaining) {
+  static HANDLE timer;
+  static int tried;
+  (void)remaining;
+  if (!tried) {
+    tried = 1;
+    timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer) {
+      timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
+      HMODULE winmm = LoadLibraryA("winmm.dll");
+      unsigned (WINAPI *begin)(unsigned) = winmm ? (void *)GetProcAddress(winmm, "timeBeginPeriod") : NULL;
+      if (begin) begin(1);
+    }
+  }
+  // in 100ns units, negative for a relative time
+  LARGE_INTEGER due;
+  due.QuadPart = -((long long)request->tv_sec * 10000000 + request->tv_nsec / 100);
+  if (due.QuadPart == 0) return 0;
+  if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, INFINITE);
+  else Sleep((DWORD)(request->tv_sec * 1000 + request->tv_nsec / 1000000));
+  return 0;
 }
 
 int getentropy(void *buf, size_t length) {

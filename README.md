@@ -36,7 +36,7 @@ SDL3, plutovg, ada and [quic-zig](https://github.com/endel/quic-zig) (sockets an
 |---|---|---|
 | macOS (host architecture) | yes | yes: ANGLE on its OpenGL backend (`ANGLE_DEFAULT_PLATFORM=metal` selects Metal, which measured slower) |
 | Linux (x64, arm64) | yes | untested; uses the system's GLES 3 (Mesa) |
-| Windows (x64) | yes | untested; ANGLE on D3D11 |
+| Windows (x64) | yes, and from Windows | yes: ANGLE on D3D11, on the faster GPU where there are two |
 | iOS (arm64) | yes, to an ad-hoc signed `.app` | untested; the system's GLES 3 |
 
 Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into the iOS bundle), `--bundle-id`, `--sign`.
@@ -59,6 +59,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 | `PORTH_AUDIO=off` | open no audio device; the mix still runs, at the wall clock's pace |
 | `PORTH_AUDIO_DUMP=mix.f32` | write the mix as raw 48 kHz stereo float samples, to check sound unattended |
 | `PORTH_MAX_FPS=30` | cap frames below the display's rate; `0` lifts the cap, to measure headroom |
+| `PORTH_PROFILE=1` `PORTH_PROFILE_AFTER=3` | Windows: sample the main thread and print where its CPU time went when the program exits (or write it to the file named), leaving out the first seconds. A `--debug` build names the program's own functions |
 | `PORTH_BENCH=1500` | measure that many frames and exit: vsync off, and the page's clock steps 1/60 s a frame so runs draw the same frames. Prints mean, median, p95, p99 and worst frame cost; `PORTH_BENCH_WARMUP=180` frames are skipped first |
 
 ## Layout
@@ -69,7 +70,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - `runtime/preludes/`: settings a library needs before the page runs. `pixi.js` selects pixi's no-eval build and supplies functions for uniform parsers that libraries give as code.
 - `platform/porth.c`: window, GLES context, events and image decoding over SDL3. `porth_gl.*` resolves GLES at runtime, so no target links a GL library. `porth_canvas.c` draws the 2d canvas with plutovg; `porth_net.zig` is non-blocking TCP, under quic-zig's TLS 1.3 client for `https:` and `wss:`, with certificates checked against the system's roots; `porth_audio.c` mixes the Web Audio graph on SDL's audio thread.
 - `platform/porth_mem.c`: keeps porffor's heap arena on a 4GB boundary. Its collector tells heap pointers by their low 32 bits and only hints at the address; a displaced arena (about one launch in seven of a windowed program on macOS) loses live objects.
-- `platform/win32/`: the POSIX surface porffor's C runtime expects, for Windows.
+- `platform/win32/`: the POSIX surface porffor's C runtime expects, for Windows, and the `PORTH_PROFILE` sampler.
 - `platform/include/stub/`: libuv and OpenSSL headers only. Porffor's node runtime includes them, a browser-style program never calls them, and the linker strips the code. On Windows, where the linker resolves symbols first, the CLI generates trap stubs for them.
 - `vendor/porffor`: the compiler, pinned and unmodified.
 
@@ -93,7 +94,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - A DOM that lays out: elements exist and hold state, nothing draws them. A React or CSS interface has no native counterpart yet.
 - Images are what stb_image reads (PNG, JPEG, GIF, BMP): no WebP, AVIF or SVG.
 - `node:crypto`, `node:tls`, `node:zlib` and libuv-backed APIs are not linked.
-- Linux, Windows and iOS builds link but have not been run; networking, TLS, audio, the 2d canvas and bundling were tried on macOS only.
+- Linux and iOS builds link but have not been run. On Windows the three.js examples run (rendering, input, the 2d canvas); networking, TLS, audio and bundling were tried on macOS only.
 - macOS `.app` bundles, icons, Windows GUI subsystem (a console window opens with the game).
 - An `index.html` entry: for now, set what the page's markup provides (`document.title`, ...) in a script imported first, as `examples/minecraft/page.js` does.
 
