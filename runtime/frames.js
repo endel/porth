@@ -1,11 +1,13 @@
 // the frame loop: window events become DOM events, then requestAnimationFrame callbacks run and the frame is shown
 import {
-  arenaBase, drawCount, openWindow, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode,
+  arenaBase, drawCount, openWindow, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus,
 } from './native.js';
-import { DOMEvent, document, contextFactories, pointerCapture } from './dom.js';
+import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
 import { pollNetwork } from './net.js';
 import { pollAudio } from './audio.js';
+import { pollGamepads } from './gamepads.js';
+import { saveStorage } from './storage.js';
 import { stats } from './stats.js';
 
 let surface = null; // the canvas drawing into the window
@@ -49,6 +51,14 @@ const alwaysRender = !!dumpPath || benchFrames > 0 || !!process.env.PORTH_ALWAYS
 const debug = process.env.PORTH_DEBUG ? message => console.error(`porth: ${message}`) : () => {};
 
 debug(`heap arena at 0x${arenaBase().toString(16)}`);
+
+// every way out but a crash: the page hears it is going, and what it saved is on disk first
+const quit = () => {
+  globalThis.dispatchEvent(new DOMEvent('beforeunload', { cancelable: true }));
+  globalThis.dispatchEvent(new DOMEvent('pagehide'));
+  saveStorage();
+  process.exit(0);
+};
 
 const start = () => {
   if (running) return;
@@ -139,12 +149,14 @@ const modifiers = (init, mods) => {
 let pointerX = 0, pointerY = 0, buttons = 0;
 const buttonBit = button => button === 0 ? 1 : button === 1 ? 4 : button === 2 ? 2 : 1 << button;
 
-const dispatchPointer = (types, x, y, button, mods) => {
-  const target = pointerCapture.target ?? surface ?? document.body;
+const pointerTarget = () => document.pointerLockElement ?? pointerCapture.target ?? surface ?? document.body;
+
+const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0) => {
+  const target = pointerTarget();
   for (const type of types) {
     const init = modifiers({
       bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, offsetX: x, offsetY: y,
-      screenX: x, screenY: y, x, y, movementX: x - pointerX, movementY: y - pointerY, button, buttons,
+      screenX: x, screenY: y, x, y, movementX, movementY, button, buttons,
       pointerId: 1, pointerType: 'mouse', isPrimary: true, pressure: buttons ? 0.5 : 0, width: 1, height: 1,
     }, mods);
     target.dispatchEvent(new DOMEvent(type, init));
@@ -158,7 +170,9 @@ const dispatchInput = () => {
   const count = eventCount();
   for (let i = 0; i < count; i++) {
     readEvent(i, event);
-    const type = event[0], button = event[1], x = event[2], y = event[3], mods = event[6];
+    // a locked pointer stays where it was locked
+    const locked = document.pointerLockElement !== null;
+    const type = event[0], button = event[1], x = locked ? pointerX : event[2], y = locked ? pointerY : event[3], mods = event[6];
     // buttons and keys are traced under PORTH_DEBUG; movement would drown them out
     if (type !== 3 && type !== 6) debug(`input ${[ '', 'button down', 'button up', '', 'key down', 'key up' ][type]} ${type < 3 ? `${button} at ${Math.round(x)},${Math.round(y)}` : eventCode(i)} (frame ${presented})`);
     if (type === 1) {
@@ -168,15 +182,21 @@ const dispatchInput = () => {
       buttons &= ~buttonBit(button);
       dispatchPointer(button === 0 ? [ 'pointerup', 'mouseup', 'click' ] : [ 'pointerup', 'mouseup' ], x, y, button, mods);
     } else if (type === 3) {
-      dispatchPointer([ 'pointermove', 'mousemove' ], x, y, -1, mods);
+      dispatchPointer([ 'pointermove', 'mousemove' ], x, y, -1, mods, event[7], event[8]);
     } else if (type === 6) {
-      const target = pointerCapture.target ?? surface ?? document.body;
-      target.dispatchEvent(new DOMEvent('wheel', modifiers({
+      pointerTarget().dispatchEvent(new DOMEvent('wheel', modifiers({
         bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, offsetX: x, offsetY: y,
         deltaX: event[7], deltaY: event[8], deltaZ: 0, deltaMode: 0, buttons,
       }, mods)));
     } else if (type === 4 || type === 5) {
       const code = eventCode(i), chars = eventChars(i);
+      // Escape frees a locked pointer and the page never sees the key, as in a browser
+      if (type === 4 && code === 'Escape' && locked) {
+        lockPointer(null);
+        continue;
+      }
+      // a browser's key for it, and the page still sees the key
+      if (type === 4 && code === 'F11' && event[5] === 0) setFullscreen(!isFullscreen());
       const key = namedKeys.has(code) ? code : code === 'Space' ? ' ' : (mods & 1) !== 0 ? chars.toUpperCase() : chars;
       const target = document.activeElement ?? document.body;
       target.dispatchEvent(new DOMEvent(type === 4 ? 'keydown' : 'keyup', modifiers({
@@ -184,6 +204,24 @@ const dispatchInput = () => {
       }, mods)));
     }
   }
+};
+
+// --- the cursor
+
+// nothing lays out, so no element is under the pointer: the window's canvas stands for whatever is
+let cursorStyle = '';
+const syncCursor = () => {
+  // inherited, as in CSS: the canvas's own, else the nearest ancestor's that has one
+  let style = '';
+  for (let node = surface; node && !style; node = node.parentNode) style = node.style?.cursor;
+  // a canvas not on the page still shows in the window
+  style = style || document.body.style.cursor || document.documentElement.style.cursor || '';
+  if (style === cursorStyle) return;
+  cursorStyle = style;
+  // `url(hand.png) 4 4, pointer`: images aren't loaded, the keyword they fall back to is shown
+  const keyword = style.split(',').pop().trim().toLowerCase();
+  debug(`cursor ${keyword || 'auto'}`);
+  setCursor(keyword);
 };
 
 // --- the loop
@@ -196,20 +234,35 @@ const tick = () => {
     // closing the window ends the program, like closing a browser tab
     if (status === 0) {
       debug('window closed');
-      process.exit(0);
+      quit();
     }
     if (status === 2) {
       syncWindowSize();
       frameInterval = displayInterval();
-      globalThis.dispatchEvent(new DOMEvent('resize'));
     }
+    // before resize: a listener of that may ask which element is fullscreen
+    const fullscreen = isFullscreen();
+    if (fullscreen !== (document.fullscreenElement !== null)) windowFullscreen(fullscreen);
+    if (status === 2) globalThis.dispatchEvent(new DOMEvent('resize'));
     dispatchInput();
+    pollGamepads();
+    syncCursor();
+    const focused = hasFocus();
+    if (focused !== document._focused) {
+      debug(focused ? 'window focused' : 'window lost focus');
+      document._focused = focused;
+      // as a browser frees it when its window stops being the front one
+      if (!focused) lockPointer(null);
+      globalThis.dispatchEvent(new DOMEvent(focused ? 'focus' : 'blur'));
+    }
     visible = alwaysRender || onScreen();
     if (visible === document.hidden) {
       debug(visible ? 'window visible, frames resume' : 'window hidden, frames paused');
       document.hidden = !visible;
       document.visibilityState = visible ? 'visible' : 'hidden';
       document.dispatchEvent(new DOMEvent('visibilitychange'));
+      // a phone may never bring a hidden app back
+      if (!visible) saveStorage();
     }
   }
 
@@ -227,7 +280,7 @@ const tick = () => {
         // no swap while waiting to dump: the drawing stays in the back buffer
         if (++presented === dumpAt) {
           dumpFrame(dumpPath);
-          process.exit(0);
+          quit();
         }
       } else if (draws !== shownDraws) {
         presented++;
@@ -306,7 +359,7 @@ const tick = () => {
       if (taken >= 0 && taken < dumpCount && Number.isInteger(taken)) dumpFrame(dumpPath.replace(/(\.[a-z]+)?$/, `-${String(taken).padStart(2, '0')}$1`));
     } else if (dumpPath && presented === dumpAt) {
       dumpFrame(dumpPath);
-      process.exit(0);
+      quit();
     }
     const swapAt = wallClock();
     present();
@@ -318,7 +371,7 @@ const tick = () => {
       if (benchScript.length === benchFrames) {
         console.error(`porth: bench ${benchFrames} frames after ${benchWarmup}: ${benchLine('script', benchScript)}`);
         console.error(`porth: bench ${benchLine('script and present', benchWhole)}`);
-        process.exit(0);
+        quit();
       }
     }
   }

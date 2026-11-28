@@ -1,5 +1,5 @@
 // the slice of the DOM that rendering code touches: elements, events with bubbling, document and window
-import { decodeImageBytes, screenScale } from './native.js';
+import { decodeImageBytes, screenScale, setPointerLock, setFullscreen } from './native.js';
 import { readUrl } from './resources.js';
 
 // --- events
@@ -220,7 +220,28 @@ export class HTMLElement extends DOMNode {
   setPointerCapture(pointerId) { pointerCapture.target = this; }
   releasePointerCapture(pointerId) { if (pointerCapture.target === this) pointerCapture.target = null; }
   hasPointerCapture(pointerId) { return pointerCapture.target === this; }
-  requestPointerLock() {}
+  // a refusal is heard as pointerlockerror, not a rejection: one left uncaught, as pages leave this, ends a porffor program
+  requestPointerLock() {
+    return lockPointer(this) ? Promise.resolve() : new Promise(() => {});
+  }
+  // the window is what goes fullscreen: the element is who document.fullscreenElement names
+  // resolved once the window has changed, so the page can read its new size; a refusal is heard as fullscreenerror
+  // only, as a locked pointer's is
+  requestFullscreen() {
+    return new Promise(resolve => {
+      if (document.fullscreenElement !== null) {
+        setTimeout(() => {
+          setFullscreenElement(this);
+          resolve();
+        }, 0);
+      } else if (setFullscreen(true)) {
+        fullscreenAsker?.resolve();
+        fullscreenAsker = { element: this, resolve };
+      } else {
+        setTimeout(() => this.dispatchEvent(new DOMEvent('fullscreenerror', { bubbles: true })), 0);
+      }
+    });
+  }
   matches(selector) { return matchesSelector(this, selector); }
   closest(selector) {
     for (let x = this; x; x = x.parentNode) if (matchesSelector(x, selector)) return x;
@@ -254,6 +275,33 @@ export class HTMLElement extends DOMNode {
 
 // which element a pointer is captured by, if any
 export const pointerCapture = { target: null };
+
+/** Locks the pointer to an element, or frees it with null: the window hides it and reports its motion only. */
+export const lockPointer = element => {
+  if (document.pointerLockElement === element) return true;
+  // no window yet, or one that cannot: the page hears it failed, and keeps its pointer
+  const ok = setPointerLock(element !== null) || element === null;
+  if (ok) document.pointerLockElement = element;
+  // in a task of its own, as a browser's is
+  setTimeout(() => document.dispatchEvent(new DOMEvent(ok ? 'pointerlockchange' : 'pointerlockerror')), 0);
+  return ok;
+};
+
+// the request the window has yet to act on: { element, resolve }
+let fullscreenAsker = null;
+const setFullscreenElement = element => {
+  const was = document.fullscreenElement;
+  if (element === was) return;
+  document.fullscreenElement = element;
+  (element ?? was).dispatchEvent(new DOMEvent('fullscreenchange', { bubbles: true }));
+};
+/** The window entered or left fullscreen, asked by an element or by the person at the keyboard. */
+export const windowFullscreen = on => {
+  const asker = fullscreenAsker;
+  fullscreenAsker = null;
+  setFullscreenElement(on ? asker?.element ?? document.documentElement : null);
+  asker?.resolve();
+};
 
 // elements another module makes, by tag: audio by the audio module
 export const elementFactories = {};
@@ -349,7 +397,17 @@ class Document extends DOMNode {
     this.documentElement.appendChild(this.head);
     this.documentElement.appendChild(this.body);
     this.activeElement = this.body;
+    this.pointerLockElement = null;
+    this.fullscreenElement = null;
+    this.fullscreenEnabled = true;
+    this._focused = true;
   }
+  hasFocus() { return this._focused; }
+  exitFullscreen() {
+    setFullscreen(false);
+    return Promise.resolve();
+  }
+  exitPointerLock() { lockPointer(null); }
   get defaultView() { return globalThis; }
   createElement(tagName) {
     const tag = String(tagName).toLowerCase();

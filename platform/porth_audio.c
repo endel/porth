@@ -429,6 +429,14 @@ static void SDLCALL feed(void *userdata, SDL_AudioStream *to, int additional, in
 
 // --- the runtime's calls
 
+// the device plays unless the program suspended it or the system put the app away
+static int backgrounded;
+static void sync_device(void) {
+  if (!device) return;
+  if (suspended || backgrounded) SDL_PauseAudioStreamDevice(device);
+    else SDL_ResumeAudioStreamDevice(device);
+}
+
 int porth_audio_open(void) {
   if (opened) return device != NULL;
   opened = 1;
@@ -452,7 +460,7 @@ int porth_audio_open(void) {
     fprintf(stderr, "porth: no audio device: %s\n", SDL_GetError());
     return 0;
   }
-  SDL_ResumeAudioStreamDevice(device);
+  sync_device();
   return 1;
 }
 
@@ -473,9 +481,12 @@ void porth_audio_suspend(int on) {
   // without a device the clock follows the wall: don't count the time spent suspended
   if (!on) wall_start = SDL_GetTicks() - (uint64_t)(NOW * 1000);
   UNLOCK;
-  if (!device) return;
-  if (on) SDL_PauseAudioStreamDevice(device);
-    else SDL_ResumeAudioStreamDevice(device);
+  sync_device();
+}
+
+void porth_audio_background(int on) {
+  backgrounded = on;
+  sync_device();
 }
 
 int porth_audio_buffer_create(int channels, int frames, double rate) {

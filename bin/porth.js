@@ -116,7 +116,7 @@ const importedAssets = path.join(work, 'assets');
 const fsRoot = path.parse(entry).root;
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
-const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'WebAssembly' ];
+const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'WebAssembly', 'navigator' ];
 
 const prepare = () => {
   const out = path.join(work, 'src');
@@ -131,7 +131,7 @@ const prepare = () => {
     'import.meta.env': JSON.stringify(env), 'process.env.NODE_ENV': '"production"',
     // runtime/web.js has the browser's versions: porffor would bind these names to node's, network stack and all
     // (and its stand-in for Function, which refuses to compile code at run time)
-    ...Object.fromEntries(browserGlobals.flatMap(x => [ [ x, `__porth_${x}` ], [ `globalThis.${x}`, `globalThis.__porth_${x}` ] ])),
+    ...Object.fromEntries(browserGlobals.flatMap(x => [ [ x, `__porth_${x}` ], [ `globalThis.${x}`, `globalThis.__porth_${x}` ], [ `window.${x}`, `globalThis.__porth_${x}` ] ])),
   };
 
   // library settings a native build needs, in a module of their own: imports run before any statement beside them
@@ -213,7 +213,7 @@ const prepare = () => {
     // the interpreter is linked only into programs that name WebAssembly
     if (options.wasm === undefined && code && code.includes('__porth_WebAssembly')) options.wasm = true;
     // Dawn likewise, into programs that ask for a WebGPU adapter or context
-    if (options.webgpu === undefined && code && /\bnavigator\??\.gpu\b|["']webgpu["']/.test(code)) options.webgpu = dawnAvailable;
+    if (options.webgpu === undefined && code && /navigator\??\.gpu\b|["']webgpu["']/.test(code)) options.webgpu = dawnAvailable;
     const to = mirror(file);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.writeFileSync(to, code);

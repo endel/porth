@@ -21,7 +21,10 @@ double porth_scale(void);
 /** devicePixelRatio of the primary display, usable before a window exists. */
 double porth_screen_scale(void);
 
+/** Whether the window can be seen: not minimized, covered or, on a phone, in the background. */
 int porth_on_screen(void);
+/** Whether it is the one the keyboard types into: yes until the system says it stopped being, so also for one never shown. */
+int porth_has_focus(void);
 double porth_max_fps(void);
 /** Whether porth_present waits for the display: on by default. */
 void porth_vsync(int on);
@@ -34,7 +37,7 @@ void porth_dump(const char *path);
 enum { PORTH_DOWN = 1, PORTH_UP, PORTH_MOVE, PORTH_KEYDOWN, PORTH_KEYUP, PORTH_WHEEL };
 /** The leading doubles are copied to JS as one Float64Array. */
 typedef struct {
-  double type, button, x, y, key, repeat, mods, dx, dy;
+  double type, button, x, y, key, repeat, mods, dx, dy; /* dx, dy: what a wheel scrolled or the pointer moved by */
   char chars[16]; /* what the key types, unshifted, utf-8 */
   char code[24];  /* DOM KeyboardEvent.code */
 } porth_event;
@@ -43,6 +46,38 @@ typedef struct {
 /** Events queued by the last porth_pump. */
 int porth_event_count(void);
 const porth_event *porth_event_at(int i);
+
+/** Hides the pointer and keeps it in the window, which then reports its motion only. Returns 0 when it cannot. */
+int porth_pointer_lock(int on);
+
+/** Asks for the window to fill its display, or to stop, which it does some frames later. Returns 0 when it cannot. */
+int porth_fullscreen(int on);
+/** Whether it does, whoever asked: the program, or the person at the window with the system's own control. */
+int porth_is_fullscreen(void);
+
+/** Shows the system's cursor for a CSS `cursor` keyword, hides it for "none", and shows the arrow for any other. */
+void porth_cursor(const char *keyword);
+
+/** Slots as navigator.getGamepads() indexes them: a pad keeps its slot until it is unplugged. */
+#define PORTH_GAMEPADS 4
+#define PORTH_GAMEPAD_BUTTONS 17
+#define PORTH_GAMEPAD_AXES 4
+/** Per slot: the pad's id (0 for an empty slot), then the standard mapping's button values and axes. */
+#define PORTH_GAMEPAD_FIELDS (1 + PORTH_GAMEPAD_BUTTONS + PORTH_GAMEPAD_AXES)
+/** Every slot's state, PORTH_GAMEPADS * PORTH_GAMEPAD_FIELDS doubles, as of the last porth_pump. */
+void porth_gamepads_read(double *out);
+/** The name a browser gives the pad, vendor and product ids included. Valid until the next call. */
+const char *porth_gamepad_id(int slot);
+/** Magnitudes 0 to 1 of the low and high frequency motors; a zero duration stops them. */
+void porth_gamepad_rumble(int slot, double strong, double weak, double ms);
+
+/**
+ * Where this program's saved data lives, with a trailing separator: PORTH_DATA, else the system's per-app directory
+ * for the name it was built with. Made if missing; "" when there is none.
+ */
+const char *porth_data_path(void);
+/** Replaces a file's contents in one step: a crash part way leaves the old ones. Returns 0 on failure. */
+int porth_write_file(const char *path, const uint8_t *bytes, size_t size);
 
 /** Directory of the executable (the bundle's resources on iOS), with a trailing separator. */
 const char *porth_base_path(void);

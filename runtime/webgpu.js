@@ -1367,7 +1367,7 @@ const gpu = {
 };
 
 // direct writes, see dom.js
-globalThis.navigator.gpu = gpu;
+globalThis.__porth_navigator.gpu = gpu;
 globalThis.GPUBufferUsage = GPUBufferUsage;
 globalThis.GPUTextureUsage = GPUTextureUsage;
 globalThis.GPUShaderStage = GPUShaderStage;

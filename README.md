@@ -51,9 +51,10 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 |---|---|
 | `PORTH_URL=http://host:port/?a=b` | what `location` reports, as if the page were loaded from there |
 | `PORTH_WINDOW_SIZE=1280x800` | window content size (`innerWidth` x `innerHeight`) |
+| `PORTH_DATA=<dir>` | where `localStorage` is kept, instead of the system's per-app data directory for the program's name |
 | `PORTH_DEBUG=1` | trace the window, requests, sockets, key and button events, frame times and what long frames spent them on |
 | `PORTH_TRACE_THROWS=1` | in a `--debug` build, print the native call chain of every throw |
-| `PORTH_INPUT="60 down W; 240 up W; 100 move 640 400; 120 press 0"` | key and mouse events posted at those loop counts, to drive a run unattended |
+| `PORTH_INPUT="60 down W; 240 up W; 100 move 640 400; 120 press 0; 135 rel 8 -2; 140 pad 0 1; 150 stick 1 -0.5; 160 blur; 170 focus"` | key, mouse and gamepad input posted at those loop counts, to drive a run unattended. `rel` moves the pointer by that much, `pad` sets a button of a made-up gamepad (numbered as in the standard mapping), `stick` one of its axes, `blur` and `focus` take the window's focus and give it back |
 | `PORTH_DUMP=out.ppm` `PORTH_DUMP_AT=120` | save that frame and exit |
 | `PORTH_DUMP_EVERY=60` `PORTH_DUMP_COUNT=10` | with the two above: save a strip of frames (`out-00.ppm`, ...) and keep running |
 | `PORTH_HIDDEN=1` | never show the window: for runs that only dump frames |
@@ -93,6 +94,10 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - **Node's globals stay out.** Porffor binds names like `fetch`, `crypto` and `Response` to its Node runtime (and the network stack behind it) wherever they appear. The CLI renames the page's uses to porth's browser versions.
 - **URLs are files.** A root-relative URL (`/assets/x.png`) is looked up beside the executable, a relative one under the working directory first. `http:`, `https:`, `ws:` and `wss:` go to the network.
 - **A page's errors don't end it.** A listener or frame callback that throws is reported and the loop goes on, as in a browser.
+- **The window is the tab.** Closing it ends the program, after `beforeunload` and `pagehide`. F11 toggles fullscreen, as does `requestFullscreen()`; either way `document.fullscreenElement` says so. Escape frees a locked pointer, and so does the window losing focus. Its focus is the page's `focus` and `blur`. The cursor is the canvas's CSS `cursor` (or an ancestor's), for the keywords the system has a cursor for.
+- **`localStorage` is a file** in the system's per-app data directory, named after the executable (`--name`): `~/Library/Application Support/<name>/` on macOS, `%APPDATA%\<name>\` on Windows, `~/.local/share/<name>/` on Linux. Two programs built with the same name share it.
+- **Gamepads** are SDL's, in the standard mapping, with rumble through `vibrationActuator`. They report while the window has focus.
+- **An unhandled promise rejection ends the program**, where a browser only logs it.
 - **Sound needs no gesture.** An `AudioContext` starts running. Ogg Vorbis, MP3 and WAV decode; `canPlayType` says no to AAC, so a page that ships both picks the one that plays.
 - **Fonts** come from the system, plus any `.ttf`/`.otf` in a `fonts/` folder beside the executable, matched by family name. A family that isn't found falls back to a system sans.
 
@@ -116,7 +121,7 @@ Measured on an M1 Pro, 4000 cubes with a draw call each (`examples/webgpu-cubes`
 - One WebGL canvas is shown, and it is the window; a canvas smaller than the window draws in its corner.
 - TLS is 1.3 only: a server limited to TLS 1.2 fails the handshake. HTTP is 1.1, one request per connection. WebSocket compression isn't negotiated.
 - Web Audio beyond gain, stereo panner, buffer source, oscillator and media element source: filters, compressors, delays, 3d panners and convolvers pass sound through unchanged, analysers report silence, and there are no worklets or signal-driven params. No `<video>`.
-- Gamepads, pointer lock, IME text input. Touch arrives as mouse events. `localStorage` lasts as long as the process.
+- IME text input. Touch arrives as mouse events.
 - 2d canvas: shadows, `Path2D`, conic gradients, `letterSpacing` and per-corner `roundRect` radii. Web fonts named in CSS or loaded with `FontFace` are not fetched.
 - A DOM that lays out: elements exist and hold state, nothing draws them. A React or CSS interface has no native counterpart yet.
 - Images are what stb_image reads (PNG, JPEG, GIF, BMP): no WebP, AVIF or SVG.

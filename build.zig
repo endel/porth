@@ -110,10 +110,16 @@ pub fn build(b: *std.Build) void {
     // headers only: porf.h includes these whenever the node runtime is in the program
     mod.addIncludePath(b.path("platform/include/stub"));
 
+    const platform_flags: []const []const u8 = &.{ "-O2", "-ffunction-sections", "-fdata-sections" };
     mod.addCSourceFiles(.{
         .root = b.path("platform"),
-        .files = &.{ "porth.c", "porth_gl.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c" },
-        .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+        .files = &.{ "porth_gl.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c" },
+        .flags = platform_flags,
+    });
+    // the name is which directory the program's saved data goes in
+    mod.addCSourceFile(.{
+        .file = b.path("platform/porth.c"),
+        .flags = std.mem.concat(b.allocator, []const u8, &.{ platform_flags, &.{b.fmt("-DPORTH_NAME=\"{s}\"", .{name})} }) catch @panic("OOM"),
     });
     // sockets and TLS: quic-zig's, behind the handles in porth_net.zig
     const quic = b.dependency("quic", .{ .target = target, .optimize = .fast });

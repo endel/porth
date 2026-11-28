@@ -1,10 +1,12 @@
-// browser APIs around the page: fetch for local resources, image bitmaps, navigator, storage, observers.
+// browser APIs around the page: fetch for local resources, image bitmaps, navigator, observers.
 // bin/porth.js renames the page's free uses of the fetch and crypto globals to the __porth_ names set here,
 // which keeps porffor's node versions (and the network stack behind them) out of the program
 import { DOMParser } from './xml.js';
 import { decodeImageBytes, randomFill } from './native.js';
 import { createObjectURL, revokeObjectURL, readUrl, isRemote } from './resources.js';
 import { httpRequest } from './net.js';
+import { getGamepads } from './gamepads.js';
+import './storage.js';
 import { DOMEvent, DOMEventTarget, DOMNode, HTMLElement, HTMLCanvasElement } from './dom.js';
 
 // --- fetch
@@ -276,7 +278,8 @@ URL.revokeObjectURL = revokeObjectURL;
 // --- navigator
 
 const platform = process.platform === 'darwin' ? 'MacIntel' : process.platform === 'win32' ? 'Win32' : 'Linux x86_64';
-globalThis.navigator = {
+// porffor has a navigator of its own, which only names its version: the page's is this one (bin/porth.js renames it)
+globalThis.__porth_navigator = {
   userAgent: `Mozilla/5.0 (${platform}) porth`,
   platform,
   vendor: 'porth',
@@ -286,24 +289,10 @@ globalThis.navigator = {
   hardwareConcurrency: 4,
   maxTouchPoints: 0,
   deviceMemory: 8,
-  getGamepads: () => [],
+  getGamepads,
   vibrate: () => false,
   clipboard: { writeText: () => Promise.resolve(), readText: () => Promise.resolve('') },
 };
-
-// --- storage: lives as long as the process for now
-
-class Storage {
-  constructor() { this._map = new Map(); }
-  get length() { return this._map.size; }
-  key(at) { return [ ...this._map.keys() ][at] ?? null; }
-  getItem(key) { return this._map.get(String(key)) ?? null; }
-  setItem(key, value) { this._map.set(String(key), String(value)); }
-  removeItem(key) { this._map.delete(String(key)); }
-  clear() { this._map.clear(); }
-}
-globalThis.localStorage = new Storage();
-globalThis.sessionStorage = new Storage();
 
 // --- observers: nothing lays out or mutates behind the page's back, so they never fire
 

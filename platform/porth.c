@@ -1,5 +1,6 @@
 #include "porth.h"
 #include "porth_window.h"
+#include "porth_audio.h"
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
@@ -74,6 +75,8 @@ static int init(void) {
 #endif
   done = SDL_Init(SDL_INIT_VIDEO) ? 1 : -1;
   if (done < 0) fprintf(stderr, "porth: SDL_Init failed: %s\n", SDL_GetError());
+  // a system without them still gets its window
+  else if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD) && getenv("PORTH_DEBUG")) fprintf(stderr, "porth: no gamepads: %s\n", SDL_GetError());
   return done > 0;
 }
 
@@ -234,6 +237,10 @@ int porth_on_screen(void) {
   return (SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) == 0;
 }
 
+// as the window's focus events left it: a run nobody watches, opened behind other windows, isn't told it lost any
+static int focused = 1;
+int porth_has_focus(void) { return focused; }
+
 void porth_vsync(int on) {
   if (presenter) presenter->vsync(on);
     else SDL_GL_SetSwapInterval(on ? 1 : 0);
@@ -248,6 +255,139 @@ unsigned porth_draws;
 void porth_present(void) {
   if (presenter) presenter->present();
     else SDL_GL_SwapWindow(window);
+}
+
+// --- gamepads
+
+static SDL_Gamepad *pads[PORTH_GAMEPADS];
+
+// the standard mapping's button order; its two triggers are axes to SDL
+#define PAD_TRIGGER SDL_GAMEPAD_BUTTON_INVALID
+#define PAD_FIRST_TRIGGER 6
+static const SDL_GamepadButton pad_buttons[PORTH_GAMEPAD_BUTTONS] = {
+  SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
+  SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PAD_TRIGGER, PAD_TRIGGER,
+  SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+  SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+  SDL_GAMEPAD_BUTTON_GUIDE,
+};
+
+static void pad_added(SDL_JoystickID id) {
+  for (int i = 0; i < PORTH_GAMEPADS; i++) if (pads[i] && SDL_GetGamepadID(pads[i]) == id) return;
+  for (int i = 0; i < PORTH_GAMEPADS; i++) {
+    if (pads[i]) continue;
+    pads[i] = SDL_OpenGamepad(id);
+    return;
+  }
+}
+
+static void pad_removed(SDL_JoystickID id) {
+  for (int i = 0; i < PORTH_GAMEPADS; i++) {
+    if (!pads[i] || SDL_GetGamepadID(pads[i]) != id) continue;
+    SDL_CloseGamepad(pads[i]);
+    pads[i] = NULL;
+  }
+}
+
+static SDL_Gamepad *pad_at(int slot) { return slot >= 0 && slot < PORTH_GAMEPADS ? pads[slot] : NULL; }
+static SDL_GamepadAxis pad_trigger(int button) { return SDL_GAMEPAD_AXIS_LEFT_TRIGGER + (button - PAD_FIRST_TRIGGER); }
+
+static double pad_axis(SDL_Gamepad *pad, SDL_GamepadAxis axis) {
+  const double v = SDL_GetGamepadAxis(pad, axis) / 32767.0;
+  return v < -1 ? -1 : v;
+}
+
+void porth_gamepads_read(double *out) {
+  memset(out, 0, sizeof(double) * PORTH_GAMEPADS * PORTH_GAMEPAD_FIELDS);
+  for (int i = 0; i < PORTH_GAMEPADS; i++, out += PORTH_GAMEPAD_FIELDS) {
+    SDL_Gamepad *pad = pads[i];
+    if (!pad) continue;
+    out[0] = SDL_GetGamepadID(pad);
+    for (int b = 0; b < PORTH_GAMEPAD_BUTTONS; b++) {
+      out[1 + b] = pad_buttons[b] != PAD_TRIGGER ? SDL_GetGamepadButton(pad, pad_buttons[b]) : pad_axis(pad, pad_trigger(b));
+    }
+    for (int a = 0; a < PORTH_GAMEPAD_AXES; a++) out[1 + PORTH_GAMEPAD_BUTTONS + a] = pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTX + a);
+  }
+}
+
+const char *porth_gamepad_id(int slot) {
+  static char id[160];
+  SDL_Gamepad *pad = pad_at(slot);
+  if (!pad) return "";
+  const char *name = SDL_GetGamepadName(pad);
+  snprintf(id, sizeof(id), "%s (STANDARD GAMEPAD Vendor: %04x Product: %04x)", name ? name : "Gamepad", SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
+  return id;
+}
+
+void porth_gamepad_rumble(int slot, double strong, double weak, double ms) {
+  SDL_Gamepad *pad = pad_at(slot);
+  if (pad) SDL_RumbleGamepad(pad, (Uint16)(strong * 0xffff), (Uint16)(weak * 0xffff), (Uint32)ms);
+}
+
+int porth_pointer_lock(int on) {
+  return window && SDL_SetWindowRelativeMouseMode(window, on != 0);
+}
+
+int porth_fullscreen(int on) {
+  return !PORTH_MOBILE && window && SDL_SetWindowFullscreen(window, on != 0);
+}
+
+// a phone's window always is, which is no state a page asked for or can leave
+int porth_is_fullscreen(void) {
+  return !PORTH_MOBILE && window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
+// CSS cursor keywords the system has a cursor for; the rest get the arrow
+static const struct { const char *keyword; SDL_SystemCursor cursor; } cursors[] = {
+  { "pointer", SDL_SYSTEM_CURSOR_POINTER }, { "text", SDL_SYSTEM_CURSOR_TEXT }, { "crosshair", SDL_SYSTEM_CURSOR_CROSSHAIR },
+  { "move", SDL_SYSTEM_CURSOR_MOVE }, { "all-scroll", SDL_SYSTEM_CURSOR_MOVE }, { "grab", SDL_SYSTEM_CURSOR_POINTER },
+  { "grabbing", SDL_SYSTEM_CURSOR_MOVE }, { "wait", SDL_SYSTEM_CURSOR_WAIT }, { "progress", SDL_SYSTEM_CURSOR_PROGRESS },
+  { "not-allowed", SDL_SYSTEM_CURSOR_NOT_ALLOWED }, { "no-drop", SDL_SYSTEM_CURSOR_NOT_ALLOWED },
+  { "ew-resize", SDL_SYSTEM_CURSOR_EW_RESIZE }, { "col-resize", SDL_SYSTEM_CURSOR_EW_RESIZE },
+  { "ns-resize", SDL_SYSTEM_CURSOR_NS_RESIZE }, { "row-resize", SDL_SYSTEM_CURSOR_NS_RESIZE },
+  { "nwse-resize", SDL_SYSTEM_CURSOR_NWSE_RESIZE }, { "nesw-resize", SDL_SYSTEM_CURSOR_NESW_RESIZE },
+  { "n-resize", SDL_SYSTEM_CURSOR_N_RESIZE }, { "e-resize", SDL_SYSTEM_CURSOR_E_RESIZE }, { "s-resize", SDL_SYSTEM_CURSOR_S_RESIZE },
+  { "w-resize", SDL_SYSTEM_CURSOR_W_RESIZE }, { "nw-resize", SDL_SYSTEM_CURSOR_NW_RESIZE }, { "ne-resize", SDL_SYSTEM_CURSOR_NE_RESIZE },
+  { "se-resize", SDL_SYSTEM_CURSOR_SE_RESIZE }, { "sw-resize", SDL_SYSTEM_CURSOR_SW_RESIZE },
+};
+
+void porth_cursor(const char *keyword) {
+  static SDL_Cursor *made[SDL_SYSTEM_CURSOR_COUNT];
+  if (!strcmp(keyword, "none")) {
+    SDL_HideCursor();
+    return;
+  }
+  SDL_SystemCursor which = SDL_SYSTEM_CURSOR_DEFAULT;
+  for (size_t i = 0; i < SDL_arraysize(cursors); i++) {
+    if (strcmp(keyword, cursors[i].keyword)) continue;
+    which = cursors[i].cursor;
+    break;
+  }
+  if (!made[which]) made[which] = SDL_CreateSystemCursor(which);
+  SDL_SetCursor(made[which]);
+  SDL_ShowCursor();
+}
+
+// PORTH_INPUT's pad: one SDL makes up, plugged in by the script's first use of it
+static void scripted_pad(int stick, int n, float value) {
+  static SDL_Joystick *pad;
+  if (!pad) {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.name = "Scripted gamepad";
+    pad = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&desc));
+    if (!pad) return;
+    // pads report to the focused window, which an unattended run's may not be
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  }
+  if (n < 0 || n >= (stick ? PORTH_GAMEPAD_AXES : PORTH_GAMEPAD_BUTTONS)) return;
+  if (stick) SDL_SetJoystickVirtualAxis(pad, SDL_GAMEPAD_AXIS_LEFTX + n, (Sint16)(value * 32767));
+  // a made-up pad's trigger rests at the bottom of its axis
+  else if (pad_buttons[n] == PAD_TRIGGER) SDL_SetJoystickVirtualAxis(pad, pad_trigger(n), (Sint16)(value * 65535 - 32768));
+  else SDL_SetJoystickVirtualButton(pad, pad_buttons[n], value > 0);
 }
 
 // --- input: pump() queues what js needs from each event
@@ -318,8 +458,9 @@ static porth_event *queue(int type, double x, double y) {
   return e;
 }
 
-// PORTH_INPUT="60 down W; 240 up W; 100 move 640 400; 120 press 0; 130 release 0": input posted to SDL's queue at
-// those pump counts, so a run can be driven (and checked) with no one at the keyboard
+// PORTH_INPUT="60 down W; 240 up W; 100 move 640 400; 120 press 0; 130 release 0; 135 rel 8 -2; 140 pad 0 1; 150 stick 1 -0.5; 160 blur; 170 focus":
+// input posted to SDL's queue at those pump counts, so a run can be driven (and checked) with no one at the keyboard.
+// rel moves the pointer by that much, pad sets a standard-mapping button's value, stick an axis's
 static void scripted_input(void) {
   static const char *script;
   static int pumps, loaded;
@@ -329,7 +470,7 @@ static void scripted_input(void) {
     int at = 0, used = 0;
     char verb[16] = "", arg[32] = "";
     float x = 0, y = 0;
-    if (sscanf(script, " %d %15s%n", &at, verb, &used) < 2) { script = NULL; break; }
+    if (sscanf(script, " %d %15[a-z]%n", &at, verb, &used) < 2) { script = NULL; break; }
     if (at > pumps) break;
     script += used;
     SDL_Event ev;
@@ -340,12 +481,18 @@ static void scripted_input(void) {
       ev.type = verb[0] == 'd' ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
       ev.key.scancode = SDL_GetScancodeFromName(arg);
       ev.key.down = verb[0] == 'd';
-    } else if (!strcmp(verb, "move")) {
+    } else if (!strcmp(verb, "move") || !strcmp(verb, "rel")) {
       sscanf(script, " %f %f%n", &x, &y, &used);
       script += used;
+      x *= (float)window_units();
+      y *= (float)window_units();
+      // rel: motion with nowhere to arrive, as a locked pointer's is
+      const int rel = verb[0] == 'r';
       ev.type = SDL_EVENT_MOUSE_MOTION;
-      ev.motion.x = x * (float)window_units();
-      ev.motion.y = y * (float)window_units();
+      ev.motion.xrel = rel ? x : x - scripted_x;
+      ev.motion.yrel = rel ? y : y - scripted_y;
+      ev.motion.x = rel ? scripted_x : x;
+      ev.motion.y = rel ? scripted_y : y;
     } else if (!strcmp(verb, "press") || !strcmp(verb, "release")) {
       int button = 0;
       sscanf(script, " %d%n", &button, &used);
@@ -357,6 +504,13 @@ static void scripted_input(void) {
       ev.button.down = verb[0] == 'p';
       ev.button.x = scripted_x;
       ev.button.y = scripted_y;
+    } else if (!strcmp(verb, "blur") || !strcmp(verb, "focus")) {
+      ev.type = verb[0] == 'b' ? SDL_EVENT_WINDOW_FOCUS_LOST : SDL_EVENT_WINDOW_FOCUS_GAINED;
+    } else if (!strcmp(verb, "pad") || !strcmp(verb, "stick")) {
+      int n = 0;
+      sscanf(script, " %d %f%n", &n, &x, &used);
+      script += used;
+      scripted_pad(verb[0] == 's', n, x);
     }
     if (ev.type == SDL_EVENT_MOUSE_MOTION) { scripted_x = ev.motion.x; scripted_y = ev.motion.y; }
     if (ev.type) SDL_PushEvent(&ev);
@@ -372,6 +526,7 @@ int porth_pump(void) {
   while (SDL_PollEvent(&ev)) {
     switch (ev.type) {
       case SDL_EVENT_QUIT:
+      case SDL_EVENT_TERMINATING:
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         closed = 1;
         break;
@@ -381,7 +536,11 @@ int porth_pump(void) {
         if ((e = queue(ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? PORTH_DOWN : PORTH_UP, ev.button.x, ev.button.y))) e->button = ev.button.button - 1;
         break;
       case SDL_EVENT_MOUSE_MOTION:
-        queue(PORTH_MOVE, ev.motion.x, ev.motion.y);
+        if ((e = queue(PORTH_MOVE, ev.motion.x, ev.motion.y))) {
+          const double units = window_units();
+          e->dx = ev.motion.xrel / units;
+          e->dy = ev.motion.yrel / units;
+        }
         break;
       case SDL_EVENT_MOUSE_WHEEL:
         if ((e = queue(PORTH_WHEEL, ev.wheel.mouse_x, ev.wheel.mouse_y))) {
@@ -403,6 +562,21 @@ int porth_pump(void) {
           key_code(ev.key.scancode, e->code, sizeof(e->code));
           key_chars(ev.key.scancode, e->chars);
         }
+        break;
+      case SDL_EVENT_WINDOW_FOCUS_GAINED:
+      case SDL_EVENT_WINDOW_FOCUS_LOST:
+        focused = ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+        break;
+      // a phone putting the app away: SDL minimizes the window and takes its focus, the device is left to stop here
+      case SDL_EVENT_DID_ENTER_BACKGROUND:
+      case SDL_EVENT_WILL_ENTER_FOREGROUND:
+        porth_audio_background(ev.type == SDL_EVENT_DID_ENTER_BACKGROUND);
+        break;
+      case SDL_EVENT_GAMEPAD_ADDED:
+        pad_added(ev.gdevice.which);
+        break;
+      case SDL_EVENT_GAMEPAD_REMOVED:
+        pad_removed(ev.gdevice.which);
         break;
     }
   }
@@ -464,6 +638,24 @@ int porth_decode(const char *path) {
 const char *porth_base_path(void) {
   const char *base = SDL_GetBasePath();
   return base ? base : "";
+}
+
+const char *porth_data_path(void) {
+  static char *path;
+  if (path) return path;
+  const char *dir = getenv("PORTH_DATA");
+  if (dir && dir[0]) {
+    SDL_CreateDirectory(dir);
+    SDL_asprintf(&path, "%s/", dir);
+  } else path = SDL_GetPrefPath(NULL, PORTH_NAME);
+  return path ? path : "";
+}
+
+int porth_write_file(const char *path, const uint8_t *bytes, size_t size) {
+  char *partial = NULL;
+  const int ok = SDL_asprintf(&partial, "%s.partial", path) > 0 && SDL_SaveFile(partial, bytes, size) && SDL_RenamePath(partial, path);
+  SDL_free(partial);
+  return ok;
 }
 
 const uint8_t *porth_read_file(const char *path, size_t *size) {
