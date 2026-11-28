@@ -61,6 +61,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 | `PORTH_WASM_SIMD=1` | let WebAssembly feature probes for SIMD pass (off by default: wasmz crashes in meshoptimizer's SIMD decoder) |
 | `PORTH_AUDIO=off` | open no audio device; the mix still runs, at the wall clock's pace |
 | `PORTH_AUDIO_DUMP=mix.f32` | write the mix as raw 48 kHz stereo float samples, to check sound unattended |
+| `PORTH_ANGLE=metal` | macOS: draw through ANGLE's Metal backend instead of Apple's OpenGL. Frames wait for the display inside the first draw call, uncapped runs included |
 | `PORTH_MAX_FPS=30` | cap frames below the display's rate; `0` lifts the cap, to measure headroom |
 | `PORTH_BENCH=1500` | measure that many frames and exit: vsync off, and the page's clock steps 1/60 s a frame so runs draw the same frames. Prints mean, median, p95, p99 and worst frame cost; `PORTH_BENCH_WARMUP=180` frames are skipped first |
 

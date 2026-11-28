@@ -112,12 +112,28 @@ static void find_angle(void) {
     return;
   }
 }
+
+// PORTH_ANGLE=metal: ANGLE's Metal backend instead of its default here, Apple's OpenGL
+static SDL_EGLAttrib *angle_platform(void *userdata) {
+  (void)userdata;
+  SDL_EGLAttrib *attribs = SDL_malloc(3 * sizeof(*attribs));
+  if (!attribs) return NULL;
+  attribs[0] = 0x3203; // EGL_PLATFORM_ANGLE_TYPE_ANGLE
+  attribs[1] = 0x3489; // EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE
+  attribs[2] = 0x3038; // EGL_NONE
+  return attribs;
+}
 #endif
 
 int porth_open(const char *title, double w, double h, int antialias) {
   if (!init()) return 0;
 #if defined(__APPLE__) && !PORTH_MOBILE
   find_angle();
+  const char *backend = getenv("PORTH_ANGLE");
+  if (backend && !strcmp(backend, "metal")) {
+    SDL_GL_SetAttribute(SDL_GL_EGL_PLATFORM, 0x3202); // EGL_PLATFORM_ANGLE_ANGLE
+    SDL_EGL_SetAttributeCallbacks(angle_platform, NULL, NULL, NULL);
+  }
 #endif
   // iOS draws GLES itself; elsewhere it is ANGLE's or the system's EGL
   if (!PORTH_MOBILE) SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
