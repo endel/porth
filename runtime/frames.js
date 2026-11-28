@@ -1,6 +1,6 @@
 // the frame loop: window events become DOM events, then requestAnimationFrame callbacks run and the frame is shown
 import {
-  arenaBase, openWindow, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode,
+  arenaBase, drawCount, openWindow, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode,
 } from './native.js';
 import { DOMEvent, document, contextFactories, pointerCapture } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
@@ -9,6 +9,7 @@ import { pollAudio } from './audio.js';
 import { stats } from './stats.js';
 
 let surface = null; // the canvas drawing into the window
+let shownDraws = 0; // the draw count when the window was last presented
 let running = false, yielded = false;
 let frameQueue = [], nextFrameHandle = 1, presented = 0;
 let frameInterval = 1000 / 60, lastFrameAt = 0;
@@ -205,6 +206,21 @@ const tick = () => {
       running = false;
       return;
     }
+    // drawing done outside a frame callback (a page that renders on change, from a listener or a load) is shown too
+    if (surface !== null && visible) {
+      const draws = drawCount();
+      if (dumpPath && dumpEvery === 0) {
+        // no swap while waiting to dump: the drawing stays in the back buffer
+        if (++presented === dumpAt) {
+          dumpFrame(dumpPath);
+          process.exit(0);
+        }
+      } else if (draws !== shownDraws) {
+        presented++;
+        present();
+      }
+      shownDraws = draws;
+    }
     setTimeout(tick, frameQueue.length === 0 ? 8 : 100);
     return;
   }
@@ -277,6 +293,7 @@ const tick = () => {
       process.exit(0);
     }
     present();
+    shownDraws = drawCount();
     if (benchFrames > 0 && presented > benchWarmup) {
       benchScript.push(worked);
       benchWhole.push(wallClock() - began);

@@ -83,6 +83,13 @@ export const present = () => {
   Porffor.c`porth_present();`;
 };
 
+/** Draw and clear calls made so far. */
+export const drawCount = () => {
+  let out = 0;
+  Porffor.c`out = porth_draws;`;
+  return out;
+};
+
 export const dumpFrame = path => {
   Porffor.c`{ char *p = pw_cstr(path); porth_dump(p); free(p); }`;
 };

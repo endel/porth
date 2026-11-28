@@ -136,7 +136,9 @@ const method = ([ name, fn, kinds, ret = '' ]) => {
       args.push(`${casts[k]}NUM(b${i})`);
     } else args.push(`${casts[k]}NUM(a${i})`);
   });
-  const call = `${fn}(${args.join(', ')})`;
+  let call = `${fn}(${args.join(', ')})`;
+  // what the window shows changed: frames.js presents drawing done outside a frame callback
+  if (/^(draw|clear$|blitFramebuffer)/.test(name)) call = `porth_draws++; ${call}`;
   const body = ret ? [ 'let out = 0;', `Porffor.c\`out = ${call};\`;`, ret === 'b' ? 'return out !== 0;' : 'return out;' ] : [ `Porffor.c\`${call};\`;` ];
   return `  ${name}(${params.join(', ')}) {\n${[ ...pre, ...body ].map(x => `    ${x}`).join('\n')}\n  }\n`;
 };

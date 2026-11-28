@@ -26,6 +26,8 @@ double porth_max_fps(void);
 /** Whether porth_present waits for the display: on by default. */
 void porth_vsync(int on);
 void porth_present(void);
+/** Draw and clear calls made so far: whether there is anything new to present. */
+extern unsigned porth_draws;
 /** Writes the back buffer to a binary PPM. */
 void porth_dump(const char *path);
 

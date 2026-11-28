@@ -100,7 +100,7 @@ const scriptLoaders = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', 
 const importedAssets = path.join(work, 'assets');
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
-const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function' ];
+const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream' ];
 
 const prepare = () => {
   const out = path.join(work, 'src');

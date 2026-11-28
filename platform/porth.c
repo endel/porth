@@ -81,11 +81,13 @@ static double window_units(void) {
   return scale / (density > 0 ? density : 1);
 }
 
+static int hidden;
+
 static void measure(void) {
   int pw = 0, ph = 0;
   SDL_GetWindowSizeInPixels(window, &pw, &ph);
   const float s = SDL_GetWindowDisplayScale(window);
-  scale = s > 0 ? s : 1;
+  scale = s > 0 && !hidden ? s : 1;
   width = pw / scale;
   height = ph / scale;
 }
@@ -133,13 +135,17 @@ int porth_open(const char *title, double w, double h, int antialias) {
   const SDL_DisplayID display = SDL_GetPrimaryDisplay();
   const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(display);
   const double units = display_scale(display) / (mode && mode->pixel_density > 0 ? mode->pixel_density : 1);
-  const SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (PORTH_MOBILE ? SDL_WINDOW_FULLSCREEN : 0);
+  // PORTH_HIDDEN=1 never shows the window: unattended runs that only dump frames
+  const char *hidden_env = getenv("PORTH_HIDDEN");
+  hidden = hidden_env && hidden_env[0] && hidden_env[0] != '0';
+  // a hidden window is one pixel per point: it has no backing at its display's density to measure
+  const SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (PORTH_MOBILE ? SDL_WINDOW_FULLSCREEN : 0);
 
   // not every driver has a multisampled config: fall back to none
   for (int samples = antialias ? 4 : 0; !window; samples = 0) {
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, samples ? 1 : 0);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, samples);
-    window = SDL_CreateWindow(title, (int)(w * units + 0.5), (int)(h * units + 0.5), flags);
+    window = SDL_CreateWindow(title, (int)(w * (hidden ? 1 : units) + 0.5), (int)(h * (hidden ? 1 : units) + 0.5), flags);
     if (window && !(context = SDL_GL_CreateContext(window))) {
       SDL_DestroyWindow(window);
       window = NULL;
@@ -160,8 +166,10 @@ int porth_open(const char *title, double w, double h, int antialias) {
 #endif
   SDL_GL_SetSwapInterval(1);
   SDL_SetWindowMinimumSize(window, 160, 120);
-  SDL_RaiseWindow(window);
-  stay_awake();
+  if (!hidden) {
+    SDL_RaiseWindow(window);
+    stay_awake();
+  }
   measure();
   return 1;
 }
@@ -183,6 +191,7 @@ double porth_max_fps(void) {
   return mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60;
 }
 
+unsigned porth_draws;
 void porth_present(void) { SDL_GL_SwapWindow(window); }
 
 // --- input: pump() queues what js needs from each event

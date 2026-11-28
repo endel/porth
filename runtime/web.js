@@ -1,6 +1,7 @@
 // browser APIs around the page: fetch for local resources, image bitmaps, navigator, storage, observers.
 // bin/porth.js renames the page's free uses of the fetch and crypto globals to the __porth_ names set here,
 // which keeps porffor's node versions (and the network stack behind them) out of the program
+import { DOMParser } from './xml.js';
 import { decodeImageBytes, randomFill } from './native.js';
 import { createObjectURL, revokeObjectURL, readUrl, isRemote } from './resources.js';
 import { httpRequest } from './net.js';
@@ -35,9 +36,72 @@ const contentTypes = {
 };
 const contentType = url => contentTypes[/\.([a-z0-9]+)(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase()] ?? 'application/octet-stream';
 
+// a queue of chunks: what fetch bodies and `new Response(stream)` need, no backpressure or byob readers
+class ByteStream {
+  constructor(source = {}) {
+    this._chunks = [];
+    this._waiting = [];
+    this._closed = false;
+    this._error = null;
+    this.locked = false;
+    this._source = source;
+    const controller = {
+      enqueue: chunk => { this._chunks.push(chunk); this._settle(); },
+      close: () => { this._closed = true; this._settle(); },
+      error: err => { this._error = err ?? new Error('stream errored'); this._closed = true; this._settle(); },
+      desiredSize: 1,
+    };
+    this._controller = controller;
+    if (typeof source.start === 'function') source.start(controller);
+  }
+  _settle() {
+    while (this._waiting.length > 0 && (this._chunks.length > 0 || this._closed)) {
+      const [ resolve, reject ] = this._waiting.shift();
+      if (this._chunks.length > 0) resolve({ done: false, value: this._chunks.shift() });
+      else if (this._error) reject(this._error);
+      else resolve({ done: true, value: undefined });
+    }
+  }
+  _read() {
+    return new Promise((resolve, reject) => {
+      this._waiting.push([ resolve, reject ]);
+      if (this._chunks.length === 0 && !this._closed && typeof this._source.pull === 'function') this._source.pull(this._controller);
+      this._settle();
+    });
+  }
+  getReader() {
+    this.locked = true;
+    return {
+      read: () => this._read(),
+      releaseLock: () => { this.locked = false; },
+      cancel: () => { this._closed = true; this._chunks.length = 0; this._settle(); return Promise.resolve(); },
+      closed: Promise.resolve(),
+    };
+  }
+  cancel() { return this.getReader().cancel(); }
+  // every chunk, joined
+  async _collect() {
+    const parts = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await this._read();
+      if (done) break;
+      const bytes = value instanceof Uint8Array ? value : new Uint8Array(value.buffer ?? value);
+      parts.push(bytes);
+      size += bytes.length;
+    }
+    const all = new Uint8Array(size);
+    let at = 0;
+    for (const part of parts) { all.set(part, at); at += part.length; }
+    return all;
+  }
+}
+
 class FetchResponse {
   constructor(body, init = {}) {
-    this._bytes = body == null ? new Uint8Array(0) : typeof body === 'string' ? new TextEncoder().encode(body) :
+    // a stream's bytes arrive later: readers wait on _ready
+    this._ready = body instanceof ByteStream ? body._collect().then(bytes => { this._bytes = bytes; }) : null;
+    this._bytes = body == null || this._ready ? new Uint8Array(0) : typeof body === 'string' ? new TextEncoder().encode(body) :
       body instanceof Uint8Array ? body : new Uint8Array(body.buffer ?? body);
     this.status = init.status ?? 200;
     this.statusText = init.statusText ?? '';
@@ -47,17 +111,32 @@ class FetchResponse {
     this.type = 'basic';
     this.redirected = false;
     this.bodyUsed = false;
-    this.body = null;
+    this._stream = null;
+  }
+  get body() {
+    if (this._stream === null) {
+      this._stream = new ByteStream({
+        start: controller => {
+          Promise.resolve(this._ready).then(() => {
+            if (this._bytes.length > 0) controller.enqueue(this._bytes);
+            controller.close();
+          });
+        },
+      });
+    }
+    return this._stream;
   }
   arrayBuffer() {
     this.bodyUsed = true;
-    const bytes = this._bytes;
-    return Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    return Promise.resolve(this._ready).then(() => {
+      const bytes = this._bytes;
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    });
   }
   bytes() { return this.arrayBuffer().then(x => new Uint8Array(x)); }
   text() {
     this.bodyUsed = true;
-    return Promise.resolve(new TextDecoder().decode(this._bytes));
+    return Promise.resolve(this._ready).then(() => new TextDecoder().decode(this._bytes));
   }
   json() { return this.text().then(x => JSON.parse(x)); }
   blob() { return this.arrayBuffer().then(x => new Blob([ x ], { type: this.headers.get('content-type') ?? '' })); }
@@ -98,6 +177,7 @@ globalThis.__porth_fetch = fetchLocal;
 globalThis.__porth_Headers = FetchHeaders;
 globalThis.__porth_Request = FetchRequest;
 globalThis.__porth_Response = FetchResponse;
+globalThis.__porth_ReadableStream = ByteStream;
 globalThis['fetch'] = fetchLocal;
 globalThis['Headers'] = FetchHeaders;
 globalThis['Request'] = FetchRequest;
@@ -296,9 +376,6 @@ globalThis.OffscreenCanvasRenderingContext2D = globalThis.CanvasRenderingContext
 
 globalThis.CSS = { supports: () => false, escape: text => String(text) };
 
-class DOMParser {
-  parseFromString() { throw new DOMException('porth: DOMParser is not supported', 'NotSupportedError'); }
-}
 globalThis.DOMParser = DOMParser;
 class XMLSerializer {
   serializeToString() { return ''; }

@@ -51,7 +51,7 @@ export class WebGL2Generated {
     Porffor.c`glBlendFuncSeparate((GLenum)NUM(a0), (GLenum)NUM(a1), (GLenum)NUM(a2), (GLenum)NUM(a3));`;
   }
   blitFramebuffer(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) {
-    Porffor.c`glBlitFramebuffer((GLint)NUM(a0), (GLint)NUM(a1), (GLint)NUM(a2), (GLint)NUM(a3), (GLint)NUM(a4), (GLint)NUM(a5), (GLint)NUM(a6), (GLint)NUM(a7), (GLbitfield)NUM(a8), (GLenum)NUM(a9));`;
+    Porffor.c`porth_draws++; glBlitFramebuffer((GLint)NUM(a0), (GLint)NUM(a1), (GLint)NUM(a2), (GLint)NUM(a3), (GLint)NUM(a4), (GLint)NUM(a5), (GLint)NUM(a6), (GLint)NUM(a7), (GLbitfield)NUM(a8), (GLenum)NUM(a9));`;
   }
   checkFramebufferStatus(a0) {
     let out = 0;
@@ -59,7 +59,7 @@ export class WebGL2Generated {
     return out;
   }
   clear(a0) {
-    Porffor.c`glClear((GLbitfield)NUM(a0));`;
+    Porffor.c`porth_draws++; glClear((GLbitfield)NUM(a0));`;
   }
   clearBufferfi(a0, a1, a2, a3) {
     Porffor.c`glClearBufferfi((GLenum)NUM(a0), (GLint)NUM(a1), (GLfloat)NUM(a2), (GLint)NUM(a3));`;
@@ -129,19 +129,19 @@ export class WebGL2Generated {
     Porffor.c`glDisableVertexAttribArray((GLuint)NUM(a0));`;
   }
   drawArrays(a0, a1, a2) {
-    Porffor.c`glDrawArrays((GLenum)NUM(a0), (GLint)NUM(a1), (GLsizei)NUM(a2));`;
+    Porffor.c`porth_draws++; glDrawArrays((GLenum)NUM(a0), (GLint)NUM(a1), (GLsizei)NUM(a2));`;
   }
   drawArraysInstanced(a0, a1, a2, a3) {
-    Porffor.c`glDrawArraysInstanced((GLenum)NUM(a0), (GLint)NUM(a1), (GLsizei)NUM(a2), (GLsizei)NUM(a3));`;
+    Porffor.c`porth_draws++; glDrawArraysInstanced((GLenum)NUM(a0), (GLint)NUM(a1), (GLsizei)NUM(a2), (GLsizei)NUM(a3));`;
   }
   drawElements(a0, a1, a2, a3) {
-    Porffor.c`glDrawElements((GLenum)NUM(a0), (GLsizei)NUM(a1), (GLenum)NUM(a2), (const void *)(uintptr_t)NUM(a3));`;
+    Porffor.c`porth_draws++; glDrawElements((GLenum)NUM(a0), (GLsizei)NUM(a1), (GLenum)NUM(a2), (const void *)(uintptr_t)NUM(a3));`;
   }
   drawElementsInstanced(a0, a1, a2, a3, a4) {
-    Porffor.c`glDrawElementsInstanced((GLenum)NUM(a0), (GLsizei)NUM(a1), (GLenum)NUM(a2), (const void *)(uintptr_t)NUM(a3), (GLsizei)NUM(a4));`;
+    Porffor.c`porth_draws++; glDrawElementsInstanced((GLenum)NUM(a0), (GLsizei)NUM(a1), (GLenum)NUM(a2), (const void *)(uintptr_t)NUM(a3), (GLsizei)NUM(a4));`;
   }
   drawRangeElements(a0, a1, a2, a3, a4, a5) {
-    Porffor.c`glDrawRangeElements((GLenum)NUM(a0), (GLuint)NUM(a1), (GLuint)NUM(a2), (GLsizei)NUM(a3), (GLenum)NUM(a4), (const void *)(uintptr_t)NUM(a5));`;
+    Porffor.c`porth_draws++; glDrawRangeElements((GLenum)NUM(a0), (GLuint)NUM(a1), (GLuint)NUM(a2), (GLsizei)NUM(a3), (GLenum)NUM(a4), (const void *)(uintptr_t)NUM(a5));`;
   }
   enable(a0) {
     Porffor.c`glEnable((GLenum)NUM(a0));`;
