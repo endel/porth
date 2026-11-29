@@ -1,6 +1,4 @@
-<img src="docs/logo.svg" alt="porth logo" width="120">
-
-# porth
+<img src="docs/logo.svg" alt="porth" width="280">
 
 Compile a browser game written in TypeScript or JavaScript to a native binary. [Porffor](https://github.com/CanadaHonk/porffor) compiles the script ahead of time to C; porth supplies the browser it expects (a `<canvas>` with WebGL2 or WebGPU, `requestAnimationFrame`, DOM input events) on top of SDL3, ANGLE and Dawn, and builds the result with zig for each platform.
 
