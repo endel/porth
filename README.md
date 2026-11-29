@@ -37,11 +37,13 @@ SDL3, plutovg, ada, [quic-zig](https://github.com/endel/quic-zig) (sockets and T
 | macOS (host architecture) | yes | yes: ANGLE on its OpenGL backend (`ANGLE_DEFAULT_PLATFORM=metal` selects Metal, which measured slower) |
 | Linux (x64, arm64) | yes | untested; uses the system's GLES 3 (Mesa) |
 | Windows (x64) | yes, and from Windows | yes: ANGLE on D3D11, on the faster GPU where there are two |
-| iOS (arm64) | yes, to an ad-hoc signed `.app` | untested; the system's GLES 3 |
+| iOS (arm64) | yes, to a `.app`, signed for a device with `--sign` | yes, on an iPhone: the system's GLES 3 |
 
-WebGPU is macOS only so far, on Dawn's Metal backend: see [WebGPU](#webgpu).
+WebGPU is macOS only so far, on Dawn's Metal backend: see [WebGPU](#webgpu). What a page finds of the browser is in [Browser API parity](#browser-api-parity).
 
-Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into the iOS bundle), `--bundle-id`, `--sign`, `--webgpu` and `--no-webgpu`.
+On a connected iPhone or iPad: `porth build game.ts --target ios --sign "Apple Development: You" --device "Your iPhone"` signs with an installed provisioning profile that covers the identity and bundle id (Xcode's wildcard team profile does), installs, starts the app and prints its output. The device must be unlocked. `PORTH_` variables in the shell reach the app, and a relative `PORTH_DUMP` path lands in the app's data, where `xcrun devicectl device copy from --domain-type appDataContainer` reads it.
+
+Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into the iOS bundle), `--bundle-id`, `--sign`, `--profile`, `--device`, `--webgpu` and `--no-webgpu`.
 
 For finding faults: `--debug` names the function in runtime errors and keeps symbols (with `--release` too), `--porffor=<flag>` passes a flag to the compiler, `PORTH_PORFFOR=<checkout>` compiles with another porffor than the pinned one, and `--no-gc`, `--full-gc` and `--keep-pages` change the collector (off, full collections only, never return pages) to tell its faults from a program's.
 
@@ -116,18 +118,40 @@ A program that names `navigator.gpu` gets [Dawn](https://dawn.googlesource.com/d
 
 Measured on an M1 Pro, 4000 cubes with a draw call each (`examples/webgpu-cubes`, `--release`, `PORTH_BENCH`): three.js's `WebGPURenderer` takes 86 ms a frame on WebGPU and 297 ms on its WebGL2 fallback, and `WebGLRenderer` draws the same scene in 35 ms. The time is three's own script, which does more per object in the newer renderer, not the GPU API under it: use WebGPU for what only it does (compute, storage buffers), not to make a `WebGLRenderer` scene faster.
 
-## Not there yet
+## Browser API parity
 
-- One WebGL canvas is shown, and it is the window; a canvas smaller than the window draws in its corner.
-- TLS is 1.3 only: a server limited to TLS 1.2 fails the handshake. HTTP is 1.1, one request per connection. WebSocket compression isn't negotiated.
-- Web Audio beyond gain, stereo panner, buffer source, oscillator and media element source: filters, compressors, delays, 3d panners and convolvers pass sound through unchanged, analysers report silence, and there are no worklets or signal-driven params. No `<video>`.
-- IME text input. Touch arrives as mouse events.
-- 2d canvas: shadows, `Path2D`, conic gradients, `letterSpacing` and per-corner `roundRect` radii. Web fonts named in CSS or loaded with `FontFace` are not fetched.
-- A DOM that lays out: elements exist and hold state, nothing draws them. A React or CSS interface has no native counterpart yet.
-- Images are what stb_image reads (PNG, JPEG, GIF, BMP): no WebP, AVIF or SVG.
+What a page finds when it runs natively, as of 2026-11-28. "Works" was run on macOS; "inert" is there so a page that names it keeps going, and does nothing; "missing" is `undefined`. The list of names comes from a probe page built with porth, not from reading the runtime. What is missing and worth adding is ordered in [docs/roadmap.md](docs/roadmap.md).
+
+| area | works | inert | missing |
+|---|---|---|---|
+| **Drawing** | WebGL2 (the whole API on GLES 3.0; a `webgl` context is the same one), with float and half-float colour buffers, linear float textures, float blending and anisotropic filtering where the driver has them. WebGPU on macOS: see [WebGPU](#webgpu). `requestAnimationFrame` at the display's rate | `toDataURL` (`data:,`), `toBlob` (null) | compressed texture extensions, a second visible canvas (the one shown is the window: at another resolution it is scaled to fill it, except in an antialiased desktop window, where it draws in the corner), both APIs in one window, a transparent window, `captureStream`, `transferControlToOffscreen` |
+| **2d canvas** | paths, fills, strokes, dashes, clipping, transforms, linear and radial gradients, patterns, `drawImage`, image data, text and `measureText`, compositing modes. `OffscreenCanvas`, and a 2d canvas as a texture | shadows, `filter`, `letterSpacing`, `Path2D`, conic gradients, `isPointInPath`, per-corner `roundRect` radii | `drawFocusIfNeeded` |
+| **Images** | `Image`, `createImageBitmap`, `ImageData`: PNG, JPEG, GIF, BMP | | WebP, AVIF, SVG, `<video>` and `VideoFrame` (the classes exist, nothing plays) |
+| **Input** | mouse and pointer events with capture, wheel, `contextmenu`, `click`; keyboard events with `code` and `key`; gamepads in the standard mapping with rumble; pointer lock; CSS `cursor` keywords; touches as pointer events of type `touch` (one `pointerId` per finger) and as touch events, a tap also as mouse events and `click`; `navigator.maxTouchPoints` | `navigator.vibrate`, `navigator.clipboard` | IME and `input` events, `navigator.keyboard` |
+| **Window** | `resize`, `devicePixelRatio`, `focus` and `blur`, `visibilitychange` (frames pause while hidden), `beforeunload` and `pagehide` on close, fullscreen (`requestFullscreen`, F11), `document.title` as the window's when it opens | `matchMedia` change listeners (`matches` itself answers for pointer, hover, orientation and width and height), `history`, `scrollTo`, `alert` (logs) | `open`, `close`, `confirm`, `prompt`, `visualViewport` |
+| **Audio** | `AudioContext` with gain, stereo panner, buffer source, oscillator, media element source and scheduled params; `decodeAudioData` and `<audio>` for Ogg Vorbis, MP3 and WAV | biquad filter, compressor, delay, convolver, wave shaper and 3d panner pass sound through; analysers report silence; a constant source is silent | AAC, `AudioWorklet`, `OfflineAudioContext`, params driven by a node, `MediaRecorder`, speech |
+| **Network** | `fetch` (files beside the executable, `http:`, `https:`), `Headers`, `Request`, `Response`, `FormData`, `ReadableStream` bodies, `WebSocket` (`ws:`, `wss:`) | | `XMLHttpRequest`, `EventSource`, `sendBeacon`, WebRTC, TLS 1.2, HTTP/2, WebSocket compression, `CompressionStream` (naming it fails the build: porffor's zlib isn't linked) |
+| **Storage** | `localStorage` on disk, `sessionStorage` for the run | | IndexedDB, Cache API, cookies, `navigator.storage` |
+| **DOM** | elements with attributes, classes, style fields and a tree; events that bubble to `document` and `window`; simple selectors (tag, `#id`, `.class`, `[attr]`); `DOMParser` and `XMLSerializer` | layout and paint: nothing draws an element, and sizes are the window's. `innerHTML` (a string), `animate`, `getComputedStyle` (the element's own style), `ResizeObserver`, `MutationObserver`, `IntersectionObserver`, `FontFace` (web fonts are not fetched) | `createDocumentFragment`, `createRange`, `createEvent`, `elementFromPoint`, shadow DOM, custom elements, style sheets, `DOMMatrix`, `DOMRect` |
+| **Code** | modules, classes, async functions, generators, typed arrays, `Proxy`, `Intl`, `WeakRef`: what porffor compiles. WebAssembly, interpreted, when the page names it. `MessageChannel`, `crypto.getRandomValues` and `randomUUID`, timers, `queueMicrotask`, `structuredClone`, `performance.now` and `mark` | | `eval` and `new Function`, `Worker` (throws), `crypto.subtle`, `performance.measure`, `Float16Array`, `reportError`, `postMessage`, `BroadcastChannel` |
+
+Present from porffor's runtime and not exercised by porth's own checks: `URL`, `URLSearchParams`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`, `AbortController`, `EventTarget`, `Event`, `CustomEvent`, `DOMException`, `WritableStream`, `TransformStream`, `SharedArrayBuffer`, `Atomics`.
+
+`navigator` has `userAgent` (`Mozilla/5.0 (<platform>) porth`), `platform`, `language`, `languages`, `onLine`, `hardwareConcurrency`, `maxTouchPoints` (0), `deviceMemory`, `getGamepads`, and `gpu` in a WebGPU program. Nothing else: no `mediaDevices`, `serviceWorker`, `permissions`, `wakeLock`, `share`, `geolocation` or `xr`.
+
+Where it differs from a browser in ways a page can trip on:
+
+- An unhandled promise rejection ends the program.
+- Gamepad objects are live, as Firefox's are: `getGamepads()` returns the same objects each frame.
+- Escape frees a locked pointer and is not delivered; F11 toggles fullscreen and is. A fullscreen switch from the keyboard or the system sets `document.fullscreenElement` to `<html>`, where a browser's F11 leaves it null.
+- A refused pointer lock or fullscreen request fires its error event and the promise stays pending.
+- `document.getElementById` makes the element when it isn't there: the page's markup isn't.
 - `node:crypto`, `node:tls`, `node:zlib` and libuv-backed APIs are not linked.
+
+## Not there yet, beyond the browser's APIs
+
+- Linux builds link but have not been run. On iOS a WebGL2 page, three.js and a pixi.js game with on-screen touch pads run on a phone (rendering, bundled assets and fonts, multi-touch, rotation, safe-area insets through `env()` in `getComputedStyle`); audio, networking and storage were not tried there. On Windows the three.js examples run (rendering, input, the 2d canvas); networking, TLS, audio and bundling were tried on macOS only, and what went in since is listed in [docs/windows-checks.md](docs/windows-checks.md).
 - WebGPU outside macOS: see [WebGPU](#webgpu).
-- Linux and iOS builds link but have not been run. On Windows the three.js examples run (rendering, input, the 2d canvas); networking, TLS, audio and bundling were tried on macOS only.
 - macOS `.app` bundles, icons, Windows GUI subsystem (a console window opens with the game).
 - An `index.html` entry: for now, set what the page's markup provides (`document.title`, ...) in a script imported first, as `examples/minecraft/page.js` does.
 

@@ -1,5 +1,5 @@
 // the slice of the DOM that rendering code touches: elements, events with bubbling, document and window
-import { decodeImageBytes, screenScale, setPointerLock, setFullscreen } from './native.js';
+import { decodeImageBytes, screenScale, setPointerLock, setFullscreen, safeArea, touchPrimary } from './native.js';
 import { readUrl } from './resources.js';
 
 // --- events
@@ -462,8 +462,58 @@ globalThis.location = pageUrl ? {
 globalThis.addEventListener = (type, listener, options) => windowTarget.addEventListener(type, listener, options);
 globalThis.removeEventListener = (type, listener) => windowTarget.removeEventListener(type, listener);
 globalThis.dispatchEvent = event => windowTarget.dispatchEvent(event);
-globalThis.getComputedStyle = element => element.style;
-globalThis.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+// the element's own style, nothing inherited or laid out. What cssText declares is read too, with the four-sided
+// shorthands spelled out and env(safe-area-inset-*) resolved: how a page measures the notch
+const sides = [ 'Top', 'Right', 'Bottom', 'Left' ];
+globalThis.getComputedStyle = element => {
+  const style = element.style, text = style.cssText;
+  if (typeof text !== 'string' || text === '') return style;
+  const insets = text.includes('env(') ? safeArea() : null;
+  const computed = new CSSStyleDeclaration();
+  for (const name in style) computed[name] = style[name];
+  for (const declaration of text.split(';')) {
+    const colon = declaration.indexOf(':');
+    if (colon < 0) continue;
+    const name = declaration.slice(0, colon).trim().replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+    let value = declaration.slice(colon + 1).trim();
+    if (insets) value = value.replace(/env\(\s*safe-area-inset-(top|right|bottom|left)[^)]*\)/g, (_, side) => `${insets[[ 'top', 'right', 'bottom', 'left' ].indexOf(side)]}px`);
+    computed[name] = value;
+    if (name === 'padding' || name === 'margin') {
+      const parts = value.split(/\s+/);
+      for (let i = 0; i < 4; i++) computed[name + sides[i]] = parts[i] ?? parts[i - 2] ?? parts[0];
+    }
+  }
+  return computed;
+};
+
+// media queries over what is known here: the window's size and shape, and how the device is pointed at
+const mediaLength = text => parseFloat(text) * (/r?em$/.test(text) ? 16 : 1);
+const mediaFeature = (name, value) => {
+  const touch = touchPrimary();
+  switch (name) {
+    case 'pointer': case 'any-pointer': return value === (touch ? 'coarse' : 'fine');
+    case 'hover': case 'any-hover': return value === (touch ? 'none' : 'hover');
+    case 'orientation': return value === (innerHeight >= innerWidth ? 'portrait' : 'landscape');
+    case 'min-width': return innerWidth >= mediaLength(value);
+    case 'max-width': return innerWidth <= mediaLength(value);
+    case 'min-height': return innerHeight >= mediaLength(value);
+    case 'max-height': return innerHeight <= mediaLength(value);
+    case 'prefers-color-scheme': return value === 'light';
+    case 'prefers-reduced-motion': return value === 'no-preference';
+  }
+  return false;
+};
+const mediaMatches = query => query.toLowerCase().split(',').some(alternative => alternative.split(/\s+and\s+/).every(term => {
+  term = term.trim();
+  if (term === 'all' || term === 'screen' || term === 'only screen') return true;
+  const feature = /^\(\s*([a-z-]+)\s*:\s*([^)]+?)\s*\)$/.exec(term);
+  return feature !== null && mediaFeature(feature[1], feature[2]);
+}));
+// `matches` is read live; listeners are never told of a change
+globalThis.matchMedia = query => ({
+  get matches() { return mediaMatches(query); },
+  media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+});
 globalThis.HTMLElement = HTMLElement;
 globalThis.HTMLCanvasElement = HTMLCanvasElement;
 globalThis.HTMLImageElement = HTMLImageElement;

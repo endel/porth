@@ -47,7 +47,9 @@ const usage = () => {
   --name <name>  executable name (default: the entry's file name)
   --assets <dir> files the program loads, copied beside the executable (into the bundle on iOS)
   --bundle-id <id>  iOS bundle identifier (default: dev.porth.<name>)
-  --sign <identity> iOS code signing identity (default: ad-hoc, which only simulators accept)`);
+  --sign <identity> iOS code signing identity (default: ad-hoc, which only simulators accept)
+  --profile <file>  iOS provisioning profile (default: an installed one covering the identity and bundle id)
+  --device <name>   install the iOS app on a connected device and start it, its output in this terminal`);
   process.exit(0);
 };
 
@@ -77,6 +79,8 @@ for (let i = 0; i < argv.length; i++) {
   else if (arg === '--assets') options.assets = argv[++i];
   else if (arg === '--bundle-id') options.bundleId = argv[++i];
   else if (arg === '--sign') options.sign = argv[++i];
+  else if (arg === '--profile') options.profile = argv[++i];
+  else if (arg === '--device') options.device = argv[++i];
   else if (arg[0] === '-') die(`unknown option '${arg}'`);
   else if (entry === null) entry = arg;
   else die(`unexpected argument '${arg}'`);
@@ -411,6 +415,37 @@ const fetchSdlFramework = () => {
   return path.join(dir, 'ios-arm64');
 };
 
+// a device runs only what a provisioning profile vouches for: one naming the signing certificate and the bundle id
+// is embedded, and its entitlements signed in
+const provision = (app, id) => {
+  const plist = (file, ...args) => spawnSync('plutil', [ ...args, file ], { encoding: 'utf8' }).stdout;
+  const identities = spawnSync('security', [ 'find-identity', '-v', '-p', 'codesigning' ], { encoding: 'utf8' }).stdout;
+  const certificate = identities.split('\n').find(x => x.includes(options.sign))?.match(/[0-9A-F]{40}/)?.[0] ?? die(`no signing identity matches '${options.sign}'`);
+  const decoded = path.join(work, 'profile.plist');
+  const read = file => {
+    if (spawnSync('security', [ 'cms', '-D', '-i', file, '-o', decoded ]).status !== 0) return null;
+    const profile = JSON.parse(plist(decoded, '-extract', 'Entitlements', 'json', '-o', '-') || 'null');
+    if (!profile) return null;
+    const certificates = (plist(decoded, '-extract', 'DeveloperCertificates', 'xml1', '-o', '-').match(/<data>[^<]+<\/data>/g) ?? [])
+      .map(x => crypto.createHash('sha1').update(Buffer.from(x.slice(6, -7), 'base64')).digest('hex').toUpperCase());
+    const expires = new Date(plist(decoded, '-extract', 'ExpirationDate', 'raw', '-o', '-').trim());
+    const team = profile['com.apple.developer.team-identifier'], pattern = profile['application-identifier'].slice(team.length + 1);
+    const fits = pattern.endsWith('*') ? id.startsWith(pattern.slice(0, -1)) : id === pattern;
+    return fits && expires > new Date() && certificates.includes(certificate) ? { file, profile, team, exact: !pattern.endsWith('*') } : null;
+  };
+  const dirs = [ 'Library/Developer/Xcode/UserData/Provisioning Profiles', 'Library/MobileDevice/Provisioning Profiles' ].map(x => path.join(os.homedir(), x));
+  const files = options.profile ? [ options.profile ] : dirs.flatMap(dir => fs.existsSync(dir) ? fs.readdirSync(dir).filter(x => x.endsWith('.mobileprovision')).map(x => path.join(dir, x)) : []);
+  // a development profile (one a debugger may attach under) installs from here; a store one does not
+  const rank = x => (x.profile['get-task-allow'] ? 2 : 0) + (x.exact ? 1 : 0);
+  const found = files.map(read).filter(Boolean).sort((a, b) => rank(b) - rank(a))[0]
+    ?? die(`no provisioning profile covers ${id} with the identity '${options.sign}': make one in Xcode, or pass --profile`);
+  fs.copyFileSync(found.file, path.join(app, 'embedded.mobileprovision'));
+  const entitlements = path.join(work, 'entitlements.plist');
+  fs.writeFileSync(entitlements, JSON.stringify({ ...found.profile, 'application-identifier': `${found.team}.${id}`, 'keychain-access-groups': [ `${found.team}.${id}` ] }));
+  spawnSync('plutil', [ '-convert', 'xml1', entitlements ]);
+  return [ '--entitlements', entitlements ];
+};
+
 const bundleIos = lib => {
   const frameworks = fetchSdlFramework();
   const arch = [ '-arch', 'arm64', `-miphoneos-version-min=${MIN_IOS}` ];
@@ -448,6 +483,7 @@ const bundleIos = lib => {
   <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
   <key>UILaunchScreen</key><dict/>
+  <key>UIApplicationSupportsIndirectInputEvents</key><true/>
   <key>UIRequiresFullScreen</key><true/>
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortrait</string></array>
 </dict>
@@ -455,8 +491,9 @@ const bundleIos = lib => {
 `);
   if (options.assets) fs.cpSync(options.assets, app, { recursive: true });
   if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(app, 'assets'), { recursive: true });
+  const entitlements = options.sign === '-' ? [] : provision(app, id);
   const sign = spawnSync('codesign', [ '--force', '--sign', options.sign, path.join(app, 'Frameworks/SDL3.framework') ], { stdio: 'inherit' });
-  const signApp = spawnSync('codesign', [ '--force', '--sign', options.sign, app ], { stdio: 'inherit' });
+  const signApp = spawnSync('codesign', [ '--force', '--sign', options.sign, ...entitlements, app ], { stdio: 'inherit' });
   if (sign.status !== 0 || signApp.status !== 0) die('code signing failed');
   return app;
 };
@@ -472,7 +509,13 @@ fs.mkdirSync(outDir, { recursive: true });
 if (targetOs === 'ios') {
   const app = step('bundled', () => bundleIos(bin));
   console.error(path.relative(process.cwd(), app));
-  process.exit(0);
+  if (!options.device) process.exit(0);
+  // the program on the device sees this shell's PORTH_ variables
+  const env = { ...process.env, ...Object.fromEntries(Object.entries(process.env).filter(x => x[0].startsWith('PORTH_')).map(x => [ `DEVICECTL_CHILD_${x[0]}`, x[1] ])) };
+  const devicectl = (...args) => spawnSync('xcrun', [ 'devicectl', 'device', ...args ], { stdio: 'inherit', env }).status;
+  if (devicectl('install', 'app', '--device', options.device, app) !== 0) die('could not install on the device (it must be unlocked)');
+  const id = spawnSync('plutil', [ '-extract', 'CFBundleIdentifier', 'raw', '-o', '-', path.join(app, 'Info.plist') ], { encoding: 'utf8' }).stdout.trim();
+  process.exit(devicectl('process', 'launch', '--console', '--terminate-existing', '--device', options.device, id, ...programArgs) ?? 1);
 }
 if (options.assets) fs.cpSync(options.assets, outDir, { recursive: true });
 // files the script imported: it refers to them as /assets/<name>

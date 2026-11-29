@@ -2,7 +2,7 @@
 // bin/porth.js renames the page's free uses of the fetch and crypto globals to the __porth_ names set here,
 // which keeps porffor's node versions (and the network stack behind them) out of the program
 import { DOMParser } from './xml.js';
-import { decodeImageBytes, randomFill } from './native.js';
+import { decodeImageBytes, randomFill, touchPoints } from './native.js';
 import { createObjectURL, revokeObjectURL, readUrl, isRemote } from './resources.js';
 import { httpRequest } from './net.js';
 import { getGamepads } from './gamepads.js';
@@ -287,12 +287,14 @@ globalThis.__porth_navigator = {
   languages: [ 'en-US', 'en' ],
   onLine: true,
   hardwareConcurrency: 4,
-  maxTouchPoints: 0,
+  maxTouchPoints: touchPoints(),
   deviceMemory: 8,
   getGamepads,
   vibrate: () => false,
   clipboard: { writeText: () => Promise.resolve(), readText: () => Promise.resolve('') },
 };
+// how a page asks whether there is a touch screen
+if (globalThis.__porth_navigator.maxTouchPoints > 0) globalThis.ontouchstart = null;
 
 // --- observers: nothing lays out or mutates behind the page's back, so they never fire
 

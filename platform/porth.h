@@ -25,6 +25,11 @@ double porth_screen_scale(void);
 int porth_on_screen(void);
 /** Whether it is the one the keyboard types into: yes until the system says it stopped being, so also for one never shown. */
 int porth_has_focus(void);
+/** The size of the canvas the window shows, in its own pixels: scaled to fill the window where the two differ. */
+void porth_canvas_size(double w, double h);
+void porth_safe_area(double *out);
+int porth_touch_points(void);
+int porth_touch_primary(void);
 double porth_max_fps(void);
 /** Whether porth_present waits for the display: on by default. */
 void porth_vsync(int on);
@@ -34,7 +39,9 @@ extern unsigned porth_draws;
 /** Writes the back buffer to a binary PPM. */
 void porth_dump(const char *path);
 
-enum { PORTH_DOWN = 1, PORTH_UP, PORTH_MOVE, PORTH_KEYDOWN, PORTH_KEYUP, PORTH_WHEEL };
+/** For a touch, `button` is which finger (0 to PORTH_TOUCHES - 1) and `dx` its pressure. */
+enum { PORTH_DOWN = 1, PORTH_UP, PORTH_MOVE, PORTH_KEYDOWN, PORTH_KEYUP, PORTH_WHEEL, PORTH_TOUCH_DOWN, PORTH_TOUCH_UP, PORTH_TOUCH_MOVE, PORTH_TOUCH_CANCEL };
+#define PORTH_TOUCHES 10
 /** The leading doubles are copied to JS as one Float64Array. */
 typedef struct {
   double type, button, x, y, key, repeat, mods, dx, dy; /* dx, dy: what a wheel scrolled or the pointer moved by */

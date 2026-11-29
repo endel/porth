@@ -7,7 +7,6 @@ Ordered by how much a game is held back, then by how little the fix takes.
 
 ## 1. Input beyond mouse and keys
 
-- **Touch.** Touches arrive as mouse events: no `touchstart`/`touchmove`, no multi-touch pointer events, so no twin-stick or pinch controls on iOS. Needs SDL's finger events as `TouchEvent`s and as pointer events with their own `pointerId`.
 - **Text input.** Keys arrive as key events only: no IME, no composed characters, no `input` events. Needs SDL's text input and a focused element to receive it, and an on-screen keyboard on iOS.
 
 ## 2. Audio
@@ -66,6 +65,6 @@ A smaller step that unblocks many pages: `innerHTML` that builds elements. three
 
 - macOS: no `.app` bundle, icon or signing.
 - Windows: a console window opens with the game (no GUI subsystem), no icon.
-- Linux and iOS builds link and have never been run.
+- Linux builds link and have never been run. iOS ran on one phone: rendering, multi-touch and rotation; audio, networking, storage and backgrounding are unchecked there.
 - No `index.html` entry: what the page's markup provides has to be set by a script imported first.
 - Nothing for a store's requirements: Steam's overlay and input, iOS's launch screen and orientation beyond the defaults, controller glyphs.

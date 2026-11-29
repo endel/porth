@@ -85,6 +85,32 @@ export const setVsync = on => {
   Porffor.c`porth_vsync((int)NUM(flag));`;
 };
 
+/** The size of the canvas the window shows: where it isn't the window's, the canvas is scaled to fill it. */
+export const canvasSize = (width, height) => {
+  Porffor.c`porth_canvas_size(NUM(width), NUM(height));`;
+};
+
+/** Insets clear of notches and system bars, in CSS pixels: top, right, bottom, left. */
+export const safeArea = () => {
+  const out = new Float64Array(4);
+  Porffor.c`porth_safe_area((double *)PW_VIEW(out));`;
+  return out;
+};
+
+/** Fingers the screen follows at once: 0 without a touch screen. */
+export const touchPoints = () => {
+  let out = 0;
+  Porffor.c`out = porth_touch_points();`;
+  return out;
+};
+
+/** Whether this device is pointed at with a finger first. */
+export const touchPrimary = () => {
+  let out = 0;
+  Porffor.c`out = porth_touch_primary();`;
+  return out === 1;
+};
+
 export const present = () => {
   Porffor.c`porth_present();`;
 };

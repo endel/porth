@@ -1,6 +1,6 @@
 // the frame loop: window events become DOM events, then requestAnimationFrame callbacks run and the frame is shown
 import {
-  arenaBase, drawCount, openWindow, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus,
+  arenaBase, drawCount, openWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus,
 } from './native.js';
 import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
@@ -101,6 +101,7 @@ export const showCanvas = (canvas, api, open) => {
     glCanvases.push(canvas);
     pickSurface();
     syncWindowSize();
+    syncCanvasSize();
     frameInterval = displayInterval();
     // an uncapped run measures the work, not the display
     if (frameInterval === 0) setVsync(false);
@@ -120,6 +121,11 @@ contextFactories.webgl2 = (canvas, attributes) => {
   const antialias = attributes.antialias !== false;
   if (!showCanvas(canvas, 'webgl', (title, width, height) => openWindow(title, width, height, antialias))) return null;
   return new WebGL2RenderingContext(canvas, attributes);
+};
+
+// the window's canvas at another size than the window is scaled to fill it, as CSS would
+const syncCanvasSize = () => {
+  if (windowApi === 'webgl' && surface !== null) canvasSize(surface.width, surface.height);
 };
 
 const syncWindowSize = () => {
@@ -165,6 +171,64 @@ const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0
   pointerY = y;
 };
 
+// --- fingers: each a pointer of its own, a touch in the touch events, and for a tap the mouse events a page
+// written for a mouse waits for
+
+const touches = new Map();
+let primaryTouch = -1;
+const TAP_SLOP = 10;
+
+const touchList = target => [ ...touches.values() ].map(t => ({
+  identifier: t.id, target, clientX: t.x, clientY: t.y, pageX: t.x, pageY: t.y, screenX: t.x, screenY: t.y,
+  radiusX: 12, radiusY: 12, rotationAngle: 0, force: t.force,
+}));
+
+const dispatchTouch = (type, id, x, y, force, mods) => {
+  const target = pointerCapture.target ?? surface ?? document.body;
+  const down = type === 7, up = type === 8, cancel = type === 10;
+  let touch = touches.get(id);
+  if (down) {
+    if (touches.size === 0) primaryTouch = id;
+    touch = { id, x, y, startX: x, startY: y, moved: false, force };
+    touches.set(id, touch);
+  } else if (!touch) return;
+  const movementX = x - touch.x, movementY = y - touch.y;
+  touch.x = x;
+  touch.y = y;
+  touch.force = force;
+  if (Math.hypot(x - touch.startX, y - touch.startY) > TAP_SLOP) touch.moved = true;
+  const primary = id === primaryTouch;
+  const lifted = up || cancel;
+
+  target.dispatchEvent(new DOMEvent(down ? 'pointerdown' : up ? 'pointerup' : cancel ? 'pointercancel' : 'pointermove', modifiers({
+    bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, offsetX: x, offsetY: y, screenX: x, screenY: y, x, y,
+    movementX, movementY, button: down || up ? 0 : -1, buttons: lifted ? 0 : 1,
+    pointerId: 2 + id, pointerType: 'touch', isPrimary: primary, pressure: lifted ? 0 : force || 0.5, width: 24, height: 24,
+  }, mods)));
+
+  const changed = touchList(target).filter(t => t.identifier === id);
+  if (lifted) touches.delete(id);
+  const all = touchList(target);
+  target.dispatchEvent(new DOMEvent(down ? 'touchstart' : up ? 'touchend' : cancel ? 'touchcancel' : 'touchmove', modifiers({
+    bubbles: true, cancelable: true, touches: all, targetTouches: all, changedTouches: changed,
+  }, mods)));
+
+  if (lifted && primary) primaryTouch = -1;
+  if (up && primary && !touch.moved) {
+    dispatchPointerAs([ 'mousemove' ], x, y, -1, 0, mods);
+    dispatchPointerAs([ 'mousedown' ], x, y, 0, 1, mods);
+    dispatchPointerAs([ 'mouseup', 'click' ], x, y, 0, 0, mods);
+  }
+};
+
+// mouse events with the buttons given, whatever the mouse itself holds
+const dispatchPointerAs = (types, x, y, button, held, mods) => {
+  const real = buttons;
+  buttons = held;
+  dispatchPointer(types, x, y, button, mods);
+  buttons = real;
+};
+
 const event = new Float64Array(9);
 const dispatchInput = () => {
   const count = eventCount();
@@ -174,6 +238,11 @@ const dispatchInput = () => {
     const locked = document.pointerLockElement !== null;
     const type = event[0], button = event[1], x = locked ? pointerX : event[2], y = locked ? pointerY : event[3], mods = event[6];
     // buttons and keys are traced under PORTH_DEBUG; movement would drown them out
+    if (type >= 7) {
+      if (type !== 9) debug(`input touch ${[ 'down', 'up', '', 'cancelled' ][type - 7]} ${button} at ${Math.round(event[2])},${Math.round(event[3])} (frame ${presented})`);
+      dispatchTouch(type, button, event[2], event[3], event[7], mods);
+      continue;
+    }
     if (type !== 3 && type !== 6) debug(`input ${[ '', 'button down', 'button up', '', 'key down', 'key up' ][type]} ${type < 3 ? `${button} at ${Math.round(x)},${Math.round(y)}` : eventCode(i)} (frame ${presented})`);
     if (type === 1) {
       buttons |= buttonBit(button);
@@ -244,6 +313,7 @@ const tick = () => {
     const fullscreen = isFullscreen();
     if (fullscreen !== (document.fullscreenElement !== null)) windowFullscreen(fullscreen);
     if (status === 2) globalThis.dispatchEvent(new DOMEvent('resize'));
+    syncCanvasSize();
     dispatchInput();
     pollGamepads();
     syncCursor();
