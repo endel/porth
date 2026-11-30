@@ -4,6 +4,7 @@ Compile a browser game written in TypeScript or JavaScript to a native binary. [
 
 ```sh
 porth build game.ts                    # dist/macos/game
+porth build game.ts --app              # dist/macos/game.app
 porth build game.ts --target windows   # dist/windows/game.exe + ANGLE dlls
 porth build game.ts --target linux
 porth build game.ts --target ios       # dist/ios/game.app
@@ -41,7 +42,9 @@ WebGPU is macOS only so far, on Dawn's Metal backend: see [WebGPU](#webgpu). Wha
 
 On a connected iPhone or iPad: `porth build game.ts --target ios --sign "Apple Development: You" --device "Your iPhone"` signs with an installed provisioning profile that covers the identity and bundle id (Xcode's wildcard team profile does), installs, starts the app and prints its output. The device must be unlocked. `PORTH_` variables in the shell reach the app, and a relative `PORTH_DUMP` path lands in the app's data, where `xcrun devicectl device copy from --domain-type appDataContainer` reads it.
 
-Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into the iOS bundle), `--bundle-id`, `--sign`, `--profile`, `--device`, `--webgpu` and `--no-webgpu`.
+On macOS, `--app` builds `game.app` instead of a bare executable: ANGLE in `Contents/Frameworks`, the `--assets` files and imported assets in `Contents/Resources`, signed ad-hoc or with `--sign "Developer ID Application: You"`. `--icon icon.png` (square, 1024px for a sharp one) gives the app its icon, and a Windows executable its own. `--name` is the name the Finder shows, `--bundle-id` its identifier. It opens on the Mac that built it; an app for other Macs still needs the hardened runtime and notarization, and runs on the building Mac's macOS version or newer.
+
+Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into an app bundle), `--app`, `--icon`, `--bundle-id`, `--sign`, `--profile`, `--device`, `--webgpu` and `--no-webgpu`.
 
 For finding faults: `--debug` names the function in runtime errors and keeps symbols (with `--release` too), `--porffor=<flag>` passes a flag to the compiler, `PORTH_PORFFOR=<checkout>` compiles with another porffor than the pinned one, and `--no-gc`, `--full-gc` and `--keep-pages` change the collector (off, full collections only, never return pages) to tell its faults from a program's.
 
@@ -130,7 +133,7 @@ What a page finds when it runs natively, as of 2026-11-28. "Works" was run on ma
 | **Audio** | `AudioContext` with gain, stereo panner, buffer source, oscillator, media element source and scheduled params; `decodeAudioData` and `<audio>` for Ogg Vorbis, MP3 and WAV | biquad filter, compressor, delay, convolver, wave shaper and 3d panner pass sound through; analysers report silence; a constant source is silent | AAC, `AudioWorklet`, `OfflineAudioContext`, params driven by a node, `MediaRecorder`, speech |
 | **Network** | `fetch` (files beside the executable, `http:`, `https:`), `Headers`, `Request`, `Response`, `FormData`, `ReadableStream` bodies, `WebSocket` (`ws:`, `wss:`) | | `XMLHttpRequest`, `EventSource`, `sendBeacon`, WebRTC, TLS 1.2, HTTP/2, WebSocket compression, `CompressionStream` (naming it fails the build: porffor's zlib isn't linked) |
 | **Storage** | `localStorage` on disk, `sessionStorage` for the run | | IndexedDB, Cache API, cookies, `navigator.storage` |
-| **DOM** | elements with attributes, classes, style fields and a tree; events that bubble to `document` and `window`; simple selectors (tag, `#id`, `.class`, `[attr]`); `DOMParser` and `XMLSerializer` | layout and paint: nothing draws an element, and sizes are the window's. `innerHTML` (a string), `animate`, `getComputedStyle` (the element's own style), `ResizeObserver`, `MutationObserver`, `IntersectionObserver`, `FontFace` (web fonts are not fetched) | `createDocumentFragment`, `createRange`, `createEvent`, `elementFromPoint`, shadow DOM, custom elements, style sheets, `DOMMatrix`, `DOMRect` |
+| **DOM** | elements with attributes, classes, style fields and a tree; events that bubble to `document` and `window`; `innerHTML`, `outerHTML` and `insertAdjacentHTML`, which build and read the tree (markup a browser would repair is taken as written); `textContent`, `cloneNode`, fragments; selectors with tag, `#id`, `.class`, `[attr]` tests, descendant and `>` combinators, `:not()` and the structural pseudo-classes; `DOMParser` and `XMLSerializer` | layout and paint: nothing draws an element, and sizes are the window's. `animate`, `getComputedStyle` (the element's own style), `ResizeObserver`, `MutationObserver`, `IntersectionObserver`, `FontFace` (web fonts are not fetched) | `createRange`, `createEvent`, `elementFromPoint`, shadow DOM, custom elements, style sheets, `DOMMatrix`, `DOMRect` |
 | **Code** | modules, classes, async functions, generators, typed arrays, `Proxy`, `Intl`, `WeakRef`: what porffor compiles. WebAssembly, interpreted, when the page names it. `MessageChannel`, `crypto.getRandomValues` and `randomUUID`, timers, `queueMicrotask`, `structuredClone`, `performance.now` and `mark` | | `eval` and `new Function`, `Worker` (throws), `crypto.subtle`, `performance.measure`, `Float16Array`, `reportError`, `postMessage`, `BroadcastChannel` |
 
 Present from porffor's runtime and not exercised by porth's own checks: `URL`, `URLSearchParams`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`, `AbortController`, `EventTarget`, `Event`, `CustomEvent`, `DOMException`, `WritableStream`, `TransformStream`, `SharedArrayBuffer`, `Atomics`.
@@ -150,7 +153,7 @@ Where it differs from a browser in ways a page can trip on:
 
 - Linux builds link but have not been run. On iOS a WebGL2 page, three.js and a pixi.js game with on-screen touch pads run on a phone (rendering, bundled assets and fonts, multi-touch, rotation, safe-area insets through `env()` in `getComputedStyle`); audio, networking and storage were not tried there. On Windows the three.js examples run (rendering, input, the 2d canvas); networking, TLS, audio and bundling were tried on macOS only, and what went in since is listed in [docs/windows-checks.md](docs/windows-checks.md).
 - WebGPU outside macOS: see [WebGPU](#webgpu).
-- macOS `.app` bundles, icons, Windows GUI subsystem (a console window opens with the game).
+- A macOS app's hardened runtime and notarization; signing a Windows executable.
 - An `index.html` entry: for now, set what the page's markup provides (`document.title`, ...) in a script imported first, as `examples/minecraft/page.js` does.
 
 ## Writing inline C in `runtime/`

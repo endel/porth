@@ -5,9 +5,19 @@ All of it was run on macOS only. The Windows build compiles and links (`--target
 Delete an item once it has been checked, and this file once it is empty.
 
 The pages are in `examples/checks/`. Build each with `porth build examples/checks/<page>.js --target windows -o out`.
-The commands are PowerShell; each prints to the console the game opens with.
+The commands are PowerShell; each prints to the terminal it was started from (check 0). PowerShell does not wait for a windowed program: end a command with `| Out-Host` where what follows needs it to have exited.
 
 Ordered by how likely it is to be wrong.
+
+## 0. No console window, the icon, and output in the terminal
+
+Added on 2026-11-29 and only linked: the executable's header says GUI subsystem and holds the icon's seven sizes.
+
+- Double-clicking `gamepad.exe` in Explorer opens the game alone, no console window.
+- Built with `--icon icon.png`, the file in Explorer, the window's title bar and the taskbar show the icon, sharp at each size (the small ones are PNG inside the `.ico`).
+- `.\gamepad.exe` in PowerShell and in `cmd` prints its lines to that terminal (`attach_console` in `platform/win32/porth_win32.c`). So does `porth run`.
+- `.\gamepad.exe > out.txt 2>&1` puts them in the file, and nothing in the terminal.
+- A page's `console.log` shows up as well as `PORTH_DEBUG` output: they may take different routes to the terminal.
 
 ## 1. Saved data
 
@@ -110,8 +120,8 @@ Neither was seen on macOS either: only the events were.
 
 ## 5. Focus when the game opens
 
-A Windows build opens a console window with the game (there is no GUI subsystem yet). The page counts as focused until the window gains focus and then loses it, and SDL drops gamepad input while the window has none.
-So if the console keeps the focus, a pad may look dead until the window is clicked.
+The page counts as focused until the window gains focus and then loses it, and SDL drops gamepad input while the window has none.
+So if the terminal the game was started from keeps the focus, a pad may look dead until the window is clicked.
 
 ```powershell
 $env:PORTH_HIDDEN=1; $env:PORTH_DUMP="o.ppm"; $env:PORTH_DUMP_AT=60

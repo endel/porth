@@ -119,16 +119,9 @@ const readPage = name => {
     }
     const id = `e${nextId++}`;
     lines.push(`const ${id} = document.createElement(${JSON.stringify(node.tag)});`);
-    for (const key in node.attributes) {
-      const value = JSON.stringify(node.attributes[key]);
-      lines.push(`${id}.setAttribute(${JSON.stringify(key)}, ${value});`);
-      if (key === 'class') lines.push(`${id}.className = ${value};`, ...node.attributes[key].split(/\s+/).filter(Boolean).map(x => `${id}.classList.add(${JSON.stringify(x)});`));
-      else if ([ 'value', 'type', 'name', 'min', 'max', 'step', 'href', 'checked' ].includes(key)) lines.push(`${id}.${key} = ${value};`);
-    }
-    const inner = textOf(node);
+    for (const key in node.attributes) lines.push(`${id}.setAttribute(${JSON.stringify(key)}, ${JSON.stringify(node.attributes[key])});`);
     for (const child of node.children) build(child, id);
-    // after the children: the runtime's textContent is a plain field
-    lines.push(`${id}.textContent = ${JSON.stringify(inner)};`, `${parent}.appendChild(${id});`);
+    lines.push(`${parent}.appendChild(${id});`);
   };
   // shader and data scripts kept outside <body> (in <head>, or between the two) are read by id all the same
   const strays = node => {

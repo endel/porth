@@ -41,7 +41,7 @@ Elements exist and hold state, and nothing draws them: an HTML and CSS HUD, or a
 This is the largest item here by far, and deferred: a layout and paint engine for the DOM.
 Until then a game's interface has to be canvas-drawn (pixi, three.js sprites, the 2d canvas as a texture).
 
-A smaller step that unblocks many pages: `innerHTML` that builds elements. three.js's `Inspector` addon dies at startup on a null `.style` because its interface is made that way, which takes about 150 of the 243 `webgpu_*` example pages down with it.
+Selectors stop short of sibling combinators (`+`, `~`), `:is()`, `:has()` and a `:not()` holding more than one compound: a query using one finds nothing, or the wrong elements.
 
 ## 6. Networking
 
@@ -63,8 +63,33 @@ A smaller step that unblocks many pages: `innerHTML` that builds elements. three
 
 ## 8. Shipping
 
-- macOS: no `.app` bundle, icon or signing.
-- Windows: a console window opens with the game (no GUI subsystem), no icon.
+- macOS: `--app` builds a signed `.app`, but with no hardened runtime or notarization, and its minimum macOS is the building Mac's version.
+- Windows: the executable is unsigned. That it opens without a console window, shows its `--icon`, and still prints to the terminal it was started from are unchecked on Windows.
 - Linux builds link and have never been run. iOS ran on one phone: rendering, multi-touch and rotation; audio, networking, storage and backgrounding are unchecked there.
 - No `index.html` entry: what the page's markup provides has to be set by a script imported first.
 - Nothing for a store's requirements: Steam's overlay and input, iOS's launch screen and orientation beyond the defaults, controller glyphs.
+
+## 9. Device
+
+`navigator` has none of these today. Small, each one an SDL call away, and all of them testable on the phone.
+
+- **Motion.** `devicemotion` and `deviceorientation` from SDL's accelerometer and gyroscope: tilt controls, look-around cameras.
+- **Wake lock.** `navigator.wakeLock`, so the screen does not dim in a game played by tilting or with a controller.
+- **Orientation lock.** `screen.orientation.lock()`: today the phone rotates freely.
+- **Vibration.** `navigator.vibrate` is inert. SDL only rumbles controllers, so a phone needs Core Haptics directly.
+- **Microphone and camera.** `getUserMedia` over SDL's recording and camera devices. Only worth it with a game that asks.
+
+## 10. XR
+
+`navigator.xr` is missing. Last because no target porth builds for today has a headset to run on: macOS has no OpenXR runtime, and Vision Pro is not OpenXR. It follows two other items, either of which is the larger job:
+
+- **An Android target**, for Quest and Pico, where nearly all headsets are. OpenXR hands out GLES swapchains there, which is what `XRWebGLLayer` wants.
+- **Or Windows with a PC headset**, where the frames have to go through ANGLE's D3D11 device into OpenXR's D3D11 swapchains (as Chrome does). Cannot be run from the Mac.
+
+With a session up, in order:
+
+- **The core.** `requestSession('immersive-vr')`, reference spaces, `XRFrame.getViewerPose`, a view per eye, `XRWebGLLayer`, and the frame loop driven by the headset instead of the display. This is all three.js's `VRButton` and `renderer.xr` need.
+- **Controllers.** `inputSources` with grip and target ray poses, `select` and `squeeze` events, and each one's `gamepad` (buttons, thumbstick, haptics) in the `xr-standard` mapping.
+- **Hands.** `XRHand`, 25 joints a hand, each with a pose and radius: OpenXR's `XR_EXT_hand_tracking` gives the same joints plus a palm. Pinch arrives as `select` without it.
+- **AR.** `immersive-ar` passthrough, then hit testing, anchors, planes and meshes, depth. Each is its own OpenXR extension and its own WebXR module. `immersive-ar` on an iPhone over ARKit is a separate back end, not this one.
+- **Layers and WebGPU.** `XRWebGLBinding` quad and cylinder layers for sharp interface panels; `XRGPUBinding` once the spec settles.

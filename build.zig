@@ -22,6 +22,7 @@ pub fn build(b: *std.Build) void {
     const sdk = b.option([]const u8, "sdk", "Apple SDK to compile against (iOS)");
     const main_unit = b.option([]const u8, "main-unit", "The unit defining main, renamed where the platform owns it (iOS)");
     const wasm = b.option(bool, "wasm", "Link wasmz, the interpreter behind the page's WebAssembly") orelse false;
+    const resources = b.option([]const u8, "resources", "Resource script compiled into a Windows executable: its icon");
     const dawn = b.option([]const u8, "dawn", "Directory of a Dawn build (include/, lib/libwebgpu_dawn.a): links WebGPU");
 
     // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
@@ -58,6 +59,9 @@ pub fn build(b: *std.Build) void {
         // the certificate store and random source quic-zig's TLS reads
         mod.linkSystemLibrary("crypt32", .{});
         mod.linkSystemLibrary("bcrypt", .{});
+        // a game, not a console program: no console window opens with it (porth_win32.c writes to the terminal it was started from)
+        artifact.subsystem = .windows;
+        if (resources) |file| mod.addWin32ResourceFile(.{ .file = .{ .cwd_relative = file } });
     }
     if (os != .windows) {
         // the runtime's heap arena must start on a 4GB boundary: see platform/porth_mem.c

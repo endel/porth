@@ -45,9 +45,11 @@ const usage = () => {
   --webgpu, --no-webgpu  link Dawn for WebGPU or leave it out (default: linked when the program names navigator.gpu)
   -o <dir>       output directory (default: dist/<target>)
   --name <name>  executable name (default: the entry's file name)
-  --assets <dir> files the program loads, copied beside the executable (into the bundle on iOS)
-  --bundle-id <id>  iOS bundle identifier (default: dev.porth.<name>)
-  --sign <identity> iOS code signing identity (default: ad-hoc, which only simulators accept)
+  --assets <dir> files the program loads, copied beside the executable (into the bundle for --app and iOS)
+  --app          macOS: build <name>.app, with the libraries and assets inside
+  --icon <png>   a square PNG, 1024px for a sharp one: the icon of a macOS app or a Windows executable
+  --bundle-id <id>  bundle identifier of an app (default: dev.porth.<name>)
+  --sign <identity> code signing identity of an app (default: ad-hoc, which this Mac and iOS simulators accept)
   --profile <file>  iOS provisioning profile (default: an installed one covering the identity and bundle id)
   --device <name>   install the iOS app on a connected device and start it, its output in this terminal`);
   process.exit(0);
@@ -77,6 +79,8 @@ for (let i = 0; i < argv.length; i++) {
   else if (arg === '-o') options.out = argv[++i];
   else if (arg === '--name') options.name = argv[++i];
   else if (arg === '--assets') options.assets = argv[++i];
+  else if (arg === '--app') options.app = true;
+  else if (arg === '--icon') options.icon = argv[++i];
   else if (arg === '--bundle-id') options.bundleId = argv[++i];
   else if (arg === '--sign') options.sign = argv[++i];
   else if (arg === '--profile') options.profile = argv[++i];
@@ -92,6 +96,9 @@ entry = fs.realpathSync(entry);
 const triples = { macos: `${hostArch}-macos`, linux: 'x86_64-linux-gnu', windows: 'x86_64-windows-gnu', ios: 'aarch64-ios.15.0' };
 const triple = triples[options.target] ?? options.target;
 const targetOs = [ 'macos', 'linux', 'windows', 'ios' ].find(x => triple.includes(x)) ?? die(`unsupported target '${options.target}'`);
+if (options.app && targetOs !== 'macos') die('--app is for macOS builds (an iOS build is always an app)');
+if (options.icon && !options.app && targetOs !== 'windows') die('--icon is for macOS apps (--app) and Windows executables');
+if (options.icon && !fs.existsSync(options.icon)) die(`cannot find ${options.icon}`);
 if (command === 'run' && targetOs !== hostOs) die(`cannot run a ${targetOs} build on ${hostOs}`);
 
 // WebGPU needs a Dawn build for the target: where there is none, a page finds no navigator.gpu and takes its WebGL path
@@ -366,6 +373,7 @@ const link = (units, angle, dawn) => {
       // PORTH_UNIT_OBJECTS=<dir>: link units compiled by another C compiler, to compare
       ...(process.env.PORTH_UNIT_OBJECTS ? [ `-Dunit-objects=${process.env.PORTH_UNIT_OBJECTS}` ] : []),
       ...(fs.existsSync(stubs) ? [ `-Dstubs=${stubs}` ] : []),
+      ...(options.icon && targetOs === 'windows' ? [ `-Dresources=${writeIconResource()}` ] : []),
       ...(iosSdk ? [ `-Dsdk=${iosSdk}`, `-Dmain-unit=${mainUnit}` ] : []),
     ], { stdio: [ 'inherit', 'inherit', 'pipe' ], encoding: 'utf8', maxBuffer: 1 << 28 });
     if (zig.error?.code === 'ENOENT') die('zig is not installed (0.17 or newer is needed)');
@@ -396,6 +404,99 @@ ${all.map(x => `void ${x}(void) { missing("${x}"); }`).join('\n')}
     die('the native build failed');
   }
   return path.join(prefix, targetOs === 'ios' ? 'lib' : 'bin');
+};
+
+// --- icons: one square PNG, in each system's container
+
+const iconSizes = sizes => {
+  const png = fs.readFileSync(options.icon);
+  if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) die(`${options.icon} is not a PNG`);
+  const side = png.readUInt32BE(16);
+  if (side !== png.readUInt32BE(20)) die(`${options.icon} is not square`);
+  const dir = path.join(work, 'icon');
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  // never scaled up: a small source fills the sizes it reaches
+  return sizes.filter(size => size <= side || size === sizes[0]).map(size => {
+    const file = path.join(dir, `${size}.png`);
+    if (spawnSync('sips', [ '-z', String(size), String(size), options.icon, '--out', file ], { stdio: 'ignore' }).status !== 0) die(`could not resize ${options.icon}`);
+    return [ size, file ];
+  });
+};
+
+const writeIcns = to => {
+  const set = path.join(work, 'icon.iconset');
+  fs.rmSync(set, { recursive: true, force: true });
+  fs.mkdirSync(set, { recursive: true });
+  for (const [ size, file ] of iconSizes([ 16, 32, 64, 128, 256, 512, 1024 ])) {
+    if (size <= 512 && size !== 64) fs.copyFileSync(file, path.join(set, `icon_${size}x${size}.png`));
+    if (size >= 32 && size !== 128) fs.copyFileSync(file, path.join(set, `icon_${size / 2}x${size / 2}@2x.png`));
+  }
+  if (spawnSync('iconutil', [ '-c', 'icns', set, '-o', to ], { stdio: 'inherit' }).status !== 0) die('could not make the app icon');
+};
+
+// an .ico of PNG images, and the resource script that puts it in the executable (its first icon is Explorer's and the window's)
+const writeIconResource = () => {
+  const side = fs.readFileSync(options.icon).readUInt32BE(16);
+  // only macOS has a resizer at hand: elsewhere the image goes in as it is
+  if (hostOs !== 'macos' && side > 256) die('an icon over 256px can only be resized on macOS: pass a 256px PNG');
+  const images = hostOs === 'macos' ? iconSizes([ 16, 24, 32, 48, 64, 128, 256 ]).map(x => [ x[0], fs.readFileSync(x[1]) ]) : [ [ side, fs.readFileSync(options.icon) ] ];
+  const head = Buffer.alloc(6 + 16 * images.length);
+  head.writeUInt16LE(1, 2);
+  head.writeUInt16LE(images.length, 4);
+  let offset = head.length;
+  images.forEach(([ size, bytes ], i) => {
+    const at = 6 + 16 * i;
+    // 0 stands for 256
+    head[at] = head[at + 1] = size & 255;
+    head.writeUInt16LE(1, at + 4);
+    head.writeUInt16LE(32, at + 6);
+    head.writeUInt32LE(bytes.length, at + 8);
+    head.writeUInt32LE(offset, at + 12);
+    offset += bytes.length;
+  });
+  fs.writeFileSync(path.join(work, 'icon.ico'), Buffer.concat([ head, ...images.map(x => x[1]) ]));
+  const rc = path.join(work, 'icon.rc');
+  fs.writeFileSync(rc, '1 ICON "icon.ico"\n');
+  return rc;
+};
+
+// --- app bundles
+
+const bundleId = () => options.bundleId ?? `dev.porth.${name.replace(/[^A-Za-z0-9-]/g, '-')}`;
+const infoPlist = keys => `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>${name}</string>
+  <key>CFBundleIdentifier</key><string>${bundleId()}</string>
+  <key>CFBundleName</key><string>${name}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+${keys.trim().split('\n').map(x => `  ${x.trim()}`).join('\n')}
+</dict>
+</plist>
+`;
+
+// what the copy step put in the bundle, described and sealed
+const finishMacApp = app => {
+  const exe = path.join(app, 'Contents/MacOS', name), frameworks = path.join(app, 'Contents/Frameworks');
+  const minimum = spawnSync('otool', [ '-l', exe ], { encoding: 'utf8' }).stdout?.match(/LC_BUILD_VERSION[^]*?minos (\S+)/)?.[1] ?? '11.0';
+  if (options.icon) writeIcns(path.join(app, 'Contents/Resources', `${name}.icns`));
+  fs.writeFileSync(path.join(app, 'Contents/Info.plist'), infoPlist(`
+    ${options.icon ? `<key>CFBundleIconFile</key><string>${name}</string>` : ''}
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+    <key>LSMinimumSystemVersion</key><string>${minimum}</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>`));
+  // inside out: the app's seal covers the libraries' signatures
+  const libraries = fs.existsSync(frameworks) ? fs.readdirSync(frameworks).map(x => path.join(frameworks, x)) : [];
+  for (const file of [ ...libraries, app ]) {
+    const signed = spawnSync('codesign', [ '--force', '--sign', options.sign, file ], { encoding: 'utf8' });
+    if (signed.status !== 0) die(`code signing failed: ${signed.stderr.trim()}`);
+  }
 };
 
 // --- iOS: Apple's linker and bundle layout around the library zig compiled
@@ -467,28 +568,16 @@ const bundleIos = lib => {
   fs.cpSync(path.join(frameworks, 'SDL3.framework'), path.join(app, 'Frameworks/SDL3.framework'), { recursive: true });
   for (const extra of [ 'Headers', 'CMake', 'INSTALL.md', 'README.md' ]) fs.rmSync(path.join(app, 'Frameworks/SDL3.framework', extra), { recursive: true, force: true });
 
-  const id = options.bundleId ?? `dev.porth.${name.replace(/[^A-Za-z0-9-]/g, '-')}`;
-  fs.writeFileSync(path.join(app, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key><string>${name}</string>
-  <key>CFBundleIdentifier</key><string>${id}</string>
-  <key>CFBundleName</key><string>${name}</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
-  <key>MinimumOSVersion</key><string>${MIN_IOS}</string>
-  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
-  <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
-  <key>UILaunchScreen</key><dict/>
-  <key>UIApplicationSupportsIndirectInputEvents</key><true/>
-  <key>UIRequiresFullScreen</key><true/>
-  <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortrait</string></array>
-</dict>
-</plist>
-`);
+  const id = bundleId();
+  fs.writeFileSync(path.join(app, 'Info.plist'), infoPlist(`
+    <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+    <key>MinimumOSVersion</key><string>${MIN_IOS}</string>
+    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+    <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+    <key>UILaunchScreen</key><dict/>
+    <key>UIApplicationSupportsIndirectInputEvents</key><true/>
+    <key>UIRequiresFullScreen</key><true/>
+    <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortrait</string></array>`));
   if (options.assets) fs.cpSync(options.assets, app, { recursive: true });
   if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(app, 'assets'), { recursive: true });
   const entitlements = options.sign === '-' ? [] : provision(app, id);
@@ -517,18 +606,27 @@ if (targetOs === 'ios') {
   const id = spawnSync('plutil', [ '-extract', 'CFBundleIdentifier', 'raw', '-o', '-', path.join(app, 'Info.plist') ], { encoding: 'utf8' }).stdout.trim();
   process.exit(devicectl('process', 'launch', '--console', '--terminate-existing', '--device', options.device, id, ...programArgs) ?? 1);
 }
-if (options.assets) fs.cpSync(options.assets, outDir, { recursive: true });
+// a macOS app keeps the executable, the libraries and the page's files apart; elsewhere they share a directory
+const app = options.app ? path.join(outDir, `${name}.app`) : null;
+const inApp = dir => app ? path.join(app, 'Contents', dir) : outDir;
+if (app) {
+  fs.rmSync(app, { recursive: true, force: true });
+  for (const dir of [ 'MacOS', 'Frameworks', 'Resources' ]) fs.mkdirSync(inApp(dir), { recursive: true });
+}
+if (options.assets) fs.cpSync(options.assets, inApp('Resources'), { recursive: true });
 // files the script imported: it refers to them as /assets/<name>
-if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(outDir, 'assets'), { recursive: true });
+if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(inApp('Resources'), 'assets'), { recursive: true });
 for (const file of fs.readdirSync(bin)) {
   // a --debug build's symbols go with it: PORTH_PROFILE and debuggers look for them beside the executable
   if (file.endsWith('.pdb') && !options.debug) continue;
+  const to = path.join(inApp(file.endsWith('.dylib') ? 'Frameworks' : 'MacOS'), file);
   // a new file, not new bytes in the old one: macOS kills a program whose executable changed under its cached signature
-  fs.rmSync(path.join(outDir, file), { force: true });
-  fs.copyFileSync(path.join(bin, file), path.join(outDir, file));
+  fs.rmSync(to, { force: true });
+  fs.copyFileSync(path.join(bin, file), to);
 }
-const exe = path.join(outDir, targetOs === 'windows' ? `${name}.exe` : name);
-console.error(`${path.relative(process.cwd(), exe)} (${(fs.statSync(exe).size / 1e6).toFixed(1)}MB)`);
+const exe = path.join(inApp('MacOS'), targetOs === 'windows' ? `${name}.exe` : name);
+if (app) step('bundled', () => finishMacApp(app));
+console.error(`${path.relative(process.cwd(), app ?? exe)} (${(fs.statSync(exe).size / 1e6).toFixed(1)}MB)`);
 
 if (command === 'run') {
   const run = spawnSync(exe, programArgs, { stdio: 'inherit', cwd: path.dirname(entry) });
