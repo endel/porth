@@ -11,15 +11,14 @@ Ordered by how much a game is held back, then by how little the fix takes.
 
 ## 2. Audio
 
-Gain, stereo panner, buffer source, oscillator and `<audio>` work.
+Gain, both panners, biquad filter, delay, wave shaper, analyser, the sources and `<audio>` work.
 
-- `BiquadFilterNode`, `DynamicsCompressorNode`, `DelayNode`, `ConvolverNode`, `WaveShaperNode` pass sound through unchanged.
-- `PannerNode` does not position sound: 3D audio (three.js's `PositionalAudio`) plays flat.
-- `AnalyserNode` reports silence.
-- No `AudioWorklet`, no params driven by another node's signal.
+- `DynamicsCompressorNode` and `ConvolverNode` pass sound through unchanged: no reverb, no limiter on a loud mix (it clips).
+- `PannerNode` pans by equal power only: `panningModel: 'HRTF'` gives no sense of above or behind.
+- A mono source through `StereoPannerNode` is panned as a stereo one: centred it is 3 dB louder than in a browser.
+- No `AudioWorklet`, no params driven by another node's signal (an LFO on a filter's frequency).
 - AAC does not decode (`canPlayType` says so; Ogg Vorbis, MP3 and WAV do).
-
-Filters and the 3D panner first: they are what games reach for (muffling, distance, direction).
+- Nodes in a feedback loop are never freed: a game that builds an echo per sound grows until the mixer's 1024 nodes are used.
 
 ## 3. Assets
 

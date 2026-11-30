@@ -1,5 +1,5 @@
-// A small Web Audio graph mixed on SDL's audio thread: gains, stereo panners, buffer sources, oscillators and
-// streamed media, with AudioParam automation. The runtime (runtime/audio.js) mirrors the nodes and drives them by id.
+// A small Web Audio graph mixed on SDL's audio thread: gains, panners (stereo and positioned), biquad filters, delays,
+// wave shapers, analysers, buffer and constant sources, oscillators and streamed media, with AudioParam automation. The runtime (runtime/audio.js) mirrors the nodes and drives them by id.
 #include "porth_audio.h"
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -23,6 +23,9 @@
 #define MAX_NODES 1024
 #define MAX_BUFFERS 1024
 #define PARAM_EVENTS 32
+#define NODE_PARAMS PORTH_AUDIO_PARAMS
+#define NODE_SETTINGS 7
+#define ANALYSER_FRAMES 32768
 #define MEDIA_CHUNK 2048
 #define PI 3.14159265358979323846
 
@@ -154,7 +157,17 @@ typedef struct {
   int *inputs, input_count, input_capacity;
   int had_input;
   uint64_t rendered; /* the quantum out holds */
-  param params[2];
+  int mono;        /* out holds the same signal in both channels */
+  double quiet_at; /* when it was first seen without inputs, -1 while it has some */
+  double tail;     /* seconds it still sounds after that: a delay's line, a filter's ring */
+  param params[NODE_PARAMS];
+  double settings[NODE_SETTINGS];
+  // what a filter or a panner carries from one quantum to the next
+  double state[10];
+  int primed;
+  // a delay's line (stereo), a shaper's curve, an analyser's recent samples (mono)
+  float *data;
+  int data_frames, data_at;
   // sources and oscillators
   int buffer, loop, type, started, ended, reported;
   double start, stop, position, last, loop_start, loop_end, phase;
@@ -168,6 +181,9 @@ static int buffer_count;
 static SDL_Mutex *mutex;
 static SDL_AudioStream *device;
 static FILE *dump;
+// AudioListener: position, forward, up
+static param listener[9] = { [5] = { .base = -1 }, [7] = { .base = 1 } };
+static int analysers;
 static uint64_t quantum; /* quanta mixed: the clock */
 static int suspended, opened;
 static uint64_t wall_start;
@@ -266,14 +282,26 @@ static int param_settled(const param *p, double now) {
 
 static void render(node *n);
 
+// summed aside and stored at the end: in a cycle, an input reads this node's previous quantum meanwhile
 static void sum_inputs(node *n) {
-  memset(n->out, 0, sizeof n->out);
+  node *only = n->input_count == 1 ? node_of(n->inputs[0]) : NULL;
+  if (only) {
+    render(only);
+    memcpy(n->out, only->out, sizeof n->out);
+    n->mono = only->mono;
+    return;
+  }
+  float sum[QUANTUM * 2] = { 0 };
+  int mono = 1;
   for (int i = 0; i < n->input_count; i++) {
     node *in = node_of(n->inputs[i]);
     if (!in) continue;
     render(in);
-    for (int k = 0; k < QUANTUM * 2; k++) n->out[k] += in->out[k];
+    mono &= in->mono;
+    for (int k = 0; k < QUANTUM * 2; k++) sum[k] += in->out[k];
   }
+  memcpy(n->out, sum, sizeof sum);
+  n->mono = mono;
 }
 
 static void render_source(node *n) {
@@ -281,6 +309,7 @@ static void render_source(node *n) {
   const buffer *b = buffer_of(n->buffer);
   if (!n->started || n->ended) return;
   if (!b || b->frames == 0) { n->ended = 1; return; }
+  n->mono = b->channels == 1;
   const double t = NOW, cents = param_at(&n->params[1], t);
   const double step = param_at(&n->params[0], t) * (cents != 0 ? pow(2, cents / 1200) : 1) * b->rate / RATE;
   const double first = n->start * RATE - (double)quantum * QUANTUM, last = n->stop >= 0 ? n->stop * RATE - (double)quantum * QUANTUM : 1e300;
@@ -307,6 +336,7 @@ static void render_source(node *n) {
 
 static void render_oscillator(node *n) {
   memset(n->out, 0, sizeof n->out);
+  n->mono = 1;
   if (!n->started || n->ended) return;
   const double t = NOW, step = param_at(&n->params[0], t) * pow(2, param_at(&n->params[1], t) / 1200) / RATE;
   const double first = n->start * RATE - (double)quantum * QUANTUM, last = n->stop >= 0 ? n->stop * RATE - (double)quantum * QUANTUM : 1e300;
@@ -351,6 +381,7 @@ static void render_media(node *n) {
   memset(n->out, 0, sizeof n->out);
   media *m = n->media;
   if (!m || !m->playing || m->in.kind == STREAM_NONE) return;
+  n->mono = m->in.channels == 1;
   const double step = m->in.rate / RATE;
   for (int i = 0; i < QUANTUM; i++) {
     while (m->at + 1 >= m->have) {
@@ -369,6 +400,189 @@ static void render_media(node *n) {
   }
 }
 
+static void render_constant(node *n) {
+  memset(n->out, 0, sizeof n->out);
+  n->mono = 1;
+  if (!n->started || n->ended) return;
+  const double t = NOW, from = param_at(&n->params[0], t), step = (param_at(&n->params[0], t + QUANTUM / RATE) - from) / QUANTUM;
+  const double first = n->start * RATE - (double)quantum * QUANTUM, last = n->stop >= 0 ? n->stop * RATE - (double)quantum * QUANTUM : 1e300;
+  for (int i = 0; i < QUANTUM; i++) {
+    if (i < first) continue;
+    if (i >= last) { n->ended = 1; return; }
+    n->out[i * 2] = n->out[i * 2 + 1] = (float)(from + step * i);
+  }
+}
+
+// BiquadFilterNode's filters, as Web Audio defines them
+void porth_audio_biquad(int type, double frequency, double detune, double q, double gain, double *out) {
+  // short of 0 and of half the rate, where the filters degenerate
+  const double f = fmin(fmax(frequency * pow(2, detune / 1200), 1), RATE * 0.4995);
+  const double w = 2 * PI * f / RATE, cs = cos(w), sn = sin(w), A = pow(10, gain / 40);
+  // Q is in decibels for the two passes, a plain ratio for the rest
+  const double alpha = type <= 1 ? sn / (2 * pow(10, q / 20)) : sn / (2 * fmax(q, 1e-4)), shelf = sn * sqrt(2) * sqrt(A);
+  double b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+  switch (type) {
+    case 0: b0 = b2 = (1 - cs) / 2; b1 = 1 - cs; a0 = 1 + alpha; a1 = -2 * cs; a2 = 1 - alpha; break;
+    case 1: b0 = b2 = (1 + cs) / 2; b1 = -(1 + cs); a0 = 1 + alpha; a1 = -2 * cs; a2 = 1 - alpha; break;
+    case 2: b0 = alpha; b2 = -alpha; a0 = 1 + alpha; a1 = -2 * cs; a2 = 1 - alpha; break;
+    case 3:
+      b0 = A * ((A + 1) - (A - 1) * cs + shelf); b1 = 2 * A * ((A - 1) - (A + 1) * cs); b2 = A * ((A + 1) - (A - 1) * cs - shelf);
+      a0 = (A + 1) + (A - 1) * cs + shelf; a1 = -2 * ((A - 1) + (A + 1) * cs); a2 = (A + 1) + (A - 1) * cs - shelf;
+      break;
+    case 4:
+      b0 = A * ((A + 1) + (A - 1) * cs + shelf); b1 = -2 * A * ((A - 1) + (A + 1) * cs); b2 = A * ((A + 1) + (A - 1) * cs - shelf);
+      a0 = (A + 1) - (A - 1) * cs + shelf; a1 = 2 * ((A - 1) - (A + 1) * cs); a2 = (A + 1) - (A - 1) * cs - shelf;
+      break;
+    case 5: b0 = 1 + alpha * A; b1 = -2 * cs; b2 = 1 - alpha * A; a0 = 1 + alpha / A; a1 = -2 * cs; a2 = 1 - alpha / A; break;
+    case 6: b0 = b2 = 1; b1 = -2 * cs; a0 = 1 + alpha; a1 = -2 * cs; a2 = 1 - alpha; break;
+    case 7: b0 = 1 - alpha; b1 = -2 * cs; b2 = 1 + alpha; a0 = 1 + alpha; a1 = -2 * cs; a2 = 1 - alpha; break;
+  }
+  out[0] = b0 / a0; out[1] = b1 / a0; out[2] = b2 / a0; out[3] = a1 / a0; out[4] = a2 / a0;
+}
+
+// state: the coefficients the last quantum ended on, then two delays a channel
+static void render_biquad(node *n) {
+  const double t = NOW + QUANTUM / RATE;
+  double to[5], *from = n->state, *z = n->state + 5;
+  porth_audio_biquad((int)n->settings[0], param_at(&n->params[0], t), param_at(&n->params[1], t), param_at(&n->params[2], t), param_at(&n->params[3], t), to);
+  if (!n->primed) memcpy(from, to, sizeof to);
+  n->primed = 1;
+  // the coefficients glide across the quantum, so a swept filter doesn't step
+  for (int i = 0; i < QUANTUM; i++) {
+    const double f = (double)(i + 1) / QUANTUM;
+    double c[5];
+    for (int k = 0; k < 5; k++) c[k] = from[k] + (to[k] - from[k]) * f;
+    for (int channel = 0; channel < 2; channel++) {
+      const double x = n->out[i * 2 + channel], y = c[0] * x + z[channel * 2];
+      z[channel * 2] = c[1] * x - c[3] * y + z[channel * 2 + 1];
+      z[channel * 2 + 1] = c[2] * x - c[4] * y;
+      n->out[i * 2 + channel] = (float)y;
+    }
+  }
+  memcpy(from, to, sizeof to);
+  // a decaying tail would otherwise reach denormals, which are slow
+  for (int k = 0; k < 4; k++) if (fabs(z[k]) < 1e-30) z[k] = 0;
+}
+
+typedef struct { double x, y, z; } vec;
+static vec vec_sub(vec a, vec b) { return (vec){ a.x - b.x, a.y - b.y, a.z - b.z }; }
+static vec vec_cross(vec a, vec b) { return (vec){ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+static double vec_dot(vec a, vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+// a zero vector stays zero
+static vec vec_unit(vec a) {
+  const double length = sqrt(vec_dot(a, a));
+  return length > 0 ? (vec){ a.x / length, a.y / length, a.z / length } : a;
+}
+static vec vec_at(const param *p, double t) { return (vec){ param_at(&p[0], t), param_at(&p[1], t), param_at(&p[2], t) }; }
+static double angle_between(vec a, vec b) { return acos(fmin(fmax(vec_dot(a, b), -1), 1)) * 180 / PI; }
+
+// where the listener is and faces, worked out once a quantum for every panner
+static struct { uint64_t at; vec ear, forward, right; } heard;
+static void hear(double t) {
+  if (heard.at == quantum + 1) return;
+  heard.at = quantum + 1;
+  heard.ear = vec_at(listener, t);
+  heard.forward = vec_unit(vec_at(listener + 3, t));
+  heard.right = vec_unit(vec_cross(heard.forward, vec_at(listener + 6, t)));
+}
+
+// PannerNode by equal power: where the source is around the listener sets the balance, how far and which way it
+// faces sets the level. state: the four gains (left to left, right to left, left to right, right to right) the last
+// quantum ended on.
+static void render_panner(node *n) {
+  const double t = NOW + QUANTUM / RATE, *s = n->settings;
+  const vec position = vec_at(n->params, t), facing = vec_at(n->params + 3, t);
+  hear(t);
+  const vec ear = heard.ear, forward = heard.forward, right = heard.right;
+  const vec offset = vec_sub(position, ear), toward = vec_unit(offset);
+  const double distance = sqrt(vec_dot(offset, offset));
+
+  // degrees to the listener's right, with the source brought down onto the plane of its ears
+  double azimuth = 0;
+  if (distance > 0 && vec_dot(right, right) > 0) {
+    const vec up = vec_cross(right, forward);
+    const double rise = vec_dot(toward, up);
+    const vec flat = vec_unit((vec){ toward.x - up.x * rise, toward.y - up.y * rise, toward.z - up.z * rise });
+    // behind sounds as its mirror in front does, so the angle from the right ear says it all
+    azimuth = 90 - angle_between(flat, right);
+  }
+
+  const double ref = s[1], far = s[2], rolloff = s[3];
+  double gain = 1;
+  if ((int)s[0] == 0) {
+    const double span = far - ref, r = fmin(fmax(rolloff, 0), 1);
+    gain = span > 0 ? 1 - r * (fmin(fmax(distance, ref), far) - ref) / span : 1 - r;
+  } else if (ref <= 0) gain = 0;
+  else if ((int)s[0] == 1) gain = ref / (ref + rolloff * (fmax(distance, ref) - ref));
+  else gain = pow(fmax(distance, ref) / ref, -rolloff);
+  // a cone: full level inside the inner angle, coneOuterGain outside the outer one
+  if (distance > 0 && vec_dot(facing, facing) > 0 && (s[4] < 360 || s[5] < 360)) {
+    const double angle = angle_between(vec_unit(vec_sub(ear, position)), vec_unit(facing)), inner = fabs(s[4]) / 2, outer = fabs(s[5]) / 2;
+    gain *= angle <= inner ? 1 : angle >= outer ? s[6] : 1 + (s[6] - 1) * (angle - inner) / (outer - inner);
+  }
+
+  // one signal is placed between the speakers; a stereo one has the far side folded into the near one
+  double to[4], *from = n->state;
+  if (n->mono) {
+    const double x = (azimuth + 90) / 180 * PI / 2;
+    to[0] = cos(x); to[1] = 0; to[2] = sin(x); to[3] = 0;
+  } else if (azimuth <= 0) {
+    const double x = (azimuth + 90) / 90 * PI / 2;
+    to[0] = 1; to[1] = cos(x); to[2] = 0; to[3] = sin(x);
+  } else {
+    const double x = azimuth / 90 * PI / 2;
+    to[0] = cos(x); to[1] = 0; to[2] = sin(x); to[3] = 1;
+  }
+  for (int k = 0; k < 4; k++) to[k] *= gain;
+  if (!n->primed) memcpy(from, to, sizeof to);
+  n->primed = 1;
+  for (int i = 0; i < QUANTUM; i++) {
+    const double f = (double)(i + 1) / QUANTUM, l = n->out[i * 2], r = n->out[i * 2 + 1];
+    n->out[i * 2] = (float)(l * (from[0] + (to[0] - from[0]) * f) + r * (from[1] + (to[1] - from[1]) * f));
+    n->out[i * 2 + 1] = (float)(l * (from[2] + (to[2] - from[2]) * f) + r * (from[3] + (to[3] - from[3]) * f));
+  }
+  memcpy(from, to, sizeof to);
+  n->mono = 0;
+}
+
+// writes the quantum into the line, and reads what went in delayTime ago
+static void render_delay(node *n) {
+  if (!n->data) return;
+  const double t = NOW, longest = n->data_frames - QUANTUM - 1;
+  const double from = fmin(fmax(param_at(&n->params[0], t) * RATE, 0), longest);
+  const double step = (fmin(fmax(param_at(&n->params[0], t + QUANTUM / RATE) * RATE, 0), longest) - from) / QUANTUM;
+  for (int i = 0; i < QUANTUM; i++) {
+    const int at = n->data_at;
+    n->data[at * 2] = n->out[i * 2];
+    n->data[at * 2 + 1] = n->out[i * 2 + 1];
+    double read = at - (from + step * i);
+    if (read < 0) read += n->data_frames;
+    const int a = (int)read, b = a + 1 == n->data_frames ? 0 : a + 1;
+    const float f = (float)(read - a);
+    n->out[i * 2] = n->data[a * 2] + (n->data[b * 2] - n->data[a * 2]) * f;
+    n->out[i * 2 + 1] = n->data[a * 2 + 1] + (n->data[b * 2 + 1] - n->data[a * 2 + 1]) * f;
+    n->data_at = at + 1 == n->data_frames ? 0 : at + 1;
+  }
+}
+
+// the curve spans inputs from -1 to 1
+static void render_shaper(node *n) {
+  const int last = n->data_frames - 1;
+  if (!n->data || last < 1) return;
+  for (int k = 0; k < QUANTUM * 2; k++) {
+    const float v = fminf(fmaxf((n->out[k] + 1) / 2 * (float)last, 0), (float)last);
+    const int a = (int)v;
+    n->out[k] = a >= last ? n->data[last] : n->data[a] + (n->data[a + 1] - n->data[a]) * (v - (float)a);
+  }
+}
+
+static void render_analyser(node *n) {
+  for (int i = 0; i < QUANTUM; i++) {
+    n->data[n->data_at] = (n->out[i * 2] + n->out[i * 2 + 1]) / 2;
+    n->data_at = (n->data_at + 1) % ANALYSER_FRAMES;
+  }
+}
+
 static void render(node *n) {
   if (n->rendered == quantum + 1) return;
   // marked first: a cycle reads the previous quantum instead of recursing
@@ -378,6 +592,12 @@ static void render(node *n) {
     case PORTH_NODE_SOURCE: render_source(n); break;
     case PORTH_NODE_OSCILLATOR: render_oscillator(n); break;
     case PORTH_NODE_MEDIA: render_media(n); break;
+    case PORTH_NODE_CONSTANT: render_constant(n); break;
+    case PORTH_NODE_BIQUAD: sum_inputs(n); render_biquad(n); break;
+    case PORTH_NODE_PANNER3D: sum_inputs(n); render_panner(n); break;
+    case PORTH_NODE_DELAY: sum_inputs(n); render_delay(n); break;
+    case PORTH_NODE_SHAPER: sum_inputs(n); render_shaper(n); break;
+    case PORTH_NODE_ANALYSER: sum_inputs(n); render_analyser(n); break;
     case PORTH_NODE_GAIN: {
       sum_inputs(n);
       const float from = (float)param_at(&n->params[0], t), step = ((float)param_at(&n->params[0], t + QUANTUM / RATE) - from) / QUANTUM;
@@ -390,6 +610,7 @@ static void render(node *n) {
     }
     case PORTH_NODE_PANNER: {
       sum_inputs(n);
+      n->mono = 0;
       double pan = param_at(&n->params[0], t);
       pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
       // equal power, as StereoPannerNode pans a stereo input
@@ -408,6 +629,12 @@ static void render(node *n) {
 static void mix(float *out) {
   node *destination = &nodes[PORTH_AUDIO_DESTINATION];
   render(destination);
+  // an analyser hears what reaches it, wired to the destination or not
+  for (int slot = 2, left = analysers; left > 0 && slot < MAX_NODES; slot++) {
+    if (nodes[slot].kind != PORTH_NODE_ANALYSER) continue;
+    render(&nodes[slot]);
+    left--;
+  }
   for (int i = 0; i < QUANTUM * 2; i++) {
     const float v = destination->out[i];
     out[i] = v < -1 ? -1 : v > 1 ? 1 : v;
@@ -550,7 +777,21 @@ int porth_audio_node(int kind) {
     n->kind = kind;
     n->generation = generation;
     n->stop = -1;
-    if (kind == PORTH_NODE_GAIN || kind == PORTH_NODE_SOURCE) n->params[0].base = 1;
+    n->quiet_at = -1;
+    if (kind == PORTH_NODE_GAIN || kind == PORTH_NODE_SOURCE || kind == PORTH_NODE_CONSTANT) n->params[0].base = 1;
+    if (kind == PORTH_NODE_BIQUAD) {
+      n->params[0].base = 350;
+      n->params[2].base = 1;
+      n->tail = 0.25;
+    }
+    if (kind == PORTH_NODE_PANNER3D) {
+      n->params[3].base = 1;
+      memcpy(n->settings, (double[NODE_SETTINGS]){ 1, 1, 10000, 1, 360, 360, 0 }, sizeof n->settings);
+    }
+    if (kind == PORTH_NODE_ANALYSER) {
+      n->data = calloc(ANALYSER_FRAMES, sizeof(float));
+      analysers++;
+    }
     if (kind == PORTH_NODE_OSCILLATOR) n->params[0].base = 440;
     if (kind == PORTH_NODE_MEDIA) {
       n->media = calloc(1, sizeof(media));
@@ -575,6 +816,9 @@ static void release(node *n) {
   const int id = id_of(n);
   for (int slot = 1; slot < MAX_NODES; slot++) if (nodes[slot].kind != 0) unlink_input(&nodes[slot], id);
   free(n->inputs);
+  free(n->data);
+  n->data = NULL;
+  if (n->kind == PORTH_NODE_ANALYSER) analysers--;
   if (n->media) {
     stream_close(&n->media->in);
     free(n->media);
@@ -593,6 +837,7 @@ void porth_audio_connect(int from, int to) {
     if (n->input_count == n->input_capacity) n->inputs = realloc(n->inputs, (size_t)(n->input_capacity = n->input_capacity * 2 + 4) * sizeof(int));
     n->inputs[n->input_count++] = from;
     n->had_input = 1;
+    n->quiet_at = -1;
   }
   UNLOCK;
 }
@@ -606,19 +851,116 @@ void porth_audio_disconnect(int from, int to) {
   UNLOCK;
 }
 
+static param *param_of(int id, int index) {
+  if (id == PORTH_AUDIO_LISTENER) return index >= 0 && index < 9 ? &listener[index] : NULL;
+  node *n = node_of(id);
+  return n && index >= 0 && index < NODE_PARAMS ? &n->params[index] : NULL;
+}
+
 void porth_audio_param(int id, int index, int op, double value, double time, double extra) {
   LOCK;
-  node *n = node_of(id);
-  if (n && index >= 0 && index < 2) param_apply(&n->params[index], op, value, time, extra);
+  param *p = param_of(id, index);
+  if (p) param_apply(p, op, value, time, extra);
   UNLOCK;
 }
 
 double porth_audio_param_value(int id, int index) {
   LOCK;
-  const node *n = node_of(id);
-  const double v = n && index >= 0 && index < 2 ? param_at(&n->params[index], NOW) : 0;
+  const param *p = param_of(id, index);
+  const double v = p ? param_at(p, NOW) : 0;
   UNLOCK;
   return v;
+}
+
+void porth_audio_setting(int id, int index, double value) {
+  // a delay's line holds its longest delay and the quantum being written: made and freed outside the lock
+  const int frames = (int)(fmin(fmax(value, 0), 180) * RATE) + QUANTUM + 1;
+  float *line = NULL;
+  LOCK;
+  node *n = node_of(id);
+  const int sizes = n && n->kind == PORTH_NODE_DELAY && index == 0;
+  UNLOCK;
+  if (sizes) line = calloc((size_t)frames * 2, sizeof(float));
+  LOCK;
+  n = node_of(id);
+  if (n && index >= 0 && index < NODE_SETTINGS) {
+    n->settings[index] = value;
+    if (sizes && n->kind == PORTH_NODE_DELAY) {
+      float *old = n->data;
+      n->data = line;
+      n->data_frames = frames;
+      n->data_at = 0;
+      n->tail = (double)frames / RATE;
+      line = old;
+    }
+  }
+  UNLOCK;
+  free(line);
+}
+
+void porth_audio_curve(int id, const float *curve, int count) {
+  LOCK;
+  node *n = node_of(id);
+  if (n && n->kind == PORTH_NODE_SHAPER) {
+    free(n->data);
+    n->data = NULL;
+    n->data_frames = count > 0 ? count : 0;
+    if (count > 0) {
+      n->data = malloc((size_t)count * sizeof(float));
+      memcpy(n->data, curve, (size_t)count * sizeof(float));
+    }
+  }
+  UNLOCK;
+}
+
+// the newest `count` samples, oldest first
+static void analyser_copy(const node *n, float *out, int count) {
+  for (int i = 0; i < count; i++) out[i] = n->data[(n->data_at - count + i + 2 * ANALYSER_FRAMES) % ANALYSER_FRAMES];
+}
+
+void porth_audio_analyser_samples(int id, float *out, int count) {
+  memset(out, 0, (size_t)count * sizeof(float));
+  LOCK;
+  const node *n = node_of(id);
+  if (n && n->kind == PORTH_NODE_ANALYSER && count <= ANALYSER_FRAMES) analyser_copy(n, out, count);
+  UNLOCK;
+}
+
+void porth_audio_analyser_spectrum(int id, int size, float *out) {
+  // the main thread's alone: too large for its stack
+  static float re[ANALYSER_FRAMES], im[ANALYSER_FRAMES];
+  memset(out, 0, (size_t)(size / 2) * sizeof(float));
+  if (size < 2 || size > ANALYSER_FRAMES || (size & (size - 1)) != 0) return;
+  LOCK;
+  const node *n = node_of(id);
+  const int found = n && n->kind == PORTH_NODE_ANALYSER;
+  if (found) analyser_copy(n, re, size);
+  UNLOCK;
+  if (!found) return;
+  // a Blackman window, as AnalyserNode applies
+  for (int i = 0; i < size; i++) {
+    re[i] *= (float)(0.42 - 0.5 * cos(2 * PI * i / size) + 0.08 * cos(4 * PI * i / size));
+    im[i] = 0;
+  }
+  for (int i = 1, j = 0; i < size; i++) {
+    int bit = size >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { const float held = re[i]; re[i] = re[j]; re[j] = held; }
+  }
+  for (int span = 2; span <= size; span <<= 1) {
+    const double angle = -2 * PI / span;
+    for (int k = 0; k < span / 2; k++) {
+      const float wr = (float)cos(angle * k), wi = (float)sin(angle * k);
+      for (int i = k; i < size; i += span) {
+        const int j = i + span / 2;
+        const float xr = re[j] * wr - im[j] * wi, xi = re[j] * wi + im[j] * wr;
+        re[j] = re[i] - xr; im[j] = im[i] - xi;
+        re[i] += xr; im[i] += xi;
+      }
+    }
+  }
+  for (int i = 0; i < size / 2; i++) out[i] = sqrtf(re[i] * re[i] + im[i] * im[i]) / (float)size;
 }
 
 void porth_audio_source_buffer(int id, int b) {
@@ -757,6 +1099,11 @@ int porth_audio_media_ended(int id) {
   return ended;
 }
 
+// a kind that makes sound, where the others only pass on what reaches them
+static int is_source(int kind) {
+  return kind == PORTH_NODE_SOURCE || kind == PORTH_NODE_OSCILLATOR || kind == PORTH_NODE_CONSTANT || kind == PORTH_NODE_MEDIA;
+}
+
 int porth_audio_collect(double *out, int capacity) {
   if (!opened) return 0;
   LOCK;
@@ -768,30 +1115,36 @@ int porth_audio_collect(double *out, int capacity) {
   }
   const double now = NOW;
   int count = 0;
-  for (int slot = 2; slot < MAX_NODES && count + 3 <= capacity; slot++) {
+  for (int slot = 2; slot < MAX_NODES && count + PORTH_AUDIO_FREED <= capacity; slot++) {
     node *n = &nodes[slot];
-    if ((n->kind != PORTH_NODE_SOURCE && n->kind != PORTH_NODE_OSCILLATOR) || !n->ended) continue;
-    out[count++] = id_of(n);
-    out[count++] = 1;
-    out[count++] = 0;
+    // a media node is its element's to free
+    if (!is_source(n->kind) || n->kind == PORTH_NODE_MEDIA || !n->ended) continue;
+    out[count] = id_of(n);
+    out[count + 1] = 1;
+    count += PORTH_AUDIO_FREED;
     release(n);
   }
   // what those fed may now be idle, and what that fed in turn
   for (int changed = 1; changed;) {
     changed = 0;
-    for (int slot = 2; slot < MAX_NODES && count + 3 <= capacity; slot++) {
+    for (int slot = 2; slot < MAX_NODES && count + PORTH_AUDIO_FREED <= capacity; slot++) {
       node *n = &nodes[slot];
-      if ((n->kind != PORTH_NODE_GAIN && n->kind != PORTH_NODE_PANNER) || !n->had_input || n->input_count > 0) continue;
-      if (!param_settled(&n->params[0], now)) continue;
-      out[count++] = id_of(n);
-      out[count++] = 2;
-      out[count++] = param_at(&n->params[0], now);
+      if (n->kind == 0 || is_source(n->kind) || !n->had_input || n->input_count > 0) continue;
+      if (n->quiet_at < 0) n->quiet_at = now;
+      if (now - n->quiet_at < n->tail) continue;
+      int settled = 1;
+      for (int i = 0; i < NODE_PARAMS; i++) settled &= param_settled(&n->params[i], now);
+      if (!settled) continue;
+      out[count] = id_of(n);
+      out[count + 1] = 2;
+      for (int i = 0; i < NODE_PARAMS; i++) out[count + 2 + i] = param_at(&n->params[i], now);
+      count += PORTH_AUDIO_FREED;
       release(n);
       changed = 1;
     }
   }
   UNLOCK;
-  return count / 3;
+  return count / PORTH_AUDIO_FREED;
 }
 
 #undef STB_VORBIS_HEADER_ONLY

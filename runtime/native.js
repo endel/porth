@@ -345,7 +345,7 @@ export const audioBufferWrite = (buffer, channel, samples) => {
   Porffor.c`porth_audio_buffer_write((int)NUM(buffer), (int)NUM(channel), (const float *)PW_VIEW(samples), (int)NUM(frames));`;
 };
 
-// kind: 1 gain, 2 stereo panner, 3 buffer source, 4 oscillator, 5 media
+// kind: see PORTH_NODE_* in platform/porth_audio.h
 export const audioNode = kind => {
   let out = 0;
   Porffor.c`out = porth_audio_node((int)NUM(kind));`;
@@ -368,6 +368,37 @@ export const audioParamValue = (node, slot) => {
   let out = 0;
   Porffor.c`out = porth_audio_param_value((int)NUM(node), (int)NUM(slot));`;
   return out;
+};
+
+// what a node is set to apart from its params: see porth_audio_setting
+export const audioSetting = (node, slot, value) => {
+  Porffor.c`porth_audio_setting((int)NUM(node), (int)NUM(slot), NUM(value));`;
+};
+
+// a wave shaper's curve, a Float32Array; null for none
+export const audioCurve = (node, curve) => {
+  if (curve === null) {
+    Porffor.c`porth_audio_curve((int)NUM(node), NULL, 0);`;
+    return;
+  }
+  const count = curve.length;
+  Porffor.c`porth_audio_curve((int)NUM(node), (const float *)PW_VIEW(curve), (int)NUM(count));`;
+};
+
+// a biquad's b0 b1 b2 a1 a2 into out, a Float64Array of 5
+export const audioBiquad = (type, frequency, detune, q, gain, out) => {
+  Porffor.c`porth_audio_biquad((int)NUM(type), NUM(frequency), NUM(detune), NUM(q), NUM(gain), (double *)PW_VIEW(out));`;
+};
+
+// an analyser's newest samples into out, a Float32Array
+export const audioAnalyserSamples = (node, out) => {
+  const count = out.length;
+  Porffor.c`porth_audio_analyser_samples((int)NUM(node), (float *)PW_VIEW(out), (int)NUM(count));`;
+};
+
+// the magnitudes of its newest `size` samples' spectrum into out, a Float32Array of size / 2
+export const audioAnalyserSpectrum = (node, size, out) => {
+  Porffor.c`porth_audio_analyser_spectrum((int)NUM(node), (int)NUM(size), (float *)PW_VIEW(out));`;
 };
 
 export const audioSourceBuffer = (node, buffer) => {
@@ -429,7 +460,7 @@ export const audioMediaEnded = node => {
   return out === 1;
 };
 
-// (id, reason, value) triples of nodes the mixer freed into out; returns how many
+// the nodes the mixer freed, PORTH_AUDIO_FREED numbers each, into out; returns how many nodes
 export const audioCollect = out => {
   const capacity = out.length;
   let count = 0;

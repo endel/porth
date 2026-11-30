@@ -1,10 +1,10 @@
 // Web Audio and <audio> over the platform's mixer (platform/porth_audio.c). Nodes here mirror the mixer's by id:
-// gain, stereo panner, buffer source, oscillator and media element source are real, the rest pass sound through.
+// the compressor and the convolver pass sound through; the rest are mixed.
 import {
   audioOpen, audioRate, audioTime, audioSuspend, audioDecode, audioBufferCreate, audioBufferInfo, audioBufferRead, audioBufferWrite,
   audioNode, audioConnect, audioDisconnect, audioParam, audioParamValue, audioSourceBuffer, audioSourceLoop, audioSourceStart,
   audioSourceStop, audioOscillatorType, audioMediaOpen, audioMediaPlay, audioMediaSeek, audioMediaTime, audioMediaLoop,
-  audioMediaVolume, audioMediaEnded, audioCollect,
+  audioMediaVolume, audioMediaEnded, audioCollect, audioSetting, audioCurve, audioBiquad, audioAnalyserSamples, audioAnalyserSpectrum,
 } from './native.js';
 import { readUrl, isRemote } from './resources.js';
 import { httpRequest } from './net.js';
@@ -12,7 +12,9 @@ import { DOMEvent, DOMEventTarget, HTMLElement, elementFactories } from './dom.j
 
 const debug = process.env.PORTH_DEBUG ? text => console.error(`porth: ${text}`) : () => {};
 
-const GAIN = 1, PANNER = 2, SOURCE = 3, OSCILLATOR = 4, MEDIA = 5, DESTINATION = 1;
+// as PORTH_NODE_* in platform/porth_audio.h
+const GAIN = 1, PANNER = 2, SOURCE = 3, OSCILLATOR = 4, MEDIA = 5, CONSTANT = 6, BIQUAD = 7, PANNER3D = 8, DELAY = 9, SHAPER = 10, ANALYSER = 11;
+const DESTINATION = 1, LISTENER = -1;
 
 // nodes the mixer holds, by id: it frees the ones that are done and pollAudio hears which
 const live = new Map();
@@ -89,6 +91,8 @@ class AudioNode extends DOMEventTarget {
     this._kind = kind;
     this._outputs = [];
     this._params = [];
+    // what it is set to apart from its params, by the mixer's index
+    this._settings = [];
     // a source that ended stays gone; other nodes come back when used again
     this._over = false;
     this._id = 0;
@@ -103,6 +107,7 @@ class AudioNode extends DOMEventTarget {
     if (this._id !== 0 || this._over || this._kind === 0) return this._id;
     this._create();
     for (const param of this._params) audioParam(this._id, param._slot, 0, param._value, 0, 0);
+    this._restore();
     for (const to of this._outputs) audioConnect(this._id, to._ensure());
     return this._id;
   }
@@ -122,6 +127,14 @@ class AudioNode extends DOMEventTarget {
     }
     this._outputs = [];
     if (this._id !== 0) audioDisconnect(this._id, 0);
+  }
+  // what a node made again needs besides its params
+  _restore() {
+    for (let i = 0; i < this._settings.length; i++) if (this._settings[i] !== undefined) audioSetting(this._id, i, this._settings[i]);
+  }
+  _set(index, value) {
+    this._settings[index] = value;
+    if (this._id !== 0) audioSetting(this._id, index, value);
   }
   _param(slot, value, minValue, maxValue) {
     const param = new AudioParam(this, slot, value, minValue, maxValue);
@@ -196,6 +209,11 @@ class AudioScheduledSourceNode extends AudioNode {
     this.onended = null;
     this._started = false;
   }
+  start(when = 0) {
+    if (this._started) throw failure('cannot call start more than once', 'InvalidStateError');
+    this._started = true;
+    if (this._id !== 0) audioSourceStart(this._id, when, 0, -1);
+  }
   stop(when = 0) {
     if (this._id !== 0) audioSourceStop(this._id, when);
   }
@@ -254,10 +272,13 @@ class OscillatorNode extends AudioScheduledSourceNode {
     if (this._id !== 0) audioOscillatorType(this._id, shapes.indexOf(shape));
   }
   setPeriodicWave() {}
-  start(when = 0) {
-    if (this._started) throw failure('cannot call start more than once', 'InvalidStateError');
-    this._started = true;
-    if (this._id !== 0) audioSourceStart(this._id, when, 0, -1);
+}
+
+class ConstantSourceNode extends AudioScheduledSourceNode {
+  constructor(context, options) {
+    super(context, CONSTANT);
+    this.offset = this._param(0, 1, -3.4e38, 3.4e38);
+    if (options?.offset !== undefined) this.offset.value = options.offset;
   }
 }
 
@@ -275,6 +296,148 @@ class MediaElementAudioSourceNode extends AudioNode {
 }
 
 // a node with no processing behind it yet: sound passes through unchanged
+const filters = [ 'lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass' ];
+
+class BiquadFilterNode extends AudioNode {
+  constructor(context, options) {
+    super(context, BIQUAD);
+    this.frequency = this._param(0, 350, 0, 24000);
+    this.detune = this._param(1, 0, -3.4e38, 3.4e38);
+    this.Q = this._param(2, 1, -3.4e38, 3.4e38);
+    this.gain = this._param(3, 0, -3.4e38, 3.4e38);
+    this._type = 'lowpass';
+    if (options?.type) this.type = options.type;
+    for (const name of [ 'frequency', 'detune', 'Q', 'gain' ]) if (options?.[name] !== undefined) this[name].value = options[name];
+  }
+  get type() { return this._type; }
+  set type(name) {
+    if (!filters.includes(name)) return;
+    this._type = name;
+    this._set(0, filters.indexOf(name));
+  }
+  /** The filter's gain and phase shift at each frequency, for its params as they are now. */
+  getFrequencyResponse(frequencyHz, magResponse, phaseResponse) {
+    const c = new Float64Array(5), rate = this.context.sampleRate;
+    audioBiquad(filters.indexOf(this._type), this.frequency.value, this.detune.value, this.Q.value, this.gain.value, c);
+    for (let i = 0; i < frequencyHz.length; i++) {
+      const w = 2 * Math.PI * frequencyHz[i] / rate;
+      if (!(w >= 0 && w <= Math.PI)) {
+        magResponse[i] = phaseResponse[i] = NaN;
+        continue;
+      }
+      // b0 + b1 z^-1 + b2 z^-2 over 1 + a1 z^-1 + a2 z^-2, at z = e^jw
+      const c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+      const upRe = c[0] + c[1] * c1 + c[2] * c2, upIm = -c[1] * s1 - c[2] * s2;
+      const downRe = 1 + c[3] * c1 + c[4] * c2, downIm = -c[3] * s1 - c[4] * s2;
+      magResponse[i] = Math.hypot(upRe, upIm) / Math.hypot(downRe, downIm);
+      phaseResponse[i] = Math.atan2(upIm, upRe) - Math.atan2(downIm, downRe);
+    }
+  }
+}
+
+/** Where the listener is and faces. One for the program: every context has the same. */
+class AudioListener {
+  constructor() {
+    const target = { _id: LISTENER, _ensure: () => LISTENER };
+    const names = [ 'positionX', 'positionY', 'positionZ', 'forwardX', 'forwardY', 'forwardZ', 'upX', 'upY', 'upZ' ];
+    const values = [ 0, 0, 0, 0, 0, -1, 0, 1, 0 ];
+    for (let i = 0; i < 9; i++) this[names[i]] = new AudioParam(target, i, values[i], -3.4e38, 3.4e38);
+  }
+  setPosition(x, y, z) {
+    this.positionX.value = x;
+    this.positionY.value = y;
+    this.positionZ.value = z;
+  }
+  setOrientation(x, y, z, upX, upY, upZ) {
+    this.forwardX.value = x;
+    this.forwardY.value = y;
+    this.forwardZ.value = z;
+    this.upX.value = upX;
+    this.upY.value = upY;
+    this.upZ.value = upZ;
+  }
+}
+
+const listener = new AudioListener();
+
+const distanceModels = [ 'linear', 'inverse', 'exponential' ];
+// PannerNode's plain properties, in the order of the mixer's settings after the distance model
+const pannerNumbers = [ 'refDistance', 'maxDistance', 'rolloffFactor', 'coneInnerAngle', 'coneOuterAngle', 'coneOuterGain' ];
+
+class PannerNode extends AudioNode {
+  constructor(context, options) {
+    super(context, PANNER3D);
+    this.positionX = this._param(0, 0, -3.4e38, 3.4e38);
+    this.positionY = this._param(1, 0, -3.4e38, 3.4e38);
+    this.positionZ = this._param(2, 0, -3.4e38, 3.4e38);
+    this.orientationX = this._param(3, 1, -3.4e38, 3.4e38);
+    this.orientationY = this._param(4, 0, -3.4e38, 3.4e38);
+    this.orientationZ = this._param(5, 0, -3.4e38, 3.4e38);
+    // kept for the page to read back: sound is placed by equal power either way
+    this.panningModel = options?.panningModel ?? 'equalpower';
+    // the mixer's defaults: what the properties read until set
+    this._settings = [ 1, 1, 10000, 1, 360, 360, 0 ];
+    if (options?.distanceModel) this.distanceModel = options.distanceModel;
+    for (const name of pannerNumbers) if (options?.[name] !== undefined) this[name] = options[name];
+    for (const name of [ 'positionX', 'positionY', 'positionZ', 'orientationX', 'orientationY', 'orientationZ' ]) if (options?.[name] !== undefined) this[name].value = options[name];
+  }
+  get distanceModel() { return distanceModels[this._settings[0]]; }
+  set distanceModel(name) { if (distanceModels.includes(name)) this._set(0, distanceModels.indexOf(name)); }
+  get refDistance() { return this._settings[1]; }
+  set refDistance(value) { this._set(1, +value); }
+  get maxDistance() { return this._settings[2]; }
+  set maxDistance(value) { this._set(2, +value); }
+  get rolloffFactor() { return this._settings[3]; }
+  set rolloffFactor(value) { this._set(3, +value); }
+  get coneInnerAngle() { return this._settings[4]; }
+  set coneInnerAngle(value) { this._set(4, +value); }
+  get coneOuterAngle() { return this._settings[5]; }
+  set coneOuterAngle(value) { this._set(5, +value); }
+  get coneOuterGain() { return this._settings[6]; }
+  set coneOuterGain(value) { this._set(6, +value); }
+  setPosition(x, y, z) {
+    this.positionX.value = x;
+    this.positionY.value = y;
+    this.positionZ.value = z;
+  }
+  setOrientation(x, y, z) {
+    this.orientationX.value = x;
+    this.orientationY.value = y;
+    this.orientationZ.value = z;
+  }
+}
+
+class DelayNode extends AudioNode {
+  constructor(context, options) {
+    super(context, DELAY);
+    const longest = options?.maxDelayTime ?? 1;
+    this.delayTime = this._param(0, 0, 0, longest);
+    // sizes the mixer's delay line
+    this._set(0, longest);
+    if (options?.delayTime !== undefined) this.delayTime.value = options.delayTime;
+  }
+}
+
+class WaveShaperNode extends AudioNode {
+  constructor(context, options) {
+    super(context, SHAPER);
+    this._curve = null;
+    // kept for the page to read back: the curve is applied at the mix's rate
+    this.oversample = options?.oversample ?? 'none';
+    if (options?.curve) this.curve = options.curve;
+  }
+  get curve() { return this._curve; }
+  set curve(curve) {
+    this._curve = curve ? new Float32Array(curve) : null;
+    if (this._id !== 0) audioCurve(this._id, this._curve);
+  }
+  _restore() {
+    super._restore();
+    if (this._curve !== null) audioCurve(this._id, this._curve);
+  }
+}
+
+// compressor and convolver: a gain of 1, with the params a page expects to find
 class PassNode extends AudioNode {
   constructor(context, params) {
     super(context, GAIN);
@@ -283,19 +446,59 @@ class PassNode extends AudioNode {
   }
 }
 
-class AnalyserNode extends PassNode {
-  constructor(context) {
-    super(context, {});
-    this.fftSize = 2048;
-    this.minDecibels = -100;
-    this.maxDecibels = -30;
-    this.smoothingTimeConstant = 0.8;
+class AnalyserNode extends AudioNode {
+  constructor(context, options) {
+    super(context, ANALYSER);
+    this._fftSize = 2048;
+    this.minDecibels = options?.minDecibels ?? -100;
+    this.maxDecibels = options?.maxDecibels ?? -30;
+    this.smoothingTimeConstant = options?.smoothingTimeConstant ?? 0.8;
+    // the spectrum as last read, which the next reading is smoothed against
+    this._smoothed = null;
+    this._samples = null;
+    this._bins = null;
+    if (options?.fftSize) this.fftSize = options.fftSize;
   }
-  get frequencyBinCount() { return this.fftSize / 2; }
-  getByteFrequencyData(array) { array.fill(0); }
-  getFloatFrequencyData(array) { array.fill(this.minDecibels); }
-  getByteTimeDomainData(array) { array.fill(128); }
-  getFloatTimeDomainData(array) { array.fill(0); }
+  get fftSize() { return this._fftSize; }
+  set fftSize(size) {
+    if (size < 32 || size > 32768 || (size & (size - 1)) !== 0) throw failure('fftSize must be a power of two from 32 to 32768', 'IndexSizeError');
+    this._fftSize = size;
+    this._smoothed = null;
+    this._samples = null;
+    this._bins = null;
+  }
+  get frequencyBinCount() { return this._fftSize / 2; }
+  // the newest fftSize samples; all zero while the mixer has freed the node for want of an input
+  _read() {
+    const samples = this._samples ??= new Float32Array(this._fftSize);
+    if (this._id === 0) samples.fill(0);
+      else audioAnalyserSamples(this._id, samples);
+    return samples;
+  }
+  _spectrum() {
+    const bins = this._fftSize / 2, now = this._bins ??= new Float32Array(bins), k = this.smoothingTimeConstant;
+    if (this._id === 0) now.fill(0);
+      else audioAnalyserSpectrum(this._id, this._fftSize, now);
+    const smoothed = this._smoothed ??= new Float32Array(bins);
+    for (let i = 0; i < bins; i++) smoothed[i] = k * smoothed[i] + (1 - k) * now[i];
+    return smoothed;
+  }
+  getFloatTimeDomainData(array) {
+    const samples = this._read(), count = Math.min(array.length, samples.length);
+    for (let i = 0; i < count; i++) array[i] = samples[i];
+  }
+  getByteTimeDomainData(array) {
+    const samples = this._read(), count = Math.min(array.length, samples.length);
+    for (let i = 0; i < count; i++) array[i] = Math.max(0, Math.min(255, Math.floor(128 * (1 + samples[i]))));
+  }
+  getFloatFrequencyData(array) {
+    const spectrum = this._spectrum(), count = Math.min(array.length, spectrum.length);
+    for (let i = 0; i < count; i++) array[i] = 20 * Math.log10(spectrum[i]);
+  }
+  getByteFrequencyData(array) {
+    const spectrum = this._spectrum(), count = Math.min(array.length, spectrum.length), low = this.minDecibels, scale = 255 / (this.maxDecibels - low);
+    for (let i = 0; i < count; i++) array[i] = Math.max(0, Math.min(255, Math.floor(scale * (20 * Math.log10(spectrum[i]) - low))));
+  }
 }
 
 const contexts = new Set();
@@ -306,7 +509,7 @@ class AudioContext extends DOMEventTarget {
     start();
     this.sampleRate = audioRate();
     this.destination = new AudioDestinationNode(this);
-    this.listener = { positionX: new AudioParam(null, 0, 0), positionY: new AudioParam(null, 0, 0), positionZ: new AudioParam(null, 0, 0), setPosition() {}, setOrientation() {} };
+    this.listener = listener;
     this.baseLatency = 512 / this.sampleRate;
     this.outputLatency = this.baseLatency;
     this.onstatechange = null;
@@ -340,14 +543,14 @@ class AudioContext extends DOMEventTarget {
   createOscillator() { return new OscillatorNode(this); }
   createMediaElementSource(mediaElement) { return new MediaElementAudioSourceNode(this, { mediaElement }); }
   createBuffer(numberOfChannels, length, sampleRate) { return new AudioBuffer({ numberOfChannels, length, sampleRate }); }
-  createBiquadFilter() { return new PassNode(this, { frequency: 350, detune: 0, Q: 1, gain: 0 }); }
+  createBiquadFilter() { return new BiquadFilterNode(this); }
   createDynamicsCompressor() { return new PassNode(this, { threshold: -24, knee: 30, ratio: 12, attack: 0.003, release: 0.25 }); }
-  createDelay() { return new PassNode(this, { delayTime: 0 }); }
-  createPanner() { return new PassNode(this, { positionX: 0, positionY: 0, positionZ: 0, orientationX: 1, orientationY: 0, orientationZ: 0 }); }
-  createWaveShaper() { return new PassNode(this, {}); }
+  createDelay(maxDelayTime) { return new DelayNode(this, { maxDelayTime }); }
+  createPanner() { return new PannerNode(this); }
+  createWaveShaper() { return new WaveShaperNode(this); }
   createConvolver() { return new PassNode(this, {}); }
   createAnalyser() { return new AnalyserNode(this); }
-  createConstantSource() { return new OscillatorNode(this, { frequency: 0 }); }
+  createConstantSource() { return new ConstantSourceNode(this); }
   createPeriodicWave() { return {}; }
   decodeAudioData(data, onDecoded, onError) {
     return new Promise((resolve, reject) => {
@@ -509,24 +712,26 @@ elementFactories.audio = () => new HTMLAudioElement();
 
 // --- per frame: what the mixer finished since the last one
 
-const freed = new Float64Array(96);
+// as PORTH_AUDIO_FREED: an id, a reason and six param values for each node freed
+const FREED = 8;
+const freed = new Float64Array(FREED * 16);
 
 export const pollAudio = () => {
   if (!started) return;
   for (;;) {
     const count = audioCollect(freed);
     for (let i = 0; i < count; i++) {
-      const node = live.get(freed[i * 3]);
+      const at = i * FREED, node = live.get(freed[at]);
       if (!node) continue;
       live.delete(node._id);
       node._id = 0;
-      if (freed[i * 3 + 1] === 1) {
+      if (freed[at + 1] === 1) {
         node._over = true;
         node._outputs = [];
         node.dispatchEvent(new DOMEvent('ended'));
-      } else node._params[0]._value = freed[i * 3 + 2];
+      } else for (const param of node._params) param._value = freed[at + 2 + param._slot];
     }
-    if (count * 3 < freed.length) break;
+    if (count * FREED < freed.length) break;
   }
   for (const element of playing) if (audioMediaEnded(element._node)) element._finished();
 };
@@ -543,5 +748,11 @@ globalThis.AudioBufferSourceNode = AudioBufferSourceNode;
 globalThis.OscillatorNode = OscillatorNode;
 globalThis.MediaElementAudioSourceNode = MediaElementAudioSourceNode;
 globalThis.AnalyserNode = AnalyserNode;
+globalThis.ConstantSourceNode = ConstantSourceNode;
+globalThis.BiquadFilterNode = BiquadFilterNode;
+globalThis.PannerNode = PannerNode;
+globalThis.AudioListener = AudioListener;
+globalThis.DelayNode = DelayNode;
+globalThis.WaveShaperNode = WaveShaperNode;
 globalThis.HTMLAudioElement = HTMLAudioElement;
 globalThis.Audio = HTMLAudioElement;
