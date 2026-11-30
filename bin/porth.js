@@ -152,7 +152,8 @@ const prepare = () => {
     // pixi: its no-eval build, main-thread image decoding, and functions for uniform parsers given as code
     const unsafeEval = path.dirname(createRequire(entry).resolve('pixi.js/unsafe-eval'));
     const prelude = path.join(work, 'prelude-pixi.js');
-    fs.writeFileSync(prelude, fs.readFileSync(path.join(root, 'runtime/preludes/pixi.js'), 'utf8').replaceAll('PIXI_UNSAFE_EVAL', unsafeEval));
+    // pasted into string literals, where a Windows path's backslashes would read as escapes
+    fs.writeFileSync(prelude, fs.readFileSync(path.join(root, 'runtime/preludes/pixi.js'), 'utf8').replaceAll('PIXI_UNSAFE_EVAL', unsafeEval.replaceAll('\\', '/')));
     start = `import ${JSON.stringify(prelude)};\n${start}`;
     // the prelude sits outside the project: its imports resolve from the entry's packages
     for (let dir = path.dirname(entry); dir !== path.dirname(dir); dir = path.dirname(dir)) nodePaths.push(path.join(dir, 'node_modules'));
@@ -185,7 +186,9 @@ const prepare = () => {
 
   // a file on another drive than the entry's keeps its drive's name, as a directory
   const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '').replace(/^([A-Za-z]):/, '$1') + (graph[file]?.format === 'cjs' ? '.cjs' : '.mjs'));
-  const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // a string literal's text, its escapes read
+  const unescape = text => text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]+)\}|([^]))/g, (_, x, u, point, other) =>
+    other === undefined ? String.fromCodePoint(parseInt(x ?? u ?? point, 16)) : { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }[other] ?? other);
   for (const file in graph) {
     // esbuild's own helper modules (<define:...>) have nothing on disk
     if (file !== '<stdin>' && (file[0] === '<' || /^[a-z-]{2,}:/.test(file))) continue;
@@ -213,13 +216,17 @@ const prepare = () => {
         die(`could not transform ${source}`);
       }
     }
-    // every specifier becomes the path esbuild resolved it to
+    // every specifier becomes the path esbuild resolved it to. Matched by what it says, not how it is spelt:
+    // esbuild writes backslashes and non-ASCII characters as escapes
     if (graph[file].imports.length > 0 && code) {
+      const targets = new Map();
       for (const record of graph[file].imports) {
-        if (record.external || !record.original) continue;
-        const target = JSON.stringify(mirror(record.path));
-        code = code.replace(new RegExp(`(\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)(["'])${escape(record.original)}\\2`, 'g'), (_, before) => before + target);
+        if (!record.external && record.original && !targets.has(record.original)) targets.set(record.original, JSON.stringify(mirror(record.path)));
       }
+      code = code.replace(/(\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(["'])((?:\\.|(?!\2)[^\\\n])*)\2/g, (whole, before, quote, text) => {
+        const target = targets.get(unescape(text));
+        return target === undefined ? whole : before + target;
+      });
     }
     // the interpreter is linked only into programs that name WebAssembly
     if (options.wasm === undefined && code && code.includes('__porth_WebAssembly')) options.wasm = true;
@@ -357,6 +364,8 @@ const link = (units, angle, dawn) => {
   const mainUnit = files.find(x => /^int main\(/m.test(fs.readFileSync(path.join(units, x), 'utf8')));
   const prefix = path.join(work, 'out');
   const stubs = path.join(work, 'stubs.c');
+  const unitList = path.join(work, 'units.txt');
+  fs.writeFileSync(unitList, files.join('\n'));
   const build = () => {
     fs.rmSync(prefix, { recursive: true, force: true });
     const zig = spawnSync('zig', [
@@ -367,7 +376,7 @@ const link = (units, angle, dawn) => {
       // the host's own target stays implicit, so zig finds the system SDK. Not on Windows: zig's idea of this machine
       // is its exact CPU (a program that won't start on an older one) and Visual Studio's ABI wherever that is installed
       ...(triple === triples[hostOs] && hostOs !== 'windows' ? [] : [ `-Dtarget=${triple}` ]),
-      `-Droot=${root}`, `-Dname=${name}`, `-Dunits=${units}`, `-Dunit-files=${files.join(',')}`,
+      `-Droot=${root}`, `-Dname=${name}`, `-Dunits=${units}`, `-Dunit-list=${unitList}`,
       ...(options.release ? [ '-Drelease' ] : []),
       ...(options.debug ? [ '-Dsymbols' ] : []),
       ...(angle ? [ `-Dangle=${angle}` ] : []),
