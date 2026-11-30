@@ -123,15 +123,16 @@ Measured on an M1 Pro, 4000 cubes with a draw call each (`examples/webgpu-cubes`
 
 ## WebXR
 
-A program that names `navigator.xr` gets [OpenXR](https://www.khronos.org/openxr/)'s loader compiled into the executable (`--no-xr` leaves it out), on macOS only so far. With an OpenXR runtime installed and a headset answering, `immersive-vr` sessions work: the page draws both eyes into an `XRWebGLLayer`'s framebuffer and porth copies it into the headset's image each frame. Without one, `isSessionSupported` says no and the program is what it was. `examples/checks/xr.js` uses the API directly, `examples/xr-cubes` through three.js's `renderer.xr`.
+A program that names `navigator.xr` gets [OpenXR](https://www.khronos.org/openxr/)'s loader compiled into the executable (`--no-xr` leaves it out), on macOS and Windows so far. With an OpenXR runtime installed and a headset answering, `immersive-vr` sessions work: the page draws both eyes into an `XRWebGLLayer`'s framebuffer and porth copies it into the headset's image each frame. Without one, `isSessionSupported` says no and the program is what it was. `examples/checks/xr.js` uses the API directly, `examples/xr-cubes` through three.js's `renderer.xr`.
 
 What a session has: `requestReferenceSpace` for `viewer`, `local`, `local-floor` and `unbounded` (and `getOffsetReferenceSpace`), `XRFrame.getViewerPose` and `getPose` between reference spaces, `XRWebGLLayer` with `antialias`, `updateRenderState` (`baseLayer`, `depthNear`, `depthFar`), `requestAnimationFrame` at the headset's rate, `end()`, and the `end` and `visibilitychange` events. `inputSources` is empty: no controllers or hands yet. What is left is in [docs/roadmap.md](docs/roadmap.md).
 
-- The window draws through ANGLE's Metal backend whenever a headset is found as it opens (the headset's images are Metal textures), and through Apple's OpenGL as usual when none is.
+- On macOS the window draws through ANGLE's Metal backend whenever a headset is found as it opens (the headset's images are Metal textures), and through Apple's OpenGL as usual when none is.
+- On Windows the headset's images are Direct3D 11 textures of the GPU it is plugged into, so the window opens on that GPU whenever a headset is found, whichever one Windows would have picked.
 - Nothing draws a page's "Enter VR" button, so a program asks for its session outright, without the click a browser insists on.
 - The window shows nothing while a session runs.
 
-No headset has run this: it was developed against [Meta's XR Simulator](https://github.com/Oculus-VR/homebrew-repo/blob/main/meta-xr-simulator.md) (Apple silicon, a developer preview), which is an OpenXR runtime with a window in place of the headset. Unpacked anywhere, a program is pointed at it without installing it system-wide:
+No headset has run this. On macOS it was developed against [Meta's XR Simulator](https://github.com/Oculus-VR/homebrew-repo/blob/main/meta-xr-simulator.md) (Apple silicon, a developer preview), which is an OpenXR runtime with a window in place of the headset. Unpacked anywhere, a program is pointed at it without installing it system-wide:
 
 ```sh
 XR_RUNTIME_JSON=<simulator>/meta_openxr_simulator.json ./xr-cubes
@@ -142,6 +143,15 @@ The simulator tries to upload usage analytics to Meta on every run, its consent 
 ```sh
 XR_RUNTIME_JSON=... sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))' ./xr-cubes
 ```
+
+On Windows it has run against no real runtime at all, only `tests/xr/nullxr.c`: an OpenXR runtime for Direct3D 11 with a fixed head and no display, which checks what it is handed and can save a frame the way a compositor would read it (`NULLXR_DUMP=frame.ppm`, first row on top). It puts the headset on the GPU `NULLXR_ADAPTER` numbers, and `NULLXR_TYPED=1` makes its images sRGB and nothing else, which no runtime is known to do and which shows a page's colours too light.
+
+```sh
+zig cc -shared -O2 -target x86_64-windows-gnu tests/xr/nullxr.c -I ~/.cache/porth/openxr/release-1.1.65/include -o tests/xr/nullxr.dll -ld3d11 -ldxgi
+XR_RUNTIME_JSON=tests/xr/nullxr.json PORTH_XR_FRAMES=30 ./xr
+```
+
+OpenXR's loader ignores `XR_RUNTIME_JSON` in a program started as administrator: from an elevated terminal it finds no runtime.
 
 ## Browser API parity
 

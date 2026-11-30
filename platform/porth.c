@@ -149,6 +149,26 @@ static SDL_EGLAttrib *angle_platform(void *userdata) {
 }
 #endif
 
+#if defined(_WIN32) && defined(PORTH_XR)
+static int32_t headset_luid_high;
+static uint32_t headset_luid_low;
+
+// ANGLE's Direct3D 11 backend on the GPU the headset is on, not the one Windows would pick
+static SDL_EGLAttrib *angle_platform(void *userdata) {
+  (void)userdata;
+  SDL_EGLAttrib *attribs = SDL_malloc(7 * sizeof(*attribs));
+  if (!attribs) return NULL;
+  attribs[0] = 0x3203; // EGL_PLATFORM_ANGLE_TYPE_ANGLE
+  attribs[1] = 0x3208; // EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE
+  attribs[2] = 0x34A0; // EGL_PLATFORM_ANGLE_D3D_LUID_HIGH_ANGLE
+  attribs[3] = headset_luid_high;
+  attribs[4] = 0x34A1; // EGL_PLATFORM_ANGLE_D3D_LUID_LOW_ANGLE
+  attribs[5] = headset_luid_low;
+  attribs[6] = 0x3038; // EGL_NONE
+  return attribs;
+}
+#endif
+
 static SDL_Window *create_window(const char *title, double w, double h, SDL_WindowFlags api) {
   const SDL_DisplayID display = SDL_GetPrimaryDisplay();
   const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(display);
@@ -181,6 +201,13 @@ int porth_open(const char *title, double w, double h, int antialias) {
   if (!backend && porth_xr_gl_available()) metal = 1;
 #endif
   if (metal) {
+    SDL_GL_SetAttribute(SDL_GL_EGL_PLATFORM, 0x3202); // EGL_PLATFORM_ANGLE_ANGLE
+    SDL_EGL_SetAttributeCallbacks(angle_platform, NULL, NULL, NULL);
+  }
+#endif
+#if defined(_WIN32) && defined(PORTH_XR)
+  // a headset's images are textures of the GPU it is plugged into: with one to be had, the window draws there too
+  if (porth_xr_gl_adapter(&headset_luid_high, &headset_luid_low)) {
     SDL_GL_SetAttribute(SDL_GL_EGL_PLATFORM, 0x3202); // EGL_PLATFORM_ANGLE_ANGLE
     SDL_EGL_SetAttributeCallbacks(angle_platform, NULL, NULL, NULL);
   }

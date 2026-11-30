@@ -111,8 +111,8 @@ if (command === 'run' && targetOs !== hostOs) die(`cannot run a ${targetOs} buil
 const dawnTarget = `${targetOs}-${triple.split('-')[0]}`, dawnAvailable = dawnTarget in dawnBuilds;
 if (options.webgpu && !dawnAvailable) die(`no WebGPU for ${dawnTarget} yet`);
 
-// WebXR has a host for one target so far: a page elsewhere finds no navigator.xr
-const xrAvailable = targetOs === 'macos';
+// WebXR has a host for these targets so far: a page elsewhere finds no navigator.xr
+const xrAvailable = targetOs === 'macos' || targetOs === 'windows';
 if (options.xr && !xrAvailable) die(`no WebXR for ${targetOs} yet`);
 
 const name = options.name ?? path.basename(entry).replace(/\.[^.]+$/, '');
@@ -304,6 +304,9 @@ const emitUnits = script => {
   return units;
 };
 
+// named in full on Windows, where a GNU tar (Git's) may come first on the path and takes C: for a host
+const tar = hostOs === 'windows' ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+
 // --- ANGLE: prebuilt, shipped beside the executable
 
 // linux uses the system's GLES
@@ -315,10 +318,8 @@ const fetchAngle = () => {
   if (!fs.existsSync(dir)) {
     const temp = `${dir}.${process.pid}`;
     fs.mkdirSync(temp, { recursive: true });
-    // no shell: Windows has none. Its tar and macOS's are bsdtar, which reads zip archives too; elsewhere unzip does.
-    // Named in full on Windows, where a GNU tar (Git's) may come first on the path
+    // no shell: Windows has none. Its tar and macOS's are bsdtar, which reads zip archives too; elsewhere unzip does
     const archive = path.join(temp, 'archive');
-    const tar = hostOs === 'windows' ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
     const ran = (tool, ...args) => spawnSync(tool, args, { stdio: 'inherit' }).status === 0;
     const got = ran('curl', '-fsSL', url, '-o', archive) &&
       (kind === 'zip' && hostOs === 'linux' ? ran('unzip', '-q', archive, '-d', temp) : ran(tar, '-xf', archive, '-C', temp));
@@ -368,7 +369,7 @@ const fetchOpenxr = () => {
     fs.mkdirSync(temp, { recursive: true });
     const archive = path.join(temp, 'archive');
     const ran = (tool, ...args) => spawnSync(tool, args, { stdio: 'inherit' }).status === 0;
-    const got = ran('curl', '-fsSL', url, '-o', archive) && ran('tar', '-xf', archive, '-C', temp, '--strip-components', '1');
+    const got = ran('curl', '-fsSL', url, '-o', archive) && ran(tar, '-xf', archive, '-C', temp, '--strip-components', '1');
     fs.rmSync(archive, { force: true });
     if (!got || !fs.existsSync(path.join(temp, 'include/openxr/openxr.h'))) {
       fs.rmSync(temp, { recursive: true, force: true });

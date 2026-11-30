@@ -1,0 +1,4 @@
+{
+  "file_format_version": "1.0.0",
+  "runtime": { "name": "nullxr", "library_path": "./nullxr.dll" }
+}

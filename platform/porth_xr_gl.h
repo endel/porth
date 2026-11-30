@@ -8,6 +8,15 @@
  */
 int porth_xr_gl_available(void);
 
+#ifdef _WIN32
+#include <stdint.h>
+/**
+ * The GPU the headset is on, as Direct3D names one: the window's context has to be made on it. 0 with no headset.
+ * Asked before the window's context is made, like porth_xr_gl_available.
+ */
+int porth_xr_gl_adapter(int32_t *luid_high, uint32_t *luid_low);
+#endif
+
 /** Starts a session of `mode` (porth_xr.h) drawing with the window's context, and makes its swapchain. */
 int porth_xr_gl_begin(int mode);
 

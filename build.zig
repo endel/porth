@@ -257,10 +257,11 @@ pub fn build(b: *std.Build) void {
             .file = b.path("platform/porth_xr_gl.c"),
             .flags = std.mem.concat(b.allocator, []const u8, &.{ platform_flags, &.{b.fmt("-DPORTH_NAME=\"{s}\"", .{name})} }) catch @panic("OOM"),
         });
-        const loader_os: []const u8 = switch (os) {
-            .macos => "-DXR_OS_APPLE",
-            .windows => "-DXR_OS_WINDOWS",
-            else => "-DXR_OS_LINUX",
+        const loader_os: []const []const u8 = switch (os) {
+            .macos => &.{"-DXR_OS_APPLE"},
+            // XR_USE_PLATFORM_WIN32 is what has the loader include windows.h at all
+            .windows => &.{ "-DXR_OS_WINDOWS", "-DXR_USE_PLATFORM_WIN32", "-DNOMINMAX" },
+            else => &.{"-DXR_OS_LINUX"},
         };
         mod.addCSourceFiles(.{
             .root = .{ .cwd_relative = b.pathJoin(&.{ dir, "src" }) },
@@ -272,14 +273,14 @@ pub fn build(b: *std.Build) void {
                 "common/object_info.cpp",                        "external/jsoncpp/src/lib_json/json_reader.cpp", "external/jsoncpp/src/lib_json/json_value.cpp",
                 "external/jsoncpp/src/lib_json/json_writer.cpp",
             },
-            .flags = &.{
-                "-std=c++17",                                    "-O2",                                                  "-w",                                                                     "-fno-rtti", "-ffunction-sections", "-fdata-sections", loader_os,
+            .flags = std.mem.concat(b.allocator, []const u8, &.{ loader_os, &.{
+                "-std=c++17",                                    "-O2",                                                  "-w",                                                                     "-fno-rtti", "-ffunction-sections", "-fdata-sections",
                 b.fmt("-I{s}", .{b.pathJoin(&.{ dir, "src" })}), b.fmt("-I{s}", .{b.pathJoin(&.{ dir, "src/common" })}), b.fmt("-I{s}", .{b.pathJoin(&.{ dir, "src/external/jsoncpp/include" })}),
-            },
+            } }) catch @panic("OOM"),
         });
         mod.addCSourceFile(.{
             .file = .{ .cwd_relative = b.pathJoin(&.{ dir, "src/xr_generated_dispatch_table_core.c" }) },
-            .flags = &.{ "-O2", "-w", "-ffunction-sections", "-fdata-sections", loader_os },
+            .flags = std.mem.concat(b.allocator, []const u8, &.{ loader_os, &.{ "-O2", "-w", "-ffunction-sections", "-fdata-sections" } }) catch @panic("OOM"),
         });
         if (os == .macos) {
             for ([_][]const u8{ "Metal", "Foundation" }) |framework| mod.linkFramework(framework, .{});

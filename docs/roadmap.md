@@ -84,18 +84,18 @@ Selectors stop short of sibling combinators (`+`, `~`), `:is()`, `:has()` and a 
 
 `navigator.xr` gives an `immersive-vr` session drawn with WebGL through an `XRWebGLLayer`: reference spaces (`viewer`, `local`, `local-floor`, `unbounded`), the viewer's pose and a view an eye, frames at the headset's rate. three.js's `renderer.xr` presents through it (`examples/xr-cubes`). The session is `platform/porth_xr.zig`, which knows neither a graphics API nor porth, so it can leave as a library once a real headset has run it.
 
-Run on macOS only, and only against Meta's XR Simulator: no headset has shown a frame of it. See the README for how.
+Run on macOS only against Meta's XR Simulator, and on Windows only against a runtime with no display at all (`tests/xr/nullxr.c`): no headset has shown a frame of it. See the README for how.
 
-Hosts, each the glue between a target's graphics and the session (`platform/porth_xr_gl.c` has the one for ANGLE on Metal):
+Hosts, each the glue between a target's graphics and the session (`platform/porth_xr_gl.c` has the ones for ANGLE on Metal and on Direct3D 11):
 
 - **Android**, for Quest and Pico, where nearly all headsets are. porth has no Android target at all, which is the larger job. OpenXR hands out GLES swapchains there, so the layer needs no copy.
-- **Windows with a PC headset.** ANGLE's D3D11 device to the session, its D3D11 swapchain textures back as EGL images: the Metal host line for line. Cannot be run from the Mac.
+- **Windows against a real runtime.** The host is there and a headset's compositor has never read its images: SteamVR, Meta's Link or Meta's XR Simulator for Windows is the next run. Images that are sRGB and not typeless would need a copy that does not encode.
 
 In the session, in order:
 
 - **Controllers.** `inputSources` is empty. Grip and target ray poses, `select` and `squeeze` events, and each one's `gamepad` (buttons, thumbstick, haptics) in the `xr-standard` mapping, from OpenXR's action sets.
 - **Hands.** `XRHand`, 25 joints a hand, each with a pose and radius: OpenXR's `XR_EXT_hand_tracking` gives the same joints plus a palm, and the simulator has it. Pinch arrives as `select` without it.
-- **The frame's cost.** Each frame is copied into the headset's image (upside down: Metal's first row is the top one) and waited for with `glFinish`. A shared event instead of the wait, and drawing straight into the image where its rows are GL's way up.
+- **The frame's cost.** Each frame is copied into the headset's image (upside down: Metal's and Direct3D's first row is the top one) and, on Metal, waited for with `glFinish`. A shared event instead of the wait, and drawing straight into the image where its rows are GL's way up.
 - **The window during a session.** It shows nothing: a browser mirrors one eye.
 - **Smaller.** `bounded-floor` (needs the play area's outline), `framebufferScaleFactor`, depth handed to the runtime for reprojection, `inline` sessions, a session before the page has a WebGL context.
 - **AR.** `immersive-ar` is wired to the alpha blend mode and has never run. Then hit testing, anchors, planes and meshes, depth: each its own OpenXR extension and its own WebXR module. `immersive-ar` on an iPhone over ARKit is a separate back end, not this one.
