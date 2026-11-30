@@ -988,7 +988,7 @@ const pageUrl = /^([a-z]+:)\/\/([^/:?#]*)(?::(\d+))?([^?#]*)(\?[^#]*)?(#.*)?$/i.
 globalThis.location = pageUrl ? {
   href: process.env.PORTH_URL, protocol: pageUrl[1], host: pageUrl[3] ? `${pageUrl[2]}:${pageUrl[3]}` : pageUrl[2], hostname: pageUrl[2],
   port: pageUrl[3] ?? '', origin: `${pageUrl[1]}//${pageUrl[3] ? `${pageUrl[2]}:${pageUrl[3]}` : pageUrl[2]}`, pathname: pageUrl[4] || '/',
-  search: pageUrl[5] ?? '', hash: pageUrl[6] ?? '', reload() {}, assign() {}, replace() {},
+  search: pageUrl[5] ?? '', hash: pageUrl[6] ?? '', reload() {}, assign() {}, replace() {}, toString() { return this.href; },
 } : { href: document.baseURI, protocol: 'file:', host: '', hostname: '', port: '', origin: 'null', pathname: process.cwd() + '/', search: '', hash: '', reload() {}, assign() {}, replace() {} };
 globalThis.addEventListener = (type, listener, options) => windowTarget.addEventListener(type, listener, options);
 globalThis.removeEventListener = (type, listener) => windowTarget.removeEventListener(type, listener);

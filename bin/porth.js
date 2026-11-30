@@ -127,7 +127,7 @@ const importedAssets = path.join(work, 'assets');
 const fsRoot = path.parse(entry).root;
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
-const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'WebAssembly', 'navigator' ];
+const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'ReadableStreamDefaultReader', 'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream', 'WebAssembly', 'navigator' ];
 
 const prepare = () => {
   const out = path.join(work, 'src');
@@ -223,6 +223,8 @@ const prepare = () => {
     }
     // the interpreter is linked only into programs that name WebAssembly
     if (options.wasm === undefined && code && code.includes('__porth_WebAssembly')) options.wasm = true;
+    // and the QUIC client, into programs that name WebTransport
+    if (code && /\bWebTransport\b/.test(code)) options.webtransport = true;
     // Dawn likewise, into programs that ask for a WebGPU adapter or context
     if (options.webgpu === undefined && code && /navigator\??\.gpu\b|["']webgpu["']/.test(code)) options.webgpu = dawnAvailable;
     const to = mirror(file);
@@ -244,7 +246,8 @@ const emitUnits = script => {
   fs.mkdirSync(work, { recursive: true });
   const wasm = options.wasm ? `import ${JSON.stringify(path.join(root, 'runtime/wasm.js'))};\n` : '';
   const webgpu = options.webgpu ? `import ${JSON.stringify(path.join(root, 'runtime/webgpu.js'))};\n` : '';
-  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${webgpu}import ${JSON.stringify(script)};\n`);
+  const webtransport = options.webtransport ? `import ${JSON.stringify(path.join(root, 'runtime/webtransport.js'))};\n` : '';
+  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${webgpu}${webtransport}import ${JSON.stringify(script)};\n`);
 
   // emitted aside: only what changed replaces the last build's units
   const units = path.join(work, 'units'), fresh = path.join(work, 'units.new');

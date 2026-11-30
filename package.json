@@ -9,7 +9,8 @@
   "scripts": {
     "generate": "node scripts/gen-webgl.js && node scripts/gen-gl-loader.js",
     "generate:webgpu": "node scripts/gen-webgpu.js",
-    "bench": "node scripts/bench.js"
+    "bench": "node scripts/bench.js",
+    "test:wpt": "node scripts/wpt.js"
   },
   "dependencies": {
     "esbuild": "^0.25.12"

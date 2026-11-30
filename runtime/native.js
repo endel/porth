@@ -281,6 +281,85 @@ export const tcpClose = handle => {
   Porffor.c`porth_tcp_close((int)NUM(handle));`;
 };
 
+// --- webtransport: see platform/porth_wt.zig
+
+// headers: name, NUL, value, NUL... as bytes; hashes: 32-byte certificate fingerprints, end to end;
+// bidiStreams, uniStreams: how many of each the server is expected to have open at once (0 for the default)
+export const wtConnect = (host, port, path, headers, hashes, bidiStreams, uniStreams) => {
+  const headersSize = headers.byteLength, hashCount = hashes.byteLength / 32;
+  let out = -1;
+  Porffor.c`{ char *h = pw_cstr(host), *p = pw_cstr(path); out = porth_wt_connect(h, (int)NUM(port), p, (const uint8_t *)PW_VIEW(headers), (size_t)NUM(headersSize), (const uint8_t *)PW_VIEW(hashes), (size_t)NUM(hashCount), (int)NUM(bidiStreams), (int)NUM(uniStreams)); free(h); free(p); }`;
+  return out;
+};
+
+// the next record's size in view, 0 for none, minus the size it needs when view is too small
+export const wtPoll = (handle, view) => {
+  const capacity = view.byteLength;
+  let out = 0;
+  Porffor.c`out = (f64)porth_wt_poll((int)NUM(handle), (uint8_t *)PW_VIEW(view), (size_t)NUM(capacity));`;
+  return out;
+};
+
+export const wtOpen = (handle, bidirectional) => {
+  const flag = bidirectional ? 1 : 0;
+  let out = -1;
+  Porffor.c`out = porth_wt_open((int)NUM(handle), (int)NUM(flag));`;
+  return out;
+};
+
+// bytes taken from view[offset..], 0 while flow control has no room, -1 once the stream is gone
+export const wtSend = (handle, stream, view, offset) => {
+  const size = view.byteLength - offset;
+  let out = 0;
+  Porffor.c`out = (f64)porth_wt_send((int)NUM(handle), NUM(stream), (const uint8_t *)PW_VIEW(view) + (size_t)NUM(offset), (size_t)NUM(size));`;
+  return out;
+};
+
+// how: 0 finish, 1 reset with code, 2 ask the peer to stop sending
+export const wtEnd = (handle, stream, how, code) => {
+  Porffor.c`porth_wt_end((int)NUM(handle), NUM(stream), (int)NUM(how), NUM(code));`;
+};
+
+export const wtDatagram = (handle, view) => {
+  const size = view.byteLength;
+  let out = -1;
+  Porffor.c`out = porth_wt_datagram((int)NUM(handle), (const uint8_t *)PW_VIEW(view), (size_t)NUM(size));`;
+  return out;
+};
+
+export const wtMaxDatagram = handle => {
+  let out = 0;
+  Porffor.c`out = porth_wt_max_datagram((int)NUM(handle));`;
+  return out;
+};
+
+export const wtDatagramOption = (handle, which, value) => {
+  Porffor.c`porth_wt_datagram_option((int)NUM(handle), (int)NUM(which), NUM(value));`;
+};
+
+// out: a Float64Array of 11
+export const wtStats = (handle, out) => {
+  let ok = -1;
+  Porffor.c`ok = porth_wt_stats((int)NUM(handle), (double *)PW_VIEW(out));`;
+  return ok === 0;
+};
+
+export const wtStreamStats = (handle, stream, sending, out) => {
+  const flag = sending ? 1 : 0;
+  let ok = -1;
+  Porffor.c`ok = porth_wt_stream_stats((int)NUM(handle), NUM(stream), (int)NUM(flag), (double *)PW_VIEW(out));`;
+  return ok === 0;
+};
+
+export const wtClose = (handle, code, reason) => {
+  const size = reason.byteLength;
+  Porffor.c`porth_wt_close((int)NUM(handle), NUM(code), (const uint8_t *)PW_VIEW(reason), (size_t)NUM(size));`;
+};
+
+export const wtDestroy = handle => {
+  Porffor.c`porth_wt_destroy((int)NUM(handle));`;
+};
+
 // where porffor's heap arena was mapped (its collector's pointer test assumes the address it asked for)
 export const arenaBase = () => {
   let out = 0;

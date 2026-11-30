@@ -170,6 +170,14 @@ Then by hand with an Xbox or DualSense pad, in a visible window and without `POR
 Low risk. `cursor.exe` under `$env:PORTH_DEBUG=1` prints the keyword it asked for (`pointer`, `crosshair`, `none`, `auto`, `made-up`, `grab`, `text`), half a second in all.
 The shapes themselves were not looked at on macOS either. For a look, set `canvas.style.cursor` from a key handler in a page of your own and try `pointer`, `text`, `none` and `ew-resize`.
 
+## 8. WebTransport
+
+Added on 2026-11-30. The QUIC client is quic-zig's, on libxev: IOCP on Windows, where it has never run under porth. The build links (`mswsock` went in for it).
+Any page that opens a session will do, against a server of your own: `await new WebTransport(url).ready`, then a stream written and read back.
+
+- The session becomes ready, and the echo arrives.
+- `close()` returns the program to idle: nothing keeps polling, and the server sees the close code.
+
 ## Not needed
 
 The same on every platform, so macOS covered them: the page's `navigator` (it used to be porffor's, with only `userAgent`), a refused lock or fullscreen request reporting through its error event instead of rejecting, and the `PORTH_INPUT` verbs' parsing.

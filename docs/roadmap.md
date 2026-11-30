@@ -44,11 +44,12 @@ Selectors stop short of sibling combinators (`+`, `~`), `:is()`, `:has()` and a 
 
 ## 6. Networking
 
-`fetch`, HTTP and WebSocket work.
+`fetch`, HTTP, WebSocket and WebTransport work.
 
 - TLS 1.3 only: a server limited to 1.2 fails the handshake.
 - HTTP/1.1, one request per connection.
 - WebSocket compression is not negotiated.
+- WebTransport, from what its web-platform-tests fail on (`tests/wpt/expectations.json`): the CONNECT request's `:authority` leaves out the port, and only a 200 opens a session, not any 2xx (both quic-zig's); no `exportKeyingMaterial`. Run on macOS only.
 - No WebRTC: no peer-to-peer, no voice.
 - No IndexedDB or Cache API, for games that keep downloaded assets.
 
@@ -58,6 +59,7 @@ Selectors stop short of sibling combinators (`+`, `~`), `:is()`, `:has()` and a 
 - **A window draws with WebGL or WebGPU, not both.** A page that opens one context of each gets `null` for the second.
 - **One canvas is the window.** No second visible canvas; a canvas smaller than the window draws in its corner.
 - **WebGPU objects are never freed by garbage collection** (porffor has no finalizers): a game that makes bind groups or pipelines continuously grows.
+- **One device per adapter.** A page that asks an adapter for a second device gets Dawn's "adapter is consumed" error: two three.js example pages (`webgpu_camera_logarithmicdepthbuffer`, `webgpu_centroid_sampling`) stop on it.
 - **The window is opaque**, whatever `alpha` or `alphaMode` asks for.
 
 ## 8. Shipping

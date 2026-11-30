@@ -8,6 +8,10 @@ const sys = quic.sys;
 const tls_client = quic.tls_client;
 const posix = std.posix;
 
+comptime {
+    _ = @import("porth_wt.zig"); // its exports ride in this object
+}
+
 const gpa = std.heap.c_allocator;
 const max_sockets = 64;
 const max_addresses = 8;

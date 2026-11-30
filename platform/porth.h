@@ -106,6 +106,30 @@ long porth_tcp_send(int handle, const uint8_t *bytes, size_t size);
 long porth_tcp_recv(int handle, uint8_t *buffer, size_t capacity);
 void porth_tcp_close(int handle);
 
+/**
+ * WebTransport sessions (platform/porth_wt.zig), one QUIC connection each. porth_wt_connect returns a handle, or -1
+ * when the host cannot be resolved: headers is name, NUL, value, NUL... for the CONNECT request, hashes hash_count
+ * SHA-256 certificate fingerprints to accept in place of the trust store, bidi_streams and uni_streams how many
+ * streams the server may have open at once when more than the default. porth_wt_poll moves the connection along
+ * and copies the next record of what happened into buffer: its size, 0 for none, or minus the size it needs.
+ */
+int porth_wt_connect(const char *host, int port, const char *path, const uint8_t *headers, size_t headers_size, const uint8_t *hashes, size_t hash_count, int bidi_streams, int uni_streams);
+long porth_wt_poll(int handle, uint8_t *buffer, size_t capacity);
+/** The new stream's id, or -1. */
+double porth_wt_open(int handle, int bidirectional);
+/** Bytes taken (0 while flow control has no room), or -1 once the stream is gone. */
+long porth_wt_send(int handle, double stream, const uint8_t *bytes, size_t size);
+/** how: 0 finishes the sending side, 1 resets it with code, 2 asks the peer to stop sending, with code. */
+void porth_wt_end(int handle, double stream, int how, double code);
+int porth_wt_datagram(int handle, const uint8_t *bytes, size_t size);
+double porth_wt_max_datagram(int handle);
+/** which: 0, 1 the incoming and outgoing max age in ms; 2, 3 the incoming and outgoing high water marks. */
+void porth_wt_datagram_option(int handle, int which, double value);
+int porth_wt_stats(int handle, double *out);
+int porth_wt_stream_stats(int handle, double stream, int sending, double *out);
+void porth_wt_close(int handle, double code, const uint8_t *reason, size_t size);
+void porth_wt_destroy(int handle);
+
 /** Like porth_decode, from encoded bytes in memory. */
 int porth_decode_memory(const uint8_t *bytes, size_t size);
 /** Decodes an image file to straight-alpha RGBA8, row 0 at the top. The pixels stay valid until the next call. */

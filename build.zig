@@ -56,6 +56,8 @@ pub fn build(b: *std.Build) void {
         mod.addCSourceFiles(.{ .root = b.path("platform/win32"), .files = &.{ "porth_win32.c", "porth_profile.c" }, .flags = &.{"-O2"} });
         mod.linkSystemLibrary("advapi32", .{});
         mod.linkSystemLibrary("ws2_32", .{});
+        // AcceptEx, which the QUIC client's event loop (libxev) names
+        mod.linkSystemLibrary("mswsock", .{});
         // the certificate store and random source quic-zig's TLS reads
         mod.linkSystemLibrary("crypt32", .{});
         mod.linkSystemLibrary("bcrypt", .{});

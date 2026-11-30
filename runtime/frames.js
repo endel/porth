@@ -17,6 +17,8 @@ let frameQueue = [], nextFrameHandle = 1, presented = 0;
 let frameInterval = 1000 / 60, frameDue = 0;
 const cancelledFrames = new Set();
 const uncaught = !!process.env.PORTH_UNCAUGHT;
+// reported, and the program goes on: a browser doesn't close the tab over a promise nobody caught
+if (!uncaught) process.on('unhandledRejection', reason => console.error('Uncaught (in promise)', reason));
 
 // PORTH_MAX_FPS=30 caps frames below the display's rate; PORTH_MAX_FPS=0 lifts the cap, to measure headroom
 // PORTH_BENCH=1200 measures that many frames and exits: no cap, and the page's clock steps 1/60 s a frame

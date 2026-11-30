@@ -4,6 +4,13 @@
 import { DOMParser } from './xml.js';
 import { decodeImageBytes, randomFill, touchPoints } from './native.js';
 import { createObjectURL, revokeObjectURL, readUrl, isRemote } from './resources.js';
+import { ReadableStream as ByteStream, collectBytes } from './streams.js';
+
+// the legacy codes, where the DOMException at hand has none
+if (DOMException.INVALID_STATE_ERR === undefined) {
+  const codes = { INDEX_SIZE_ERR: 1, HIERARCHY_REQUEST_ERR: 3, WRONG_DOCUMENT_ERR: 4, INVALID_CHARACTER_ERR: 5, NO_MODIFICATION_ALLOWED_ERR: 7, NOT_FOUND_ERR: 8, NOT_SUPPORTED_ERR: 9, INUSE_ATTRIBUTE_ERR: 10, INVALID_STATE_ERR: 11, SYNTAX_ERR: 12, INVALID_MODIFICATION_ERR: 13, NAMESPACE_ERR: 14, INVALID_ACCESS_ERR: 15, TYPE_MISMATCH_ERR: 17, SECURITY_ERR: 18, NETWORK_ERR: 19, ABORT_ERR: 20, URL_MISMATCH_ERR: 21, QUOTA_EXCEEDED_ERR: 22, TIMEOUT_ERR: 23, INVALID_NODE_TYPE_ERR: 24, DATA_CLONE_ERR: 25 };
+  for (const name in codes) DOMException[name] = codes[name];
+}
 import { httpRequest } from './net.js';
 import { getGamepads } from './gamepads.js';
 import './storage.js';
@@ -38,71 +45,10 @@ const contentTypes = {
 };
 const contentType = url => contentTypes[/\.([a-z0-9]+)(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase()] ?? 'application/octet-stream';
 
-// a queue of chunks: what fetch bodies and `new Response(stream)` need, no backpressure or byob readers
-class ByteStream {
-  constructor(source = {}) {
-    this._chunks = [];
-    this._waiting = [];
-    this._closed = false;
-    this._error = null;
-    this.locked = false;
-    this._source = source;
-    const controller = {
-      enqueue: chunk => { this._chunks.push(chunk); this._settle(); },
-      close: () => { this._closed = true; this._settle(); },
-      error: err => { this._error = err ?? new Error('stream errored'); this._closed = true; this._settle(); },
-      desiredSize: 1,
-    };
-    this._controller = controller;
-    if (typeof source.start === 'function') source.start(controller);
-  }
-  _settle() {
-    while (this._waiting.length > 0 && (this._chunks.length > 0 || this._closed)) {
-      const [ resolve, reject ] = this._waiting.shift();
-      if (this._chunks.length > 0) resolve({ done: false, value: this._chunks.shift() });
-      else if (this._error) reject(this._error);
-      else resolve({ done: true, value: undefined });
-    }
-  }
-  _read() {
-    return new Promise((resolve, reject) => {
-      this._waiting.push([ resolve, reject ]);
-      if (this._chunks.length === 0 && !this._closed && typeof this._source.pull === 'function') this._source.pull(this._controller);
-      this._settle();
-    });
-  }
-  getReader() {
-    this.locked = true;
-    return {
-      read: () => this._read(),
-      releaseLock: () => { this.locked = false; },
-      cancel: () => { this._closed = true; this._chunks.length = 0; this._settle(); return Promise.resolve(); },
-      closed: Promise.resolve(),
-    };
-  }
-  cancel() { return this.getReader().cancel(); }
-  // every chunk, joined
-  async _collect() {
-    const parts = [];
-    let size = 0;
-    for (;;) {
-      const { done, value } = await this._read();
-      if (done) break;
-      const bytes = value instanceof Uint8Array ? value : new Uint8Array(value.buffer ?? value);
-      parts.push(bytes);
-      size += bytes.length;
-    }
-    const all = new Uint8Array(size);
-    let at = 0;
-    for (const part of parts) { all.set(part, at); at += part.length; }
-    return all;
-  }
-}
-
 class FetchResponse {
   constructor(body, init = {}) {
     // a stream's bytes arrive later: readers wait on _ready
-    this._ready = body instanceof ByteStream ? body._collect().then(bytes => { this._bytes = bytes; }) : null;
+    this._ready = body instanceof ByteStream ? collectBytes(body).then(bytes => { this._bytes = bytes; }) : null;
     this._bytes = body == null || this._ready ? new Uint8Array(0) : typeof body === 'string' ? new TextEncoder().encode(body) :
       body instanceof Uint8Array ? body : new Uint8Array(body.buffer ?? body);
     this.status = init.status ?? 200;
@@ -179,7 +125,6 @@ globalThis.__porth_fetch = fetchLocal;
 globalThis.__porth_Headers = FetchHeaders;
 globalThis.__porth_Request = FetchRequest;
 globalThis.__porth_Response = FetchResponse;
-globalThis.__porth_ReadableStream = ByteStream;
 globalThis['fetch'] = fetchLocal;
 globalThis['Headers'] = FetchHeaders;
 globalThis['Request'] = FetchRequest;
