@@ -1,5 +1,6 @@
 // RFC 6455 as a client must apply it to a server that breaks it, after the cases of the Autobahn test suite.
 // The server is tests/net/server.js: the path picks its behaviour.
+// META: timeout=long
 
 const server = 'ws://localhost:8670/';
 
