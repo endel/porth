@@ -1,6 +1,9 @@
 #include "porth.h"
 #include "porth_window.h"
 #include "porth_audio.h"
+#ifdef PORTH_XR
+#include "porth_xr_gl.h"
+#endif
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
@@ -172,7 +175,12 @@ int porth_open(const char *title, double w, double h, int antialias) {
 #if defined(__APPLE__) && !PORTH_MOBILE
   find_angle();
   const char *backend = getenv("PORTH_ANGLE");
-  if (backend && !strcmp(backend, "metal")) {
+  int metal = backend && !strcmp(backend, "metal");
+#ifdef PORTH_XR
+  // a headset's images are Metal textures: with one to be had, the window draws with Metal too
+  if (!backend && porth_xr_gl_available()) metal = 1;
+#endif
+  if (metal) {
     SDL_GL_SetAttribute(SDL_GL_EGL_PLATFORM, 0x3202); // EGL_PLATFORM_ANGLE_ANGLE
     SDL_EGL_SetAttributeCallbacks(angle_platform, NULL, NULL, NULL);
   }

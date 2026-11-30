@@ -27,7 +27,7 @@ PORTH_URL='http://localhost:2567/?name=Mac' ./out/net   # the page's address: it
 - Xcode, for iOS only
 - `git submodule update --init` for `vendor/porffor`, and `npm install` (esbuild)
 
-SDL3, plutovg, ada, [quic-zig](https://github.com/endel/quic-zig) (sockets and TLS) and wasmz (only for programs using WebAssembly) are fetched by zig; stb_image, stb_vorbis, dr_mp3 and dr_wav are in `platform/vendor`; ANGLE, the SDL3 iOS framework and Dawn (only for programs using WebGPU) are downloaded into `~/.cache/porth` on first use.
+SDL3, plutovg, ada, [quic-zig](https://github.com/endel/quic-zig) (sockets and TLS) and wasmz (only for programs using WebAssembly) are fetched by zig; stb_image, stb_vorbis, dr_mp3 and dr_wav are in `platform/vendor`; ANGLE, the SDL3 iOS framework, Dawn (only for programs using WebGPU) and Khronos's OpenXR SDK (only for programs using WebXR) are downloaded into `~/.cache/porth` on first use.
 
 ## Status
 
@@ -44,7 +44,7 @@ On a connected iPhone or iPad: `porth build game.ts --target ios --sign "Apple D
 
 On macOS, `--app` builds `game.app` instead of a bare executable: ANGLE in `Contents/Frameworks`, the `--assets` files and imported assets in `Contents/Resources`, signed ad-hoc or with `--sign "Developer ID Application: You"`. `--icon icon.png` (square, 1024px for a sharp one) gives the app its icon, and a Windows executable its own. `--name` is the name the Finder shows, `--bundle-id` its identifier. It opens on the Mac that built it; an app for other Macs still needs the hardened runtime and notarization, and runs on the building Mac's macOS version or newer.
 
-Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into an app bundle), `--app`, `--icon`, `--bundle-id`, `--sign`, `--profile`, `--device`, `--webgpu` and `--no-webgpu`.
+Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into an app bundle), `--app`, `--icon`, `--bundle-id`, `--sign`, `--profile`, `--device`, `--webgpu` and `--no-webgpu`, `--xr` and `--no-xr`.
 
 For finding faults: `--debug` names the function in runtime errors and keeps symbols (with `--release` too), `--porffor=<flag>` passes a flag to the compiler, `PORTH_PORFFOR=<checkout>` compiles with another porffor than the pinned one, and `--no-gc`, `--full-gc` and `--keep-pages` change the collector (off, full collections only, never return pages) to tell its faults from a program's.
 
@@ -82,6 +82,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - `runtime/webgpu.js`: `navigator.gpu` and the `GPU*` objects over Dawn, in programs that use them. `webgpu-enums.js` is generated from Dawn's `webgpu.h` (`npm run generate:webgpu`).
 - `runtime/preludes/`: settings a library needs before the page runs. `pixi.js` selects pixi's no-eval build and supplies functions for uniform parsers that libraries give as code.
 - `platform/porth.c`: window, GLES context, events and image decoding over SDL3. `porth_gl.*` resolves GLES at runtime, so no target links a GL library. `porth_canvas.c` draws the 2d canvas with plutovg; `porth_net.zig` is non-blocking TCP, under quic-zig's TLS 1.3 client for `https:` and `wss:`, with certificates checked against the system's roots; `porth_wt.zig` is WebTransport, one quic-zig QUIC connection per session; `porth_audio.c` mixes the Web Audio graph on SDL's audio thread.
+- `platform/porth_xr.zig`: WebXR's session, spaces and frame loop over OpenXR, behind `porth_xr.h`. It names no graphics API and nothing of porth's; `porth_xr_gl.c` is its host for a WebGL context, and `runtime/xr.js` the page's side.
 - `platform/porth_gpu.c`: the WebGPU device, the window's surface and the readers of the descriptors `runtime/webgpu.js` flattens into numbers. `porth_window.h` is how it takes the window from `porth.c`.
 - `platform/porth_mem.c`: keeps porffor's heap arena on a 4GB boundary. Its collector tells heap pointers by their low 32 bits and only hints at the address; a displaced arena (about one launch in seven of a windowed program on macOS) loses live objects.
 - `platform/win32/`: the POSIX surface porffor's C runtime expects, for Windows, and the `PORTH_PROFILE` sampler.
@@ -120,6 +121,28 @@ A program that names `navigator.gpu` gets [Dawn](https://dawn.googlesource.com/d
 
 Measured on an M1 Pro, 4000 cubes with a draw call each (`examples/webgpu-cubes`, `--release`, `PORTH_BENCH`): three.js's `WebGPURenderer` takes 86 ms a frame on WebGPU and 297 ms on its WebGL2 fallback, and `WebGLRenderer` draws the same scene in 35 ms. The time is three's own script, which does more per object in the newer renderer, not the GPU API under it: use WebGPU for what only it does (compute, storage buffers), not to make a `WebGLRenderer` scene faster.
 
+## WebXR
+
+A program that names `navigator.xr` gets [OpenXR](https://www.khronos.org/openxr/)'s loader compiled into the executable (`--no-xr` leaves it out), on macOS only so far. With an OpenXR runtime installed and a headset answering, `immersive-vr` sessions work: the page draws both eyes into an `XRWebGLLayer`'s framebuffer and porth copies it into the headset's image each frame. Without one, `isSessionSupported` says no and the program is what it was. `examples/checks/xr.js` uses the API directly, `examples/xr-cubes` through three.js's `renderer.xr`.
+
+What a session has: `requestReferenceSpace` for `viewer`, `local`, `local-floor` and `unbounded` (and `getOffsetReferenceSpace`), `XRFrame.getViewerPose` and `getPose` between reference spaces, `XRWebGLLayer` with `antialias`, `updateRenderState` (`baseLayer`, `depthNear`, `depthFar`), `requestAnimationFrame` at the headset's rate, `end()`, and the `end` and `visibilitychange` events. `inputSources` is empty: no controllers or hands yet. What is left is in [docs/roadmap.md](docs/roadmap.md).
+
+- The window draws through ANGLE's Metal backend whenever a headset is found as it opens (the headset's images are Metal textures), and through Apple's OpenGL as usual when none is.
+- Nothing draws a page's "Enter VR" button, so a program asks for its session outright, without the click a browser insists on.
+- The window shows nothing while a session runs.
+
+No headset has run this: it was developed against [Meta's XR Simulator](https://github.com/Oculus-VR/homebrew-repo/blob/main/meta-xr-simulator.md) (Apple silicon, a developer preview), which is an OpenXR runtime with a window in place of the headset. Unpacked anywhere, a program is pointed at it without installing it system-wide:
+
+```sh
+XR_RUNTIME_JSON=<simulator>/meta_openxr_simulator.json ./xr-cubes
+```
+
+The simulator tries to upload usage analytics to Meta on every run, its consent dialog still unanswered (the dialog is about sending more). To keep a run to this machine:
+
+```sh
+XR_RUNTIME_JSON=... sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))' ./xr-cubes
+```
+
 ## Browser API parity
 
 What a page finds when it runs natively, as of 2026-11-28. "Works" was run on macOS; "inert" is there so a page that names it keeps going, and does nothing; "missing" is `undefined`. The list of names comes from a probe page built with porth, not from reading the runtime. What is missing and worth adding is ordered in [docs/roadmap.md](docs/roadmap.md).
@@ -139,7 +162,7 @@ What a page finds when it runs natively, as of 2026-11-28. "Works" was run on ma
 
 Present from porffor's runtime and not exercised by porth's own checks: `URL`, `URLSearchParams`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`, `AbortController`, `EventTarget`, `Event`, `CustomEvent`, `DOMException`, `WritableStream`, `TransformStream`, `SharedArrayBuffer`, `Atomics`.
 
-`navigator` has `userAgent` (`Mozilla/5.0 (<platform>) porth`), `platform`, `language`, `languages`, `onLine`, `hardwareConcurrency`, `maxTouchPoints` (0), `deviceMemory`, `getGamepads`, and `gpu` in a WebGPU program. Nothing else: no `mediaDevices`, `serviceWorker`, `permissions`, `wakeLock`, `share`, `geolocation` or `xr`.
+`navigator` has `userAgent` (`Mozilla/5.0 (<platform>) porth`), `platform`, `language`, `languages`, `onLine`, `hardwareConcurrency`, `maxTouchPoints` (0), `deviceMemory`, `getGamepads`, `gpu` in a WebGPU program, and `xr` in a WebXR one (see [WebXR](#webxr)). Nothing else: no `mediaDevices`, `serviceWorker`, `permissions`, `wakeLock`, `share` or `geolocation`.
 
 Where it differs from a browser in ways a page can trip on:
 

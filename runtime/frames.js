@@ -68,6 +68,10 @@ const start = () => {
   setTimeout(tick, 0);
 };
 
+// a layer with frames of its own: runtime/xr.js sets `xr`, called once a tick, true while a headset paces the loop
+export const frameHooks = { xr: null };
+export const wakeLoop = start;
+
 globalThis.requestAnimationFrame = callback => {
   const handle = nextFrameHandle++;
   frameQueue.push([ handle, callback ]);
@@ -338,6 +342,9 @@ const tick = () => {
     }
   }
 
+  // a headset's session has its frames whatever the window shows, and at its own rate
+  const immersive = frameHooks.xr !== null && frameHooks.xr();
+
   // a hidden window gets no frames, like a background tab
   if (frameQueue.length === 0 || !visible) {
     if (surface === null && frameQueue.length === 0) {
@@ -360,7 +367,8 @@ const tick = () => {
       }
       shownDraws = draws;
     }
-    setTimeout(tick, frameQueue.length === 0 ? 8 : 100);
+    if (immersive) setImmediate(tick);
+      else setTimeout(tick, frameQueue.length === 0 ? 8 : 100);
     return;
   }
 
@@ -453,7 +461,7 @@ const tick = () => {
   // little late would otherwise push back every frame after it. One that fell a whole interval behind starts the count again
   const after = performance.now();
   frameDue = frameDue + frameInterval > after - frameInterval ? frameDue + frameInterval : after;
-  if (frameDue - after > 1) setTimeout(tick, frameDue - after);
+  if (!immersive && frameDue - after > 1) setTimeout(tick, frameDue - after);
     else setImmediate(tick);
 };
 

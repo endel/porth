@@ -24,6 +24,7 @@ pub fn build(b: *std.Build) void {
     const wasm = b.option(bool, "wasm", "Link wasmz, the interpreter behind the page's WebAssembly") orelse false;
     const resources = b.option([]const u8, "resources", "Resource script compiled into a Windows executable: its icon");
     const dawn = b.option([]const u8, "dawn", "Directory of a Dawn build (include/, lib/libwebgpu_dawn.a): links WebGPU");
+    const openxr = b.option([]const u8, "openxr", "Directory of Khronos's OpenXR-SDK (include/, src/loader): links WebXR");
 
     // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
     const ios = os == .ios;
@@ -125,7 +126,11 @@ pub fn build(b: *std.Build) void {
     // the name is which directory the program's saved data goes in
     mod.addCSourceFile(.{
         .file = b.path("platform/porth.c"),
-        .flags = std.mem.concat(b.allocator, []const u8, &.{ platform_flags, &.{b.fmt("-DPORTH_NAME=\"{s}\"", .{name})} }) catch @panic("OOM"),
+        .flags = std.mem.concat(b.allocator, []const u8, &.{
+            platform_flags,
+            &.{b.fmt("-DPORTH_NAME=\"{s}\"", .{name})},
+            if (openxr != null) &.{"-DPORTH_XR"} else &.{},
+        }) catch @panic("OOM"),
     });
     // sockets and TLS: quic-zig's, behind the handles in porth_net.zig
     const quic = b.dependency("quic", .{ .target = target, .optimize = .fast });
@@ -148,8 +153,8 @@ pub fn build(b: *std.Build) void {
     mod.addCSourceFiles(.{
         .root = plutovg.path("source"),
         .files = &.{
-            "plutovg-blend.c",    "plutovg-canvas.c", "plutovg-font.c",  "plutovg-ft-math.c",   "plutovg-ft-raster.c", "plutovg-ft-stroker.c",
-            "plutovg-matrix.c",   "plutovg-paint.c",  "plutovg-path.c",  "plutovg-rasterize.c", "plutovg-surface.c",
+            "plutovg-blend.c",  "plutovg-canvas.c", "plutovg-font.c", "plutovg-ft-math.c",   "plutovg-ft-raster.c", "plutovg-ft-stroker.c",
+            "plutovg-matrix.c", "plutovg-paint.c",  "plutovg-path.c", "plutovg-rasterize.c", "plutovg-surface.c",
         },
         .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
@@ -221,6 +226,60 @@ pub fn build(b: *std.Build) void {
         mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ dir, "lib/libwebgpu_dawn.a" }) });
         if (os == .macos) {
             for ([_][]const u8{ "Metal", "QuartzCore", "IOSurface", "IOKit", "Foundation", "Cocoa" }) |framework| mod.linkFramework(framework, .{});
+        }
+    }
+
+    // WebXR: runtime/xr.js calls platform/porth_xr.zig, which reaches the system's OpenXR runtime through Khronos's
+    // loader, built here from its source
+    if (openxr) |dir| {
+        const include: std.Build.LazyPath = .{ .cwd_relative = b.pathJoin(&.{ dir, "include" }) };
+        const header = b.addTranslateC(.{
+            .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ dir, "include/openxr/openxr.h" }) },
+            .target = target,
+            .optimize = .fast,
+        });
+        mod.addObject(b.addObject(.{
+            .name = "porth_xr",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("platform/porth_xr.zig"),
+                .target = target,
+                .optimize = .fast,
+                .link_libc = true,
+                .strip = release and !symbols,
+                .imports = &.{.{ .name = "openxr", .module = header.createModule() }},
+            }),
+        }));
+        mod.addIncludePath(include);
+        mod.addCSourceFile(.{
+            .file = b.path("platform/porth_xr_gl.c"),
+            .flags = std.mem.concat(b.allocator, []const u8, &.{ platform_flags, &.{b.fmt("-DPORTH_NAME=\"{s}\"", .{name})} }) catch @panic("OOM"),
+        });
+        const loader_os: []const u8 = switch (os) {
+            .macos => "-DXR_OS_APPLE",
+            .windows => "-DXR_OS_WINDOWS",
+            else => "-DXR_OS_LINUX",
+        };
+        mod.addCSourceFiles(.{
+            .root = .{ .cwd_relative = b.pathJoin(&.{ dir, "src" }) },
+            .files = &.{
+                "loader/android_utilities.cpp",                  "loader/api_layer_interface.cpp",                "loader/loader_core.cpp",
+                "loader/loader_init_data.cpp",                   "loader/loader_instance.cpp",                    "loader/loader_logger.cpp",
+                "loader/loader_logger_recorders.cpp",            "loader/loader_properties.cpp",                  "loader/manifest_file.cpp",
+                "loader/runtime_interface.cpp",                  "loader/xr_generated_loader.cpp",                "common/filesystem_utils.cpp",
+                "common/object_info.cpp",                        "external/jsoncpp/src/lib_json/json_reader.cpp", "external/jsoncpp/src/lib_json/json_value.cpp",
+                "external/jsoncpp/src/lib_json/json_writer.cpp",
+            },
+            .flags = &.{
+                "-std=c++17",                                    "-O2",                                                  "-w",                                                                     "-fno-rtti", "-ffunction-sections", "-fdata-sections", loader_os,
+                b.fmt("-I{s}", .{b.pathJoin(&.{ dir, "src" })}), b.fmt("-I{s}", .{b.pathJoin(&.{ dir, "src/common" })}), b.fmt("-I{s}", .{b.pathJoin(&.{ dir, "src/external/jsoncpp/include" })}),
+            },
+        });
+        mod.addCSourceFile(.{
+            .file = .{ .cwd_relative = b.pathJoin(&.{ dir, "src/xr_generated_dispatch_table_core.c" }) },
+            .flags = &.{ "-O2", "-w", "-ffunction-sections", "-fdata-sections", loader_os },
+        });
+        if (os == .macos) {
+            for ([_][]const u8{ "Metal", "Foundation" }) |framework| mod.linkFramework(framework, .{});
         }
     }
 
