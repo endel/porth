@@ -6,11 +6,20 @@
 #ifndef _WIN32
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 
 void *porth_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
-  void *got = mmap(addr, length, prot, flags, fd, offset);
   const uintptr_t boundary = 1ull << 32;
+  // PORTH_ARENA=hint leaves the arena wherever the system puts it, PORTH_ARENA=0x400010000 asks for that address:
+  // both to reproduce what a displaced arena does
+  const char *mode = getenv("PORTH_ARENA");
+  if (mode && addr != NULL && ((uintptr_t)addr & (boundary - 1)) == 0 && length >= boundary) {
+    if (strcmp(mode, "hint") == 0) return mmap(addr, length, prot, flags, fd, offset);
+    return mmap((void *)(uintptr_t)strtoull(mode, NULL, 16), length, prot, flags, fd, offset);
+  }
+  void *got = mmap(addr, length, prot, flags, fd, offset);
   if (addr == NULL || (flags & MAP_FIXED) || got == addr || got == MAP_FAILED || ((uintptr_t)addr & (boundary - 1)) != 0) return got;
 
   munmap(got, length);

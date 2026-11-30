@@ -21,6 +21,9 @@ pub fn build(b: *std.Build) void {
     const unit_objects = b.option([]const u8, "unit-objects", "Directory of prebuilt objects for the units, instead of compiling them");
     const sdk = b.option([]const u8, "sdk", "Apple SDK to compile against (iOS)");
     const main_unit = b.option([]const u8, "main-unit", "The unit defining main, renamed where the platform owns it (iOS)");
+    const wasm = b.option(bool, "wasm", "Link wasmz, the interpreter behind the page's WebAssembly") orelse false;
+    const resources = b.option([]const u8, "resources", "Resource script compiled into a Windows executable: its icon");
+    const dawn = b.option([]const u8, "dawn", "Directory of a Dawn build (include/, lib/libwebgpu_dawn.a): links WebGPU");
 
     // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
     const ios = os == .ios;
@@ -56,6 +59,9 @@ pub fn build(b: *std.Build) void {
         // the certificate store and random source quic-zig's TLS reads
         mod.linkSystemLibrary("crypt32", .{});
         mod.linkSystemLibrary("bcrypt", .{});
+        // a game, not a console program: no console window opens with it (porth_win32.c writes to the terminal it was started from)
+        artifact.subsystem = .windows;
+        if (resources) |file| mod.addWin32ResourceFile(.{ .file = .{ .cwd_relative = file } });
     }
     if (os != .windows) {
         // the runtime's heap arena must start on a 4GB boundary: see platform/porth_mem.c
@@ -108,10 +114,16 @@ pub fn build(b: *std.Build) void {
     // headers only: porf.h includes these whenever the node runtime is in the program
     mod.addIncludePath(b.path("platform/include/stub"));
 
+    const platform_flags: []const []const u8 = &.{ "-O2", "-ffunction-sections", "-fdata-sections" };
     mod.addCSourceFiles(.{
         .root = b.path("platform"),
-        .files = &.{ "porth.c", "porth_gl.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c" },
-        .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+        .files = &.{ "porth_gl.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c" },
+        .flags = platform_flags,
+    });
+    // the name is which directory the program's saved data goes in
+    mod.addCSourceFile(.{
+        .file = b.path("platform/porth.c"),
+        .flags = std.mem.concat(b.allocator, []const u8, &.{ platform_flags, &.{b.fmt("-DPORTH_NAME=\"{s}\"", .{name})} }) catch @panic("OOM"),
     });
     // sockets and TLS: quic-zig's, behind the handles in porth_net.zig
     const quic = b.dependency("quic", .{ .target = target, .optimize = .fast });
@@ -139,6 +151,76 @@ pub fn build(b: *std.Build) void {
         },
         .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
+
+    // WebAssembly: runtime/wasm.js calls wasmz's C API. Its package exports the interpreter's module but not the
+    // C API's, so the module graph of its build.zig is repeated here, against the pinned commit.
+    if (wasm) {
+        if (b.lazyDependency("wasmz", .{})) |dep| {
+            const options = b.addOptions();
+            options.addOption(bool, "profiling", false);
+            const payload = b.createModule(.{ .root_source_file = dep.path("src/parser/payload.zig"), .target = target, .optimize = .fast });
+            const parser = b.createModule(.{
+                .root_source_file = dep.path("src/parser/root.zig"),
+                .target = target,
+                .optimize = .fast,
+                .imports = &.{.{ .name = "payload", .module = payload }},
+            });
+            const core = b.createModule(.{
+                .root_source_file = dep.path("src/core/root.zig"),
+                .target = target,
+                .optimize = .fast,
+                .imports = &.{.{ .name = "payload", .module = payload }},
+            });
+            const zigrc = b.createModule(.{ .root_source_file = dep.path("src/libs/zigrc/root.zig"), .target = target, .optimize = .fast });
+            const interpreter = b.createModule(.{
+                .root_source_file = dep.path("src/root.zig"),
+                .target = target,
+                .optimize = .fast,
+                .imports = &.{
+                    .{ .name = "zigrc", .module = zigrc },
+                    .{ .name = "parser", .module = parser },
+                    .{ .name = "payload", .module = payload },
+                    .{ .name = "core", .module = core },
+                    .{ .name = "build_options", .module = options.createModule() },
+                },
+            });
+            const wasi = b.createModule(.{
+                .root_source_file = dep.path("src/wasi/root.zig"),
+                .target = target,
+                .optimize = .fast,
+                .imports = &.{
+                    .{ .name = "core", .module = core },
+                    .{ .name = "wasmz", .module = interpreter },
+                    .{ .name = "build_options", .module = options.createModule() },
+                },
+            });
+            mod.addObject(b.addObject(.{
+                .name = "wasmz",
+                .root_module = b.createModule(.{
+                    .root_source_file = dep.path("src/capi.zig"),
+                    .target = target,
+                    .optimize = .fast,
+                    .link_libc = true,
+                    .strip = release and !symbols,
+                    .imports = &.{ .{ .name = "wasmz", .module = interpreter }, .{ .name = "wasi", .module = wasi } },
+                }),
+            }));
+            mod.addIncludePath(b.path("platform/vendor"));
+        }
+    }
+
+    // WebGPU: runtime/webgpu.js calls Dawn through platform/porth_gpu.c
+    if (dawn) |dir| {
+        mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ dir, "include" }) });
+        mod.addCSourceFile(.{
+            .file = b.path("platform/porth_gpu.c"),
+            .flags = if (release) &.{ "-O2", "-ffunction-sections", "-fdata-sections", "-DPORTH_GPU_FAST" } else &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+        });
+        mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ dir, "lib/libwebgpu_dawn.a" }) });
+        if (os == .macos) {
+            for ([_][]const u8{ "Metal", "QuartzCore", "IOSurface", "IOKit", "Foundation", "Cocoa" }) |framework| mod.linkFramework(framework, .{});
+        }
+    }
 
     if (stubs) |file| mod.addCSourceFile(.{ .file = .{ .cwd_relative = file }, .flags = &.{"-O1"} });
 

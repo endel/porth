@@ -1,0 +1,126 @@
+// innerHTML and its kin: the tree they build and the markup read back. Prints one line per check, then a count.
+let failed = 0;
+const check = (name, got, want) => {
+  const ok = got === want;
+  if (!ok) failed++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`);
+};
+
+const box = document.createElement('div');
+document.body.appendChild(box);
+
+box.innerHTML = `
+<span class="tabs"></span>
+<span class="text">
+	<span class="fps counter" data-unit-name="fps">-</span>
+</span>
+<span class="icon"><svg viewBox="0 0 24 24" class="a b"><path d="M0 0h24"/><path d="M9 17h2" /></svg></span>`;
+check('children skip text', box.children.length, 3);
+check('childNodes keep it', box.childNodes.length, 6);
+check('class selector', box.querySelector('.fps.counter').textContent, '-');
+check('descendant selector', box.querySelector('.text .counter') !== null, true);
+check('child selector misses a grandchild', box.querySelector('div > .counter'), null);
+check('child selector', box.querySelector('.text > .counter') !== null, true);
+check('style is there', typeof box.querySelector('.fps').style, 'object');
+check('dataset', box.querySelector('.fps').dataset.unitName, 'fps');
+check('svg attribute case', box.querySelector('svg').getAttribute('viewBox'), '0 0 24 24');
+check('svg self-closing', box.querySelectorAll('path').length, 2);
+check('svg siblings', box.querySelector('svg').children.length, 2);
+check('textContent', box.querySelector('.text').textContent.trim(), '-');
+
+const fps = box.querySelector('.fps');
+fps.textContent = 60;
+const node = fps.firstChild;
+fps.textContent = '61';
+check('textContent keeps its text node', fps.firstChild === node && node.data === '61', true);
+fps.textContent = '';
+check('textContent empties', fps.childNodes.length, 0);
+
+box.innerHTML = '<input type="range" min="0" max="10" value="3" disabled><br>a &lt; b &amp; c &#x2715; &nbsp;&bogus; <b style="color: red; margin-top:2px">x</b>';
+const input = box.firstChild;
+check('void tag', box.childNodes.length, 4);
+check('reflected value', input.value, '3');
+check('reflected flag', input.disabled, true);
+check('entities', box.childNodes[2].data, 'a < b & c ✕  &bogus; ');
+check('style attribute', box.querySelector('b').style.marginTop, '2px');
+check('innerHTML read back', box.innerHTML, '<input type="range" min="0" max="10" value="3" disabled=""><br>a &lt; b &amp; c ✕  &amp;bogus; <b style="color: red; margin-top:2px">x</b>');
+
+box.innerHTML = '<ul><li>a<li>b</ul><table><tr><td>1<td>2<tr><td>3</table><!-- note --><p>1 < 2</p>';
+check('implied li', box.querySelectorAll('li').length, 2);
+check('implied td', box.querySelector('tr').children.length, 2);
+check('implied tr', box.querySelectorAll('tr').length, 2);
+check('comment', box.childNodes[2].nodeType, 8);
+check('comment not text', box.textContent, 'ab1231 < 2');
+check('bare <', box.querySelector('p').textContent, '1 < 2');
+
+box.innerHTML = '<script type="x-shader/x-vertex">if (a < b && c) {}</script><style>a > b {}</style><textarea>&lt;i&gt;</textarea>';
+check('script text', box.children[0].textContent, 'if (a < b && c) {}');
+check('textarea text', box.children[2].textContent, '<i>');
+check('raw text read back', box.children[0].outerHTML, '<script type="x-shader/x-vertex">if (a < b && c) {}</script>');
+
+box.innerHTML = '<i id="one"></i>';
+const one = box.firstChild;
+one.insertAdjacentHTML('beforebegin', '<a></a>text');
+one.insertAdjacentHTML('afterend', '<b></b>');
+one.insertAdjacentHTML('afterbegin', '<u></u>');
+one.insertAdjacentHTML('beforeend', '<s></s>');
+check('insertAdjacentHTML', box.innerHTML, '<a></a>text<i id="one"><u></u><s></s></i><b></b>');
+one.outerHTML = '<em class="x">y</em>';
+check('outerHTML set', box.innerHTML, '<a></a>text<em class="x">y</em><b></b>');
+check('parent of what it replaced', one.parentNode, null);
+
+const em = box.querySelector('em');
+em.classList.add('z');
+check('classList to className', em.className, 'x z');
+em.className = 'p q';
+check('className to classList', em.classList.contains('q') && !em.classList.contains('x'), true);
+check('class attribute', em.getAttribute('class'), 'p q');
+let names = '';
+for (const name of em.classList) names += name;
+check('classList iterates', names, 'pq');
+check('toggle', em.classList.toggle('q'), false);
+
+em.style.color = 'red';
+const copy = em.cloneNode(true);
+check('clone keeps children', copy.textContent, 'y');
+check('clone keeps class and style', copy.className + copy.style.color, 'pred');
+check('shallow clone', em.cloneNode().childNodes.length, 0);
+check('clone is detached', copy.parentNode, null);
+
+const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+svg.innerHTML = '<linearGradient gradientUnits="userSpaceOnUse"/><path d="M1 1"/>';
+check('svg innerHTML', svg.children.length, 2);
+check('svg innerHTML case', svg.firstChild.getAttribute('gradientUnits'), 'userSpaceOnUse');
+
+const fragment = document.createDocumentFragment();
+fragment.append(document.createElement('a'), 'text');
+box.replaceChildren(fragment);
+check('fragment gives its children', box.childNodes.length, 2);
+check('fragment is emptied', fragment.childNodes.length, 0);
+check('append takes strings', box.lastChild.data, 'text');
+check('parentElement stops at the document', document.documentElement.parentElement, null);
+check('element siblings', box.firstChild.nextElementSibling, null);
+
+box.innerHTML = '<div class="row"><i class="cell" data-kind="big-one"></i><b class="cell on"></b><i class="cell"></i></div><input type="checkbox" checked>';
+const row = box.firstChild;
+check(':first-child', row.querySelector('.cell:first-child'), row.children[0]);
+check(':last-child', row.querySelector('.cell:last-child'), row.children[2]);
+check(':nth-child', row.querySelectorAll('.cell:nth-child(odd)').length, 2);
+check(':nth-child(an+b)', row.querySelector(':nth-child(2n)'), row.children[1]);
+check(':last-of-type', row.querySelector('i:last-of-type'), row.children[2]);
+check(':not', row.querySelectorAll('.cell:not(.on)').length, 2);
+check(':checked', box.querySelector('input:checked') !== null, true);
+check('a state nothing tracks', row.querySelector('.cell:hover'), null);
+check('[attr^=]', row.querySelector('[data-kind^="big"]'), row.children[0]);
+check('[attr*=]', row.querySelectorAll('[class*=cell]').length, 3);
+check('*', row.querySelectorAll('*').length, 3);
+check('closest', row.children[1].closest('.row'), row);
+check('matches a list', row.children[1].matches('a, b.on'), true);
+
+let heard = 0;
+box.innerHTML = '<button><span>x</span></button>';
+box.addEventListener('click', () => heard++);
+box.querySelector('span').click();
+check('events bubble from parsed nodes', heard, 1);
+
+console.log(failed === 0 ? 'markup: all passed' : `markup: ${failed} FAILED`);

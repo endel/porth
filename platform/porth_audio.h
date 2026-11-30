@@ -11,6 +11,8 @@ double porth_audio_rate(void);
 double porth_audio_time(void);
 /** Stops or restarts the clock and the device. */
 void porth_audio_suspend(int on);
+/** The system put the app in the background, or brought it back: the device stops meanwhile, whatever the program asks. */
+void porth_audio_background(int on);
 
 /** Decodes Ogg Vorbis, MP3 or WAV bytes into a buffer of one or two channels. Returns its id, 0 when none of them. */
 int porth_audio_buffer_decode(const uint8_t *bytes, size_t size);

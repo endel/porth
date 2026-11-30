@@ -1,0 +1,52 @@
+// In a browser, what PORTH_BENCH does natively: times the page's animation frame callbacks, steps its clock
+// 1/60 s a frame so runs draw the same frames, and posts the figures to scripts/bench.js.
+(() => {
+  const params = new URLSearchParams(location.search);
+  const frames = Number(params.get('frames') ?? 600), warmup = Number(params.get('warmup') ?? 180);
+  const wall = performance.now.bind(performance), raf = requestAnimationFrame.bind(window);
+  let clock = 0, queue = [], scheduled = false, nextHandle = 1, seen = 0, firstFrame = 0, began = 0, done = false;
+  const cancelled = new Set(), script = [];
+  performance.now = () => clock > 0 ? clock : wall();
+
+  const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+  const summary = samples => {
+    const sorted = samples.slice().sort((a, b) => a - b);
+    let sum = 0;
+    for (const x of sorted) sum += x;
+    return { mean: sum / sorted.length, median: percentile(sorted, 0.5), p95: percentile(sorted, 0.95), p99: percentile(sorted, 0.99), worst: sorted[sorted.length - 1] };
+  };
+
+  const run = () => {
+    scheduled = false;
+    clock = clock > 0 ? clock + 1000 / 60 : wall();
+    const callbacks = queue, start = wall();
+    queue = [];
+    for (const [ handle, callback ] of callbacks) if (!cancelled.delete(handle)) callback(clock);
+    const end = wall();
+    seen++;
+    if (seen === 1) firstFrame = end;
+    if (seen === warmup) began = end;
+    if (seen > warmup && !done) {
+      script.push(end - start);
+      if (script.length === frames) {
+        done = true;
+        const gl = document.createElement('canvas').getContext('webgl2'), info = gl && gl.getExtension('WEBGL_debug_renderer_info');
+        fetch('/__result', { method: 'POST', body: JSON.stringify({
+          script: summary(script), frameInterval: (end - began) / frames, firstFrame,
+          width: innerWidth, height: innerHeight, scale: devicePixelRatio, isolated: crossOriginIsolated,
+          renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '', agent: navigator.userAgent,
+        }) });
+      }
+    }
+  };
+  window.requestAnimationFrame = callback => {
+    const handle = nextHandle++;
+    queue.push([ handle, callback ]);
+    if (!scheduled) {
+      scheduled = true;
+      raf(run);
+    }
+    return handle;
+  };
+  window.cancelAnimationFrame = handle => { cancelled.add(handle); };
+})();

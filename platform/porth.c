@@ -1,4 +1,6 @@
 #include "porth.h"
+#include "porth_window.h"
+#include "porth_audio.h"
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
@@ -38,7 +40,9 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #endif
 
 static SDL_Window *window;
-static unsigned default_framebuffer;
+static unsigned default_framebuffer, system_framebuffer;
+// multisampling done here, in the canvas's own buffer, where the system's framebuffer has none
+static int own_samples;
 static SDL_GLContext context;
 static double width, height, scale = 1;
 static int closed;
@@ -66,6 +70,8 @@ static int init(void) {
   SDL_SetMainReady();
   // iOS draws GLES itself; elsewhere it is ANGLE's or the system's EGL
   if (!PORTH_MOBILE) SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
+  // fingers are reported as themselves, and the page's mouse events for a tap are made in the runtime
+  SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 #ifdef _WIN32
   // SDL on Windows picks between WGL and EGL as it starts: left with WGL, every window first loads the desktop OpenGL
   // driver and makes a context with it, only to find the program wanted EGL
@@ -73,6 +79,8 @@ static int init(void) {
 #endif
   done = SDL_Init(SDL_INIT_VIDEO) ? 1 : -1;
   if (done < 0) fprintf(stderr, "porth: SDL_Init failed: %s\n", SDL_GetError());
+  // a system without them still gets its window
+  else if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD) && getenv("PORTH_DEBUG")) fprintf(stderr, "porth: no gamepads: %s\n", SDL_GetError());
   return done > 0;
 }
 
@@ -94,11 +102,13 @@ static double window_units(void) {
   return scale / (density > 0 ? density : 1);
 }
 
+static int hidden;
+
 static void measure(void) {
   int pw = 0, ph = 0;
   SDL_GetWindowSizeInPixels(window, &pw, &ph);
   const float s = SDL_GetWindowDisplayScale(window);
-  scale = s > 0 ? s : 1;
+  scale = s > 0 && !hidden ? s : 1;
   width = pw / scale;
   height = ph / scale;
 }
@@ -123,12 +133,49 @@ static void find_angle(void) {
     return;
   }
 }
+
+// PORTH_ANGLE=metal: ANGLE's Metal backend instead of its default here, Apple's OpenGL
+static SDL_EGLAttrib *angle_platform(void *userdata) {
+  (void)userdata;
+  SDL_EGLAttrib *attribs = SDL_malloc(3 * sizeof(*attribs));
+  if (!attribs) return NULL;
+  attribs[0] = 0x3203; // EGL_PLATFORM_ANGLE_TYPE_ANGLE
+  attribs[1] = 0x3489; // EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE
+  attribs[2] = 0x3038; // EGL_NONE
+  return attribs;
+}
 #endif
 
+static SDL_Window *create_window(const char *title, double w, double h, SDL_WindowFlags api) {
+  const SDL_DisplayID display = SDL_GetPrimaryDisplay();
+  const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(display);
+  const double units = display_scale(display) / (mode && mode->pixel_density > 0 ? mode->pixel_density : 1);
+  // PORTH_HIDDEN=1 never shows the window: unattended runs that only dump frames
+  const char *hidden_env = getenv("PORTH_HIDDEN");
+  hidden = hidden_env && hidden_env[0] && hidden_env[0] != '0';
+  // a hidden window is one pixel per point: it has no backing at its display's density to measure
+  const SDL_WindowFlags flags = api | SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (PORTH_MOBILE ? SDL_WINDOW_FULLSCREEN : 0);
+  return SDL_CreateWindow(title, (int)(w * (hidden ? 1 : units) + 0.5), (int)(h * (hidden ? 1 : units) + 0.5), flags);
+}
+
+static void shown(void) {
+  SDL_SetWindowMinimumSize(window, 160, 120);
+  if (!hidden) {
+    SDL_RaiseWindow(window);
+    stay_awake();
+  }
+  measure();
+}
+
 int porth_open(const char *title, double w, double h, int antialias) {
-  if (!init()) return 0;
+  if (!init() || window) return 0;
 #if defined(__APPLE__) && !PORTH_MOBILE
   find_angle();
+  const char *backend = getenv("PORTH_ANGLE");
+  if (backend && !strcmp(backend, "metal")) {
+    SDL_GL_SetAttribute(SDL_GL_EGL_PLATFORM, 0x3202); // EGL_PLATFORM_ANGLE_ANGLE
+    SDL_EGL_SetAttributeCallbacks(angle_platform, NULL, NULL, NULL);
+  }
 #endif
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -141,16 +188,13 @@ int porth_open(const char *title, double w, double h, int antialias) {
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-  const SDL_DisplayID display = SDL_GetPrimaryDisplay();
-  const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(display);
-  const double units = display_scale(display) / (mode && mode->pixel_density > 0 ? mode->pixel_density : 1);
-  const SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (PORTH_MOBILE ? SDL_WINDOW_FULLSCREEN : 0);
-
   // not every driver has a multisampled config: fall back to none
-  for (int samples = antialias ? 4 : 0; !window; samples = 0) {
+  // a phone's framebuffer is left single-sampled: a canvas at another size than the screen is scaled into it, and nothing can be
+  own_samples = PORTH_MOBILE && antialias ? 4 : 0;
+  for (int samples = antialias && !PORTH_MOBILE ? 4 : 0; !window; samples = 0) {
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, samples ? 1 : 0);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, samples);
-    window = SDL_CreateWindow(title, (int)(w * units + 0.5), (int)(h * units + 0.5), flags);
+    window = create_window(title, w, h, SDL_WINDOW_OPENGL);
     if (window && !(context = SDL_GL_CreateContext(window))) {
       SDL_DestroyWindow(window);
       window = NULL;
@@ -167,18 +211,151 @@ int porth_open(const char *title, double w, double h, int antialias) {
     return 0;
   }
 #if PORTH_MOBILE
-  default_framebuffer = (unsigned)SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_OPENGL_FRAMEBUFFER_NUMBER, 0);
+  system_framebuffer = (unsigned)SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_OPENGL_FRAMEBUFFER_NUMBER, 0);
 #endif
+  default_framebuffer = system_framebuffer;
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
   SDL_GL_SetSwapInterval(1);
-  SDL_SetWindowMinimumSize(window, 160, 120);
-  SDL_RaiseWindow(window);
-  stay_awake();
-  measure();
+  shown();
   return 1;
 }
 
+static const porth_presenter *presenter;
+
+SDL_Window *porth_open_window(const char *title, double w, double h, SDL_WindowFlags api, const porth_presenter *with) {
+  if (!init() || window) return NULL;
+  window = create_window(title, w, h, api);
+  if (!window) {
+    fprintf(stderr, "porth: no window: %s\n", SDL_GetError());
+    return NULL;
+  }
+  presenter = with;
+  shown();
+  return window;
+}
+
 unsigned porth_default_framebuffer(void) { return default_framebuffer; }
+
+// --- the canvas's drawing buffer, when it isn't the window's: another size (a page drawing below the screen's
+// density), or antialiased where the window's cannot be. Shown by scaling it into the window, as CSS sizes a canvas.
+
+static unsigned back, back_color, back_depth, resolved, resolved_color;
+static int back_w, back_h;
+
+static void drop_back(void) {
+  glDeleteFramebuffers(1, &back);
+  glDeleteFramebuffers(1, &resolved);
+  glDeleteRenderbuffers(1, &back_color);
+  glDeleteRenderbuffers(1, &back_depth);
+  glDeleteRenderbuffers(1, &resolved_color);
+  back = back_color = back_depth = resolved = resolved_color = 0;
+}
+
+void porth_canvas_size(double cw, double ch) {
+  if (!window || !context) return;
+  int pw = 0, ph = 0;
+  SDL_GetWindowSizeInPixels(window, &pw, &ph);
+  const int w = cw >= 1 ? (int)cw : pw, h = ch >= 1 ? (int)ch : ph;
+  int wanted = own_samples > 0;
+  if (!wanted && (w != pw || h != ph)) {
+    // a multisampled window cannot be scaled into: there the canvas keeps drawing in its corner
+    GLint bound = 0, multisampled = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &bound);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, system_framebuffer);
+    glGetIntegerv(GL_SAMPLE_BUFFERS, &multisampled);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)bound);
+    wanted = !multisampled;
+  }
+  if (wanted ? back && w == back_w && h == back_h : !back) return;
+
+  GLint draw = 0, read = 0, renderbuffer = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  glGetIntegerv(GL_RENDERBUFFER_BINDING, &renderbuffer);
+  const unsigned was = default_framebuffer;
+  drop_back();
+  if (wanted) {
+    GLint most = 0;
+    glGetIntegerv(GL_MAX_SAMPLES, &most);
+    const int samples = own_samples < most ? own_samples : most;
+    glGenFramebuffers(1, &back);
+    glGenRenderbuffers(1, &back_color);
+    glGenRenderbuffers(1, &back_depth);
+    glBindFramebuffer(GL_FRAMEBUFFER, back);
+    glBindRenderbuffer(GL_RENDERBUFFER, back_color);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, w, h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, back_color);
+    glBindRenderbuffer(GL_RENDERBUFFER, back_depth);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH24_STENCIL8, w, h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, back_depth);
+    if (samples > 0) {
+      // a multisampled buffer is resolved at its own size before it can be scaled
+      glGenFramebuffers(1, &resolved);
+      glGenRenderbuffers(1, &resolved_color);
+      glBindFramebuffer(GL_FRAMEBUFFER, resolved);
+      glBindRenderbuffer(GL_RENDERBUFFER, resolved_color);
+      glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
+      glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, resolved_color);
+    }
+    back_w = w;
+    back_h = h;
+    if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: canvas buffer %dx%d (%d samples) shown in a %dx%d window\n", w, h, samples, pw, ph);
+  }
+  default_framebuffer = back ? back : system_framebuffer;
+  glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)renderbuffer);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (unsigned)draw == was ? default_framebuffer : (GLuint)draw);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, (unsigned)read == was ? default_framebuffer : (GLuint)read);
+}
+
+// the canvas's buffer into the window's, filling it
+static void compose(void) {
+  if (!back) return;
+  int pw = 0, ph = 0;
+  SDL_GetWindowSizeInPixels(window, &pw, &ph);
+  GLint draw = 0, read = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  // a blit is clipped by the page's scissor
+  const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+  glDisable(GL_SCISSOR_TEST);
+  if (resolved) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolved);
+    glBlitFramebuffer(0, 0, back_w, back_h, 0, 0, back_w, back_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  }
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, resolved ? resolved : back);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, system_framebuffer);
+  glBlitFramebuffer(0, 0, back_w, back_h, 0, 0, pw, ph, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+  if (scissor) glEnable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+}
+
+/** Insets of the part of the window clear of notches and system bars, in CSS pixels: top, right, bottom, left. */
+void porth_safe_area(double *out) {
+  out[0] = out[1] = out[2] = out[3] = 0;
+  SDL_Rect safe;
+  int w = 0, h = 0;
+  if (!window || !SDL_GetWindowSafeArea(window, &safe) || !SDL_GetWindowSize(window, &w, &h)) return;
+  const double units = window_units();
+  out[0] = safe.y / units;
+  out[1] = (w - safe.x - safe.w) / units;
+  out[2] = (h - safe.y - safe.h) / units;
+  out[3] = safe.x / units;
+}
+
+/** How many fingers the screen follows: 0 without a touch screen. */
+int porth_touch_points(void) {
+  if (!init()) return 0;
+  int count = 0, direct = PORTH_MOBILE;
+  SDL_TouchID *devices = SDL_GetTouchDevices(&count);
+  for (int i = 0; devices && i < count; i++) direct |= SDL_GetTouchDeviceType(devices[i]) == SDL_TOUCH_DEVICE_DIRECT;
+  SDL_free(devices);
+  return direct ? PORTH_TOUCHES : 0;
+}
+
+/** Whether a finger, not a mouse, is how this device is pointed at. */
+int porth_touch_primary(void) { return PORTH_MOBILE; }
 
 double porth_width(void) { return width; }
 double porth_height(void) { return height; }
@@ -188,14 +365,161 @@ int porth_on_screen(void) {
   return (SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) == 0;
 }
 
-void porth_vsync(int on) { SDL_GL_SetSwapInterval(on ? 1 : 0); }
+// as the window's focus events left it: a run nobody watches, opened behind other windows, isn't told it lost any
+static int focused = 1;
+int porth_has_focus(void) { return focused; }
+
+void porth_vsync(int on) {
+  if (presenter) presenter->vsync(on);
+    else SDL_GL_SetSwapInterval(on ? 1 : 0);
+}
 
 double porth_max_fps(void) {
   const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
   return mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60;
 }
 
-void porth_present(void) { SDL_GL_SwapWindow(window); }
+unsigned porth_draws;
+void porth_present(void) {
+  if (presenter) presenter->present();
+  else {
+    compose();
+    SDL_GL_SwapWindow(window);
+  }
+}
+
+// --- gamepads
+
+static SDL_Gamepad *pads[PORTH_GAMEPADS];
+
+// the standard mapping's button order; its two triggers are axes to SDL
+#define PAD_TRIGGER SDL_GAMEPAD_BUTTON_INVALID
+#define PAD_FIRST_TRIGGER 6
+static const SDL_GamepadButton pad_buttons[PORTH_GAMEPAD_BUTTONS] = {
+  SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
+  SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PAD_TRIGGER, PAD_TRIGGER,
+  SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+  SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+  SDL_GAMEPAD_BUTTON_GUIDE,
+};
+
+static void pad_added(SDL_JoystickID id) {
+  for (int i = 0; i < PORTH_GAMEPADS; i++) if (pads[i] && SDL_GetGamepadID(pads[i]) == id) return;
+  for (int i = 0; i < PORTH_GAMEPADS; i++) {
+    if (pads[i]) continue;
+    pads[i] = SDL_OpenGamepad(id);
+    return;
+  }
+}
+
+static void pad_removed(SDL_JoystickID id) {
+  for (int i = 0; i < PORTH_GAMEPADS; i++) {
+    if (!pads[i] || SDL_GetGamepadID(pads[i]) != id) continue;
+    SDL_CloseGamepad(pads[i]);
+    pads[i] = NULL;
+  }
+}
+
+static SDL_Gamepad *pad_at(int slot) { return slot >= 0 && slot < PORTH_GAMEPADS ? pads[slot] : NULL; }
+static SDL_GamepadAxis pad_trigger(int button) { return SDL_GAMEPAD_AXIS_LEFT_TRIGGER + (button - PAD_FIRST_TRIGGER); }
+
+static double pad_axis(SDL_Gamepad *pad, SDL_GamepadAxis axis) {
+  const double v = SDL_GetGamepadAxis(pad, axis) / 32767.0;
+  return v < -1 ? -1 : v;
+}
+
+void porth_gamepads_read(double *out) {
+  memset(out, 0, sizeof(double) * PORTH_GAMEPADS * PORTH_GAMEPAD_FIELDS);
+  for (int i = 0; i < PORTH_GAMEPADS; i++, out += PORTH_GAMEPAD_FIELDS) {
+    SDL_Gamepad *pad = pads[i];
+    if (!pad) continue;
+    out[0] = SDL_GetGamepadID(pad);
+    for (int b = 0; b < PORTH_GAMEPAD_BUTTONS; b++) {
+      out[1 + b] = pad_buttons[b] != PAD_TRIGGER ? SDL_GetGamepadButton(pad, pad_buttons[b]) : pad_axis(pad, pad_trigger(b));
+    }
+    for (int a = 0; a < PORTH_GAMEPAD_AXES; a++) out[1 + PORTH_GAMEPAD_BUTTONS + a] = pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTX + a);
+  }
+}
+
+const char *porth_gamepad_id(int slot) {
+  static char id[160];
+  SDL_Gamepad *pad = pad_at(slot);
+  if (!pad) return "";
+  const char *name = SDL_GetGamepadName(pad);
+  snprintf(id, sizeof(id), "%s (STANDARD GAMEPAD Vendor: %04x Product: %04x)", name ? name : "Gamepad", SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
+  return id;
+}
+
+void porth_gamepad_rumble(int slot, double strong, double weak, double ms) {
+  SDL_Gamepad *pad = pad_at(slot);
+  if (pad) SDL_RumbleGamepad(pad, (Uint16)(strong * 0xffff), (Uint16)(weak * 0xffff), (Uint32)ms);
+}
+
+int porth_pointer_lock(int on) {
+  return window && SDL_SetWindowRelativeMouseMode(window, on != 0);
+}
+
+int porth_fullscreen(int on) {
+  return !PORTH_MOBILE && window && SDL_SetWindowFullscreen(window, on != 0);
+}
+
+// a phone's window always is, which is no state a page asked for or can leave
+int porth_is_fullscreen(void) {
+  return !PORTH_MOBILE && window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
+// CSS cursor keywords the system has a cursor for; the rest get the arrow
+static const struct { const char *keyword; SDL_SystemCursor cursor; } cursors[] = {
+  { "pointer", SDL_SYSTEM_CURSOR_POINTER }, { "text", SDL_SYSTEM_CURSOR_TEXT }, { "crosshair", SDL_SYSTEM_CURSOR_CROSSHAIR },
+  { "move", SDL_SYSTEM_CURSOR_MOVE }, { "all-scroll", SDL_SYSTEM_CURSOR_MOVE }, { "grab", SDL_SYSTEM_CURSOR_POINTER },
+  { "grabbing", SDL_SYSTEM_CURSOR_MOVE }, { "wait", SDL_SYSTEM_CURSOR_WAIT }, { "progress", SDL_SYSTEM_CURSOR_PROGRESS },
+  { "not-allowed", SDL_SYSTEM_CURSOR_NOT_ALLOWED }, { "no-drop", SDL_SYSTEM_CURSOR_NOT_ALLOWED },
+  { "ew-resize", SDL_SYSTEM_CURSOR_EW_RESIZE }, { "col-resize", SDL_SYSTEM_CURSOR_EW_RESIZE },
+  { "ns-resize", SDL_SYSTEM_CURSOR_NS_RESIZE }, { "row-resize", SDL_SYSTEM_CURSOR_NS_RESIZE },
+  { "nwse-resize", SDL_SYSTEM_CURSOR_NWSE_RESIZE }, { "nesw-resize", SDL_SYSTEM_CURSOR_NESW_RESIZE },
+  { "n-resize", SDL_SYSTEM_CURSOR_N_RESIZE }, { "e-resize", SDL_SYSTEM_CURSOR_E_RESIZE }, { "s-resize", SDL_SYSTEM_CURSOR_S_RESIZE },
+  { "w-resize", SDL_SYSTEM_CURSOR_W_RESIZE }, { "nw-resize", SDL_SYSTEM_CURSOR_NW_RESIZE }, { "ne-resize", SDL_SYSTEM_CURSOR_NE_RESIZE },
+  { "se-resize", SDL_SYSTEM_CURSOR_SE_RESIZE }, { "sw-resize", SDL_SYSTEM_CURSOR_SW_RESIZE },
+};
+
+void porth_cursor(const char *keyword) {
+  static SDL_Cursor *made[SDL_SYSTEM_CURSOR_COUNT];
+  if (!strcmp(keyword, "none")) {
+    SDL_HideCursor();
+    return;
+  }
+  SDL_SystemCursor which = SDL_SYSTEM_CURSOR_DEFAULT;
+  for (size_t i = 0; i < SDL_arraysize(cursors); i++) {
+    if (strcmp(keyword, cursors[i].keyword)) continue;
+    which = cursors[i].cursor;
+    break;
+  }
+  if (!made[which]) made[which] = SDL_CreateSystemCursor(which);
+  SDL_SetCursor(made[which]);
+  SDL_ShowCursor();
+}
+
+// PORTH_INPUT's pad: one SDL makes up, plugged in by the script's first use of it
+static void scripted_pad(int stick, int n, float value) {
+  static SDL_Joystick *pad;
+  if (!pad) {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.name = "Scripted gamepad";
+    pad = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&desc));
+    if (!pad) return;
+    // pads report to the focused window, which an unattended run's may not be
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  }
+  if (n < 0 || n >= (stick ? PORTH_GAMEPAD_AXES : PORTH_GAMEPAD_BUTTONS)) return;
+  if (stick) SDL_SetJoystickVirtualAxis(pad, SDL_GAMEPAD_AXIS_LEFTX + n, (Sint16)(value * 32767));
+  // a made-up pad's trigger rests at the bottom of its axis
+  else if (pad_buttons[n] == PAD_TRIGGER) SDL_SetJoystickVirtualAxis(pad, pad_trigger(n), (Sint16)(value * 65535 - 32768));
+  else SDL_SetJoystickVirtualButton(pad, pad_buttons[n], value > 0);
+}
 
 // --- input: pump() queues what js needs from each event
 
@@ -265,8 +589,9 @@ static porth_event *queue(int type, double x, double y) {
   return e;
 }
 
-// PORTH_INPUT="60 down W; 240 up W; 100 move 640 400; 120 press 0; 130 release 0": input posted to SDL's queue at
-// those pump counts, so a run can be driven (and checked) with no one at the keyboard
+// PORTH_INPUT="60 down W; 240 up W; 100 move 640 400; 120 press 0; 130 release 0; 135 rel 8 -2; 140 pad 0 1; 150 stick 1 -0.5; 160 blur; 170 focus":
+// input posted to SDL's queue at those pump counts, so a run can be driven (and checked) with no one at the keyboard.
+// rel moves the pointer by that much, pad sets a standard-mapping button's value, stick an axis's
 static void scripted_input(void) {
   static const char *script;
   static int pumps, loaded;
@@ -276,7 +601,7 @@ static void scripted_input(void) {
     int at = 0, used = 0;
     char verb[16] = "", arg[32] = "";
     float x = 0, y = 0;
-    if (sscanf(script, " %d %15s%n", &at, verb, &used) < 2) { script = NULL; break; }
+    if (sscanf(script, " %d %15[a-z]%n", &at, verb, &used) < 2) { script = NULL; break; }
     if (at > pumps) break;
     script += used;
     SDL_Event ev;
@@ -287,12 +612,18 @@ static void scripted_input(void) {
       ev.type = verb[0] == 'd' ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
       ev.key.scancode = SDL_GetScancodeFromName(arg);
       ev.key.down = verb[0] == 'd';
-    } else if (!strcmp(verb, "move")) {
+    } else if (!strcmp(verb, "move") || !strcmp(verb, "rel")) {
       sscanf(script, " %f %f%n", &x, &y, &used);
       script += used;
+      x *= (float)window_units();
+      y *= (float)window_units();
+      // rel: motion with nowhere to arrive, as a locked pointer's is
+      const int rel = verb[0] == 'r';
       ev.type = SDL_EVENT_MOUSE_MOTION;
-      ev.motion.x = x * (float)window_units();
-      ev.motion.y = y * (float)window_units();
+      ev.motion.xrel = rel ? x : x - scripted_x;
+      ev.motion.yrel = rel ? y : y - scripted_y;
+      ev.motion.x = rel ? scripted_x : x;
+      ev.motion.y = rel ? scripted_y : y;
     } else if (!strcmp(verb, "press") || !strcmp(verb, "release")) {
       int button = 0;
       sscanf(script, " %d%n", &button, &used);
@@ -304,11 +635,31 @@ static void scripted_input(void) {
       ev.button.down = verb[0] == 'p';
       ev.button.x = scripted_x;
       ev.button.y = scripted_y;
+    } else if (!strcmp(verb, "blur") || !strcmp(verb, "focus")) {
+      ev.type = verb[0] == 'b' ? SDL_EVENT_WINDOW_FOCUS_LOST : SDL_EVENT_WINDOW_FOCUS_GAINED;
+    } else if (!strcmp(verb, "pad") || !strcmp(verb, "stick")) {
+      int n = 0;
+      sscanf(script, " %d %f%n", &n, &x, &used);
+      script += used;
+      scripted_pad(verb[0] == 's', n, x);
     }
     if (ev.type == SDL_EVENT_MOUSE_MOTION) { scripted_x = ev.motion.x; scripted_y = ev.motion.y; }
     if (ev.type) SDL_PushEvent(&ev);
     while (*script == ' ' || *script == ';') script++;
   }
+}
+
+// fingers down, by the small number the page knows each by
+static SDL_FingerID fingers[PORTH_TOUCHES];
+static bool finger_down[PORTH_TOUCHES];
+static int finger_slot(SDL_FingerID id, bool claim) {
+  for (int i = 0; i < PORTH_TOUCHES; i++) if (finger_down[i] && fingers[i] == id) return i;
+  for (int i = 0; claim && i < PORTH_TOUCHES; i++) if (!finger_down[i]) {
+    finger_down[i] = true;
+    fingers[i] = id;
+    return i;
+  }
+  return -1;
 }
 
 int porth_pump(void) {
@@ -319,6 +670,7 @@ int porth_pump(void) {
   while (SDL_PollEvent(&ev)) {
     switch (ev.type) {
       case SDL_EVENT_QUIT:
+      case SDL_EVENT_TERMINATING:
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         closed = 1;
         break;
@@ -328,7 +680,11 @@ int porth_pump(void) {
         if ((e = queue(ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? PORTH_DOWN : PORTH_UP, ev.button.x, ev.button.y))) e->button = ev.button.button - 1;
         break;
       case SDL_EVENT_MOUSE_MOTION:
-        queue(PORTH_MOVE, ev.motion.x, ev.motion.y);
+        if ((e = queue(PORTH_MOVE, ev.motion.x, ev.motion.y))) {
+          const double units = window_units();
+          e->dx = ev.motion.xrel / units;
+          e->dy = ev.motion.yrel / units;
+        }
         break;
       case SDL_EVENT_MOUSE_WHEEL:
         if ((e = queue(PORTH_WHEEL, ev.wheel.mouse_x, ev.wheel.mouse_y))) {
@@ -342,6 +698,25 @@ int porth_pump(void) {
           e->dy = -ev.wheel.y * step;
         }
         break;
+      case SDL_EVENT_FINGER_DOWN:
+      case SDL_EVENT_FINGER_MOTION:
+      case SDL_EVENT_FINGER_UP:
+      case SDL_EVENT_FINGER_CANCELED: {
+        // a trackpad's fingers move the mouse, which reports them
+        if (SDL_GetTouchDeviceType(ev.tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
+        const int slot = finger_slot(ev.tfinger.fingerID, ev.type == SDL_EVENT_FINGER_DOWN);
+        if (slot < 0) break;
+        const int type = ev.type == SDL_EVENT_FINGER_DOWN ? PORTH_TOUCH_DOWN : ev.type == SDL_EVENT_FINGER_MOTION ? PORTH_TOUCH_MOVE : ev.type == SDL_EVENT_FINGER_UP ? PORTH_TOUCH_UP : PORTH_TOUCH_CANCEL;
+        if (type == PORTH_TOUCH_UP || type == PORTH_TOUCH_CANCEL) finger_down[slot] = false;
+        if ((e = queue(type, 0, 0))) {
+          // a finger's place is a fraction of the window
+          e->x = ev.tfinger.x * width;
+          e->y = ev.tfinger.y * height;
+          e->button = slot;
+          e->dx = ev.tfinger.pressure;
+        }
+        break;
+      }
       case SDL_EVENT_KEY_DOWN:
       case SDL_EVENT_KEY_UP:
         if ((e = queue(ev.type == SDL_EVENT_KEY_DOWN ? PORTH_KEYDOWN : PORTH_KEYUP, 0, 0))) {
@@ -350,6 +725,21 @@ int porth_pump(void) {
           key_code(ev.key.scancode, e->code, sizeof(e->code));
           key_chars(ev.key.scancode, e->chars);
         }
+        break;
+      case SDL_EVENT_WINDOW_FOCUS_GAINED:
+      case SDL_EVENT_WINDOW_FOCUS_LOST:
+        focused = ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+        break;
+      // a phone putting the app away: SDL minimizes the window and takes its focus, the device is left to stop here
+      case SDL_EVENT_DID_ENTER_BACKGROUND:
+      case SDL_EVENT_WILL_ENTER_FOREGROUND:
+        porth_audio_background(ev.type == SDL_EVENT_DID_ENTER_BACKGROUND);
+        break;
+      case SDL_EVENT_GAMEPAD_ADDED:
+        pad_added(ev.gdevice.which);
+        break;
+      case SDL_EVENT_GAMEPAD_REMOVED:
+        pad_removed(ev.gdevice.which);
         break;
     }
   }
@@ -361,14 +751,23 @@ int porth_pump(void) {
 
 // rows are bottom-up in gl: flip them so row 0 is the top
 void porth_dump(const char *path) {
+  if (presenter) {
+    presenter->dump(path);
+    return;
+  }
   int w = 0, h = 0;
   SDL_GetWindowSizeInPixels(window, &w, &h);
   uint8_t *px = malloc((size_t)w * h * 4);
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, default_framebuffer);
-  if (!default_framebuffer) glReadBuffer(GL_BACK);
+  compose();
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, system_framebuffer);
+  if (!system_framebuffer) glReadBuffer(GL_BACK);
   glPixelStorei(GL_PACK_ALIGNMENT, 4);
   glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  // the bundle a phone runs from is read-only: a relative path lands in the app's own data
+  char *in_data = NULL;
+  if (PORTH_MOBILE && path[0] != '/' && SDL_asprintf(&in_data, "%s%s", porth_data_path(), path) > 0) path = in_data;
   FILE *f = fopen(path, "wb");
+  SDL_free(in_data);
   if (f) {
     fprintf(f, "P6\n%d %d\n255\n", w, h);
     for (int y = h - 1; y >= 0; y--) for (int x = 0; x < w; x++) fwrite(px + ((size_t)y * w + x) * 4, 1, 3, f);
@@ -407,6 +806,24 @@ int porth_decode(const char *path) {
 const char *porth_base_path(void) {
   const char *base = SDL_GetBasePath();
   return base ? base : "";
+}
+
+const char *porth_data_path(void) {
+  static char *path;
+  if (path) return path;
+  const char *dir = getenv("PORTH_DATA");
+  if (dir && dir[0]) {
+    SDL_CreateDirectory(dir);
+    SDL_asprintf(&path, "%s/", dir);
+  } else path = SDL_GetPrefPath(NULL, PORTH_NAME);
+  return path ? path : "";
+}
+
+int porth_write_file(const char *path, const uint8_t *bytes, size_t size) {
+  char *partial = NULL;
+  const int ok = SDL_asprintf(&partial, "%s.partial", path) > 0 && SDL_SaveFile(partial, bytes, size) && SDL_RenamePath(partial, path);
+  SDL_free(partial);
+  return ok;
 }
 
 const uint8_t *porth_read_file(const char *path, size_t *size) {

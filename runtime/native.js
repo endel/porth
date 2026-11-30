@@ -68,6 +68,12 @@ export const onScreen = () => {
   return out === 1;
 };
 
+export const hasFocus = () => {
+  let out = 0;
+  Porffor.c`out = porth_has_focus();`;
+  return out === 1;
+};
+
 export const maxFps = () => {
   let out = 60;
   Porffor.c`out = porth_max_fps();`;
@@ -79,8 +85,41 @@ export const setVsync = on => {
   Porffor.c`porth_vsync((int)NUM(flag));`;
 };
 
+/** The size of the canvas the window shows: where it isn't the window's, the canvas is scaled to fill it. */
+export const canvasSize = (width, height) => {
+  Porffor.c`porth_canvas_size(NUM(width), NUM(height));`;
+};
+
+/** Insets clear of notches and system bars, in CSS pixels: top, right, bottom, left. */
+export const safeArea = () => {
+  const out = new Float64Array(4);
+  Porffor.c`porth_safe_area((double *)PW_VIEW(out));`;
+  return out;
+};
+
+/** Fingers the screen follows at once: 0 without a touch screen. */
+export const touchPoints = () => {
+  let out = 0;
+  Porffor.c`out = porth_touch_points();`;
+  return out;
+};
+
+/** Whether this device is pointed at with a finger first. */
+export const touchPrimary = () => {
+  let out = 0;
+  Porffor.c`out = porth_touch_primary();`;
+  return out === 1;
+};
+
 export const present = () => {
   Porffor.c`porth_present();`;
+};
+
+/** Draw and clear calls made so far. */
+export const drawCount = () => {
+  let out = 0;
+  Porffor.c`out = porth_draws;`;
+  return out;
 };
 
 export const dumpFrame = path => {
@@ -109,6 +148,48 @@ export const eventCode = at => {
   let out;
   Porffor.c`out = pw_str(porth_event_at((int)NUM(at))->code);`;
   return out;
+};
+
+// false when the window cannot
+export const setPointerLock = on => {
+  const flag = on ? 1 : 0;
+  let ok = 0;
+  Porffor.c`ok = porth_pointer_lock((int)NUM(flag));`;
+  return ok === 1;
+};
+
+// false when the window cannot
+export const setFullscreen = on => {
+  const flag = on ? 1 : 0;
+  let ok = 0;
+  Porffor.c`ok = porth_fullscreen((int)NUM(flag));`;
+  return ok === 1;
+};
+
+// a CSS cursor keyword: the system's cursor for it, the arrow when it has none
+export const setCursor = keyword => {
+  Porffor.c`{ char *k = pw_cstr(keyword); porth_cursor(k); free(k); }`;
+};
+
+export const isFullscreen = () => {
+  let out = 0;
+  Porffor.c`out = porth_is_fullscreen();`;
+  return out === 1;
+};
+
+// every gamepad slot into out, laid out as platform/porth.h says
+export const readGamepads = out => {
+  Porffor.c`porth_gamepads_read((double *)PW_VIEW(out));`;
+};
+
+export const gamepadId = slot => {
+  let out;
+  Porffor.c`out = pw_str(porth_gamepad_id((int)NUM(slot)));`;
+  return out;
+};
+
+export const gamepadRumble = (slot, strong, weak, ms) => {
+  Porffor.c`porth_gamepad_rumble((int)NUM(slot), NUM(strong), NUM(weak), NUM(ms));`;
 };
 
 // decoded rgba8 pixels of an image file, or null
@@ -148,6 +229,21 @@ export const readFile = path => {
   // the platform keeps the last file read until the next one
   Porffor.c`{ char *p = pw_cstr(path); size_t n = 0; const uint8_t *data = porth_read_file(p, &n); if (data) memcpy(PW_VIEW(bytes), data, n < (size_t)NUM(size) ? n : (size_t)NUM(size)); free(p); }`;
   return bytes;
+};
+
+// where saved data goes, with a trailing separator; '' when the system has nowhere
+export const dataPath = () => {
+  let out;
+  Porffor.c`out = pw_str(porth_data_path());`;
+  return out;
+};
+
+// replaces the file in one step; false when it could not be written
+export const writeFile = (path, bytes) => {
+  const size = bytes.byteLength;
+  let ok = 0;
+  Porffor.c`{ char *p = pw_cstr(path); ok = porth_write_file(p, (const uint8_t *)PW_VIEW(bytes), (size_t)NUM(size)); free(p); }`;
+  return ok === 1;
 };
 
 export const randomFill = bytes => {

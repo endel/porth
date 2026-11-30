@@ -22,6 +22,14 @@ const createCanvas = (w, h) => {
   Porffor.c`out = porth_canvas_create((int)NUM(w), (int)NUM(h));`;
   return out;
 };
+// rows x cols rgba pixels from (sx, sy) of one image to (dx, dy) of another, each given with its width
+const copyRows = (from, fromWidth, sx, sy, to, toWidth, dx, dy, cols, rows) => {
+  Porffor.c`{
+  const uint8_t *src = (const uint8_t *)PW_VIEW(from) + ((size_t)NUM(sy) * (size_t)NUM(fromWidth) + (size_t)NUM(sx)) * 4;
+  uint8_t *dst = (uint8_t *)PW_VIEW(to) + ((size_t)NUM(dy) * (size_t)NUM(toWidth) + (size_t)NUM(dx)) * 4;
+  for (int r = 0; r < (int)NUM(rows); r++) memcpy(dst + (size_t)r * (size_t)NUM(toWidth) * 4, src + (size_t)r * (size_t)NUM(fromWidth) * 4, (size_t)NUM(cols) * 4);
+}`;
+};
 const readCanvas = (id, pixels) => {
   const capacity = pixels.byteLength;
   Porffor.c`porth_canvas_read((int)NUM(id), (uint8_t *)PW_VIEW(pixels), (size_t)NUM(capacity));`;
@@ -416,12 +424,9 @@ class CanvasRenderingContext2D {
 
   getImageData(x, y, w, h) {
     const pixels = this._readPixels(), cw = this._width, ch = this._height, data = new Uint8ClampedArray(w * h * 4);
-    for (let row = 0; row < h; row++) {
-      const py = y + row;
-      if (py < 0 || py >= ch) continue;
-      const x0 = Math.max(0, x), x1 = Math.min(cw, x + w);
-      if (x1 > x0) data.set(pixels.subarray((py * cw + x0) * 4, (py * cw + x1) * 4), (row * w + (x0 - x)) * 4);
-    }
+    // the part of the rectangle that lies on the canvas; the rest stays transparent
+    const x0 = Math.max(0, x), x1 = Math.min(cw, x + w), y0 = Math.max(0, y), y1 = Math.min(ch, y + h);
+    if (x1 > x0 && y1 > y0) copyRows(pixels, cw, x0, y0, data, w, x0 - x, y0 - y, x1 - x0, y1 - y0);
     return new ImageData(data, w, h);
   }
   createImageData(w, h) { return new ImageData(typeof w === 'number' ? w : w.width, typeof w === 'number' ? h : w.height); }

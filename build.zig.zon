@@ -20,6 +20,11 @@
             .url = "https://github.com/sammycage/plutovg/archive/refs/tags/v1.3.3.tar.gz",
             .hash = "N-V-__8AAOAzEACa-VAmXKSx6R1lSesNZgzzj5gsWw2fncQH",
         },
+        .wasmz = .{
+            .url = "git+https://github.com/Ray-D-Song/wasmz#6572a23f5cc46cc8195f5f21aa1d7e2553d28fea",
+            .hash = "wasmz-0.1.7-5DVXdgHhMAC4Wa8jo6sjGDdmeediSjWi2eBFPPFeC92n",
+            .lazy = true,
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "platform" },
 }

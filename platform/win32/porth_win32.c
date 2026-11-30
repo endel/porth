@@ -18,6 +18,20 @@
 #define MAP_FIXED 0x10
 #define MAP_FAILED ((void *)-1)
 
+// a GUI program starts without a console: started from a terminal, its output goes to that terminal's.
+// Redirected output already has its handle and is left alone
+__attribute__((constructor)) static void attach_console(void) {
+  const int out = GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_UNKNOWN;
+  const int err = GetFileType(GetStdHandle(STD_ERROR_HANDLE)) != FILE_TYPE_UNKNOWN;
+  if ((out && err) || !AttachConsole(ATTACH_PARENT_PROCESS)) return;
+  // the descriptors too: some output is written to 1 and 2 directly
+  if (!out && freopen("CONOUT$", "w", stdout)) _dup2(_fileno(stdout), 1);
+  if (!err && freopen("CONOUT$", "w", stderr)) {
+    _dup2(_fileno(stderr), 2);
+    setvbuf(stderr, NULL, _IONBF, 0);
+  }
+}
+
 // SystemFunction036 is RtlGenRandom
 BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length);
 
