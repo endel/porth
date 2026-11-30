@@ -10,8 +10,11 @@ pub fn build(b: *std.Build) void {
     const name = b.option([]const u8, "name", "Name of the executable") orelse "app";
     const units = b.option([]const u8, "units", "Directory of the C units porffor emitted") orelse
         fatal("-Dunits is required: run this build through bin/porth.js");
-    const unit_files = b.option([]const u8, "unit-files", "Comma-separated .c files in the units directory") orelse
-        fatal("-Dunit-files is required: run this build through bin/porth.js");
+    // a file, not the names: a large program's would not fit in a Windows command line
+    const unit_list = b.option([]const u8, "unit-list", "File naming the .c files in the units directory, one per line") orelse
+        fatal("-Dunit-list is required: run this build through bin/porth.js");
+    const unit_files = std.Io.Dir.cwd().readFileAlloc(b.graph.io, unit_list, b.allocator, .unlimited) catch
+        fatal("could not read the file -Dunit-list names");
     const root = b.option([]const u8, "root", "Absolute path of the porth checkout") orelse
         fatal("-Droot is required: run this build through bin/porth.js");
     const release = b.option(bool, "release", "Optimize the program for speed (slower build)") orelse false;
@@ -94,7 +97,7 @@ pub fn build(b: *std.Build) void {
     }) catch @panic("OOM");
 
     var files: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.tokenizeScalar(u8, unit_files, ',');
+    var it = std.mem.tokenizeScalar(u8, unit_files, '\n');
     while (it.next()) |file| {
         if (ios and std.mem.eql(u8, file, main_unit.?)) continue;
         files.append(b.allocator, file) catch @panic("OOM");

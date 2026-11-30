@@ -38,7 +38,7 @@ const checkout = () => {
     console.error('wpt: fetching web-platform-tests');
     fs.mkdirSync(cache, { recursive: true });
     if (spawnSync('git', [ 'clone', '--depth', '1', '--filter=blob:none', '--sparse', 'https://github.com/web-platform-tests/wpt.git', wpt ], { stdio: 'inherit' }).status !== 0) die('could not clone web-platform-tests');
-    git('sparse-checkout', 'set', 'tools', 'resources', 'common', 'docs/_static', ...suites);
+    git('sparse-checkout', 'set', '--cone', 'tools', 'resources', 'common', 'docs/_static', ...suites);
   }
   if (git('rev-parse', 'HEAD').stdout.trim() === wptCommit) return;
   if (git('fetch', '--depth', '1', 'origin', wptCommit).status !== 0 || git('checkout', '--quiet', wptCommit).status !== 0) die(`could not check out ${wptCommit}`);
@@ -54,7 +54,7 @@ const listening = port => new Promise(resolve => {
 
 // porth speaks TLS 1.3 only, which the python Apple ships (built on LibreSSL) does not
 const python = () => {
-  const candidates = process.env.PORTH_PYTHON ? [ process.env.PORTH_PYTHON ] : [ 'python3', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python3.10' ];
+  const candidates = process.env.PORTH_PYTHON ? [ process.env.PORTH_PYTHON ] : [ 'python3', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python3.10', 'python' ];
   return candidates.find(x => spawnSync(x, [ '-c', 'import ssl, sys; sys.exit(0 if ssl.HAS_TLSv1_3 else 1)' ], { stdio: 'ignore' }).status === 0)
     ?? die(`no python with TLS 1.3 found (tried ${candidates.join(', ')}): PORTH_PYTHON names one`);
 };
@@ -97,7 +97,9 @@ const serve = async webtransport => {
 const stopServer = () => {
   if (server === null) return;
   try {
-    process.kill(-server.pid, 'SIGTERM');
+    // Windows has no process groups to signal: taskkill ends the tree
+    if (process.platform === 'win32') spawnSync('taskkill', [ '/pid', String(server.pid), '/t', '/f' ], { stdio: 'ignore' });
+    else process.kill(-server.pid, 'SIGTERM');
   } catch {}
   server = null;
 };

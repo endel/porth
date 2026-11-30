@@ -196,21 +196,20 @@ int porth_open(const char *title, double w, double h, int antialias) {
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-  // not every driver has a multisampled config: fall back to none
-  // a phone's framebuffer is left single-sampled: a canvas at another size than the screen is scaled into it, and nothing can be
-  own_samples = PORTH_MOBILE && antialias ? 4 : 0;
-  for (int samples = antialias && !PORTH_MOBILE ? 4 : 0; !window; samples = 0) {
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, samples ? 1 : 0);
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, samples);
-    window = create_window(title, w, h, SDL_WINDOW_OPENGL);
-    if (window && !(context = SDL_GL_CreateContext(window))) {
-      SDL_DestroyWindow(window);
-      window = NULL;
-    }
-    if (!window && !samples) {
-      fprintf(stderr, "porth: no GLES 3.0 context: %s\n", SDL_GetError());
-      return 0;
-    }
+  // the window's framebuffer is single-sampled, and an antialiased canvas has a multisampled buffer of its own:
+  // a canvas at another size than the window (any page that leaves devicePixelRatio alone on a scaled display)
+  // is scaled into it, and nothing can be scaled into a multisampled one
+  own_samples = antialias ? 4 : 0;
+  SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+  SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+  window = create_window(title, w, h, SDL_WINDOW_OPENGL);
+  if (window && !(context = SDL_GL_CreateContext(window))) {
+    SDL_DestroyWindow(window);
+    window = NULL;
+  }
+  if (!window) {
+    fprintf(stderr, "porth: no GLES 3.0 context: %s\n", SDL_GetError());
+    return 0;
   }
   SDL_GL_MakeCurrent(window, context);
   const int missing = porth_gl_load(gl_symbol);
