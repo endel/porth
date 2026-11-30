@@ -2,6 +2,7 @@
   "name": "porth",
   "version": "0.0.1",
   "description": "Compile browser games written in TypeScript to native binaries: porffor plus a native WebGL2 and DOM runtime",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "porth": "./bin/porth.js"
