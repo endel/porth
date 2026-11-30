@@ -1,0 +1,87 @@
+# Builds and runs porth's checks on the platforms it targets from a desktop.
+# What runs here needs no display scaling, sound device or controller: see docs/windows-checks.md for what does.
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, macos-latest ]
+    defaults:
+      run:
+        # Git Bash on Windows: one syntax for every step
+        shell: bash
+    env:
+      # no window on screen, and no sound device to open
+      PORTH_HIDDEN: 1
+      PORTH_AUDIO: off
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      # wpt's server: a python with TLS 1.3, which the one macOS ships lacks
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # SDL's objects, ANGLE, the web-platform-tests checkout and its python environment
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/porth
+            zig-pkg
+          key: porth-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.zig', 'build.zig.zon', 'bin/porth.js', 'scripts/wpt.js') }}
+          restore-keys: |
+            porth-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install
+        run: |
+          npm ci
+          npm ci --prefix examples
+
+      # compile and link only: a page of porth's own, and three.js with its imports and assets
+      - name: Build the examples
+        run: |
+          node bin/porth.js build examples/triangle/main.ts -o dist/ci/triangle
+          node bin/porth.js build examples/minecraft/main.js -o dist/ci/minecraft
+
+      - name: Audio nodes
+        run: |
+          node bin/porth.js build examples/checks/audio-nodes.js -o dist/ci/audio
+          cd dist/ci/audio
+          PORTH_AUDIO_DUMP=mix.f32 PORTH_ALWAYS_RENDER=1 ./audio-nodes
+          node ../../../scripts/check-audio-nodes.js mix.f32
+
+      - name: WebSocket and WebTransport (web-platform-tests)
+        run: npm run test:wpt
+
+      - name: Keep the server's log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpt-serve-log-${{ matrix.os }}
+          path: ~/.cache/porth/wpt-build/serve.log
+          if-no-files-found: ignore
