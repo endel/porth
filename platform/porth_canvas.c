@@ -6,9 +6,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 
 #define MAX_CANVASES 1024
-static struct { plutovg_surface_t *surface; plutovg_canvas_t *canvas; } canvases[MAX_CANVASES];
+static struct {
+  plutovg_surface_t *surface;
+  plutovg_canvas_t *canvas;
+  // how many save()s are open, and how many were when the clip in force was set (-1 with none): plutovg does not
+  // say whether there is one. Only the restore of that save takes it away.
+  int saves, clip_at;
+} canvases[MAX_CANVASES];
 static plutovg_font_face_cache_t *fonts;
 
 #define C(id) (canvases[id].canvas)
@@ -30,6 +37,8 @@ static plutovg_font_face_cache_t *font_cache(void) {
 static void attach(int id, int w, int h) {
   canvases[id].surface = plutovg_surface_create(w > 0 ? w : 1, h > 0 ? h : 1);
   canvases[id].canvas = plutovg_canvas_create(canvases[id].surface);
+  canvases[id].saves = 0;
+  canvases[id].clip_at = -1;
 }
 
 int porth_canvas_create(int w, int h) {
@@ -82,8 +91,14 @@ void porth_canvas_write(int id, const uint8_t *rgba, int x, int y, int w, int h)
   }
 }
 
-void porth_canvas_save(int id) { plutovg_canvas_save(C(id)); }
-void porth_canvas_restore(int id) { plutovg_canvas_restore(C(id)); }
+void porth_canvas_save(int id) {
+  plutovg_canvas_save(C(id));
+  canvases[id].saves++;
+}
+void porth_canvas_restore(int id) {
+  plutovg_canvas_restore(C(id));
+  if (canvases[id].saves > 0 && --canvases[id].saves < canvases[id].clip_at) canvases[id].clip_at = -1;
+}
 
 void porth_canvas_set_matrix(int id, float a, float b, float c, float d, float e, float f) {
   const plutovg_matrix_t m = { a, b, c, d, e, f };
@@ -156,6 +171,7 @@ void porth_canvas_stroke(int id) { plutovg_canvas_stroke_preserve(C(id)); }
 void porth_canvas_clip(int id, int even_odd) {
   plutovg_canvas_set_fill_rule(C(id), even_odd ? PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
   plutovg_canvas_clip_preserve(C(id));
+  if (canvases[id].clip_at < 0) canvases[id].clip_at = canvases[id].saves;
 }
 
 // the rectangle calls draw outside the current path: set it aside and put it back
@@ -222,8 +238,136 @@ int porth_canvas_font(int id, const char *family, float size, int bold, int ital
   return -1;
 }
 
+// --- glyphs: fillText's usual case (a plain colour drawn over what is there, upright and unclipped) blends each
+// glyph's coverage from a cache. plutovg would rasterize the whole string's outline on every call.
+
+typedef struct {
+  const plutovg_font_face_t *face;  /* NULL in an empty slot */
+  float size;                 /* in device pixels */
+  uint32_t codepoint;
+  uint8_t sub;                /* the pen's quarter-pixel offset: x in the low two bits, y above them */
+  int16_t left, top, w, h;    /* the mask's place from the pen's whole pixel */
+  float advance;
+  uint8_t *mask;
+} glyph;
+
+#define GLYPH_SLOTS 4096
+#define GLYPH_BUDGET ((size_t)8 << 20)
+#define GLYPH_LARGEST 96.f
+static glyph glyphs[GLYPH_SLOTS];
+static size_t glyph_count, glyph_bytes;
+
+static void glyph_fill(glyph *g) {
+  static plutovg_path_t *path;
+  if (!path) path = plutovg_path_create();
+  plutovg_path_reset(path);
+  plutovg_font_face_t *face = (plutovg_font_face_t *)g->face;
+  g->advance = plutovg_font_face_get_glyph_path(face, g->size, (float)(g->sub & 3) / 4, (float)(g->sub >> 2) / 4, g->codepoint, path);
+  plutovg_rect_t box = { 0, 0, 0, 0 };
+  plutovg_path_extents(path, &box, true);
+  if (!(box.w > 0 && box.h > 0)) return;
+  const int x0 = (int)floorf(box.x), y0 = (int)floorf(box.y);
+  const int w = (int)ceilf(box.x + box.w) - x0, h = (int)ceilf(box.y + box.h) - y0;
+  plutovg_surface_t *surface = plutovg_surface_create(w, h);
+  plutovg_canvas_t *canvas = plutovg_canvas_create(surface);
+  plutovg_canvas_translate(canvas, (float)-x0, (float)-y0);
+  plutovg_canvas_set_rgba(canvas, 1, 1, 1, 1);
+  plutovg_canvas_fill_path(canvas, path);
+  const uint8_t *data = plutovg_surface_get_data(surface);
+  const int stride = plutovg_surface_get_stride(surface);
+  g->mask = malloc((size_t)w * (size_t)h);
+  for (int row = 0; row < h; row++) {
+    const uint32_t *from = (const uint32_t *)(data + (size_t)row * stride);
+    for (int col = 0; col < w; col++) g->mask[(size_t)row * w + col] = (uint8_t)(from[col] >> 24);
+  }
+  plutovg_canvas_destroy(canvas);
+  plutovg_surface_destroy(surface);
+  g->left = (int16_t)x0; g->top = (int16_t)y0; g->w = (int16_t)w; g->h = (int16_t)h;
+  glyph_bytes += (size_t)w * (size_t)h;
+}
+
+static glyph *glyph_get(const plutovg_font_face_t *face, float size, uint32_t codepoint, uint8_t sub) {
+  // full, or holding too much: start over. What is on screen comes back within a frame.
+  if (glyph_count >= GLYPH_SLOTS * 3 / 4 || glyph_bytes > GLYPH_BUDGET) {
+    for (int i = 0; i < GLYPH_SLOTS; i++) free(glyphs[i].mask);
+    memset(glyphs, 0, sizeof glyphs);
+    glyph_count = glyph_bytes = 0;
+  }
+  uint32_t bits;
+  memcpy(&bits, &size, sizeof bits);
+  uint64_t hash = ((uint64_t)(uintptr_t)face ^ (uint64_t)bits << 32 ^ (uint64_t)codepoint << 4 ^ sub) * 0x9e3779b97f4a7c15ull;
+  for (uint32_t at = (uint32_t)(hash >> 40);; at++) {
+    glyph *g = &glyphs[at & (GLYPH_SLOTS - 1)];
+    if (g->face) {
+      if (g->face == face && g->size == size && g->codepoint == codepoint && g->sub == sub) return g;
+      continue;
+    }
+    g->face = face; g->size = size; g->codepoint = codepoint; g->sub = sub;
+    glyph_count++;
+    glyph_fill(g);
+    return g;
+  }
+}
+
+// each channel of a premultiplied pixel times a / 255, rounded as plutovg's blends round
+static inline uint32_t scaled(uint32_t x, uint32_t a) {
+  uint32_t t = (x & 0xff00ff) * a;
+  t = ((t + ((t >> 8) & 0xff00ff) + 0x800080) >> 8) & 0xff00ff;
+  x = ((x >> 8) & 0xff00ff) * a;
+  x = (x + ((x >> 8) & 0xff00ff) + 0x800080) & 0xff00ff00;
+  return x | t;
+}
+
+// 0 when the canvas's state is not the cache's case, and plutovg has to draw the text
+static int fill_text_cached(int id, const char *utf8, float x, float y) {
+  plutovg_canvas_t *canvas = C(id);
+  if (canvases[id].clip_at >= 0) return 0;
+  plutovg_color_t color;
+  if (plutovg_canvas_get_paint(canvas, &color) || plutovg_canvas_get_operator(canvas) != PLUTOVG_OPERATOR_SRC_OVER) return 0;
+  plutovg_matrix_t m;
+  plutovg_canvas_get_matrix(canvas, &m);
+  if (m.b != 0 || m.c != 0 || m.a != m.d || !(m.a > 0)) return 0;
+  const float size = plutovg_canvas_get_font_size(canvas) * m.a;
+  float pen = x * m.a + m.e;
+  const float line = y * m.d + m.f;
+  if (!(size > 0 && size <= GLYPH_LARGEST) || !(fabsf(pen) < 1e6f) || !(fabsf(line) < 1e6f)) return 0;
+
+  const uint32_t alpha = (uint32_t)lroundf(color.a * plutovg_canvas_get_opacity(canvas) * 255);
+  if (alpha == 0) return 1;
+  const uint32_t solid = alpha << 24 | (uint32_t)lroundf(color.r * (float)alpha) << 16 | (uint32_t)lroundf(color.g * (float)alpha) << 8 | (uint32_t)lroundf(color.b * (float)alpha);
+  plutovg_surface_t *surface = canvases[id].surface;
+  const int width = plutovg_surface_get_width(surface), height = plutovg_surface_get_height(surface), stride = plutovg_surface_get_stride(surface);
+  uint8_t *data = plutovg_surface_get_data(surface);
+  const plutovg_font_face_t *face = plutovg_canvas_get_font_face(canvas);
+  const int qy = (int)floorf(line * 4 + 0.5f), py = qy >> 2;
+
+  plutovg_text_iterator_t it;
+  plutovg_text_iterator_init(&it, utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8);
+  while (plutovg_text_iterator_has_next(&it)) {
+    const plutovg_codepoint_t codepoint = plutovg_text_iterator_next(&it);
+    const int qx = (int)floorf(pen * 4 + 0.5f), px = qx >> 2;
+    const glyph *g = glyph_get(face, size, codepoint, (uint8_t)((qx & 3) | (qy & 3) << 2));
+    pen += g->advance;
+    if (!g->mask) continue;
+    const int left = px + g->left, top = py + g->top;
+    const int first = left < 0 ? -left : 0, last = left + g->w > width ? width - left : g->w;
+    for (int row = top < 0 ? -top : 0; row < g->h && top + row < height; row++) {
+      uint32_t *to = (uint32_t *)(data + (size_t)(top + row) * stride) + left;
+      const uint8_t *from = g->mask + (size_t)row * g->w;
+      for (int col = first; col < last; col++) {
+        const uint32_t cover = from[col];
+        if (cover == 0) continue;
+        const uint32_t source = cover == 255 ? solid : scaled(solid, cover);
+        to[col] = source + scaled(to[col], 255 - (source >> 24));
+      }
+    }
+  }
+  return 1;
+}
+
 void porth_canvas_text(int id, const char *utf8, float x, float y, int stroke) {
   if (!plutovg_canvas_get_font_face(C(id))) return;
+  if (!stroke && fill_text_cached(id, utf8, x, y)) return;
   plutovg_path_t *kept = park(id);
   if (stroke) plutovg_canvas_stroke_text(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, x, y);
     else plutovg_canvas_fill_text(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, x, y);
