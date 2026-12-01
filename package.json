@@ -1,6 +1,6 @@
 {
   "name": "@endel/porth",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Compile browser games written in TypeScript to native binaries: porffor plus a native WebGL2 and DOM runtime",
   "license": "MIT",
   "type": "module",

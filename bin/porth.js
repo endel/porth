@@ -451,6 +451,9 @@ const link = (units, angle, dawn, openxr) => {
   const unitList = path.join(work, 'units.txt');
   fs.writeFileSync(unitList, files.join('\n'));
   const zigExe = findZig();
+  // zig says nothing while it fetches and compiles SDL and the rest, minutes the first time for a target
+  const built = path.join(cache, 'built', `${triple}${options.release ? '-release' : ''}`);
+  if (!fs.existsSync(built)) console.error(`first build for ${triple}: fetching and compiling SDL and the platform's libraries, once (a few minutes)`);
   const build = () => {
     fs.rmSync(prefix, { recursive: true, force: true });
     const zig = spawnSync(zigExe, [
@@ -503,6 +506,8 @@ ${all.map(x => `void ${x}(void) { missing("${x}"); }`).join('\n')}
     process.stderr.write(zig.stderr);
     die('the native build failed');
   }
+  fs.mkdirSync(path.dirname(built), { recursive: true });
+  fs.writeFileSync(built, '');
   return path.join(prefix, targetOs === 'ios' ? 'lib' : 'bin');
 };
 
