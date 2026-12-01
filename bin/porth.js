@@ -180,26 +180,27 @@ const prepare = () => {
   } catch {}
 
   // a bundle that is never written: esbuild's resolution of every import in the graph is what's wanted
+  const resolveGraph = from => buildSync({
+    ...from,
+    absWorkingDir: fsRoot,
+    nodePaths,
+    bundle: true,
+    write: false,
+    metafile: true,
+    outdir: path.join(fsRoot, 'out'),
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2022',
+    jsx: 'automatic',
+    external: [ 'node:*' ],
+    loader: { ...Object.fromEntries(assetExtensions.map(x => [ `.${x}`, 'file' ])), '.css': 'empty' },
+    define,
+    logLevel: 'warning',
+  }).metafile.inputs;
   let graph;
   try {
-    graph = buildSync({
-      // resolved as if it sat beside the entry
-      stdin: { contents: start, resolveDir: path.dirname(entry), loader: 'js' },
-      absWorkingDir: fsRoot,
-      nodePaths,
-      bundle: true,
-      write: false,
-      metafile: true,
-      outdir: path.join(fsRoot, 'out'),
-      format: 'esm',
-      platform: 'browser',
-      target: 'es2022',
-      jsx: 'automatic',
-      external: [ 'node:*' ],
-      loader: { ...Object.fromEntries(assetExtensions.map(x => [ `.${x}`, 'file' ])), '.css': 'empty' },
-      define,
-      logLevel: 'warning',
-    }).metafile.inputs;
+    // resolved as if it sat beside the entry
+    graph = resolveGraph({ stdin: { contents: start, resolveDir: path.dirname(entry), loader: 'js' } });
   } catch {
     die('could not resolve the program\'s imports');
   }
@@ -213,6 +214,56 @@ const prepare = () => {
   // a string literal's text, its escapes read
   const unescape = text => text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]+)\}|([^]))/g, (_, x, u, point, other) =>
     other === undefined ? String.fromCodePoint(parseInt(x ?? u ?? point, 16)) : { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }[other] ?? other);
+
+  // workers, named the way bundlers find them: new Worker(new URL('./x.js', import.meta.url)). esbuild follows no
+  // such URL, so each script is resolved here and its own imports joined to the graph, until no new one turns up.
+  // runtime/web.js runs each on the main thread
+  const workerUrl = /new\s+Worker\s*\(\s*new\s+URL\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n])*)\1\s*,\s*import\.meta\.url\s*\)/g;
+  const workerScript = (from, text) => {
+    const script = path.resolve(path.dirname(from), unescape(text));
+    if (!fs.existsSync(script)) die(`cannot find the worker ${script}, started in ${from}`);
+    return script;
+  };
+  const workers = new Set(), scanned = new Set();
+  for (let found = [ null ]; found.length > 0;) {
+    found = [];
+    for (const file in graph) {
+      if (scanned.has(file) || file[0] === '<' || !(path.extname(file.replace(/[?#].*$/, '')).toLowerCase() in scriptLoaders)) continue;
+      scanned.add(file);
+      const source = path.resolve(fsRoot, file.replace(/[?#].*$/, '')), text = fs.readFileSync(source, 'utf8');
+      if (!text.includes('import.meta.url')) continue;
+      for (const match of text.matchAll(workerUrl)) {
+        const script = workerScript(source, match[2]);
+        if (!workers.has(script)) found.push(script);
+        workers.add(script);
+      }
+    }
+    if (found.length === 0) break;
+    let more;
+    try {
+      more = resolveGraph({ entryPoints: found });
+    } catch {
+      die('could not resolve the imports of the program\'s workers');
+    }
+    for (const file in more) graph[file] ??= more[file];
+  }
+  // a worker's script, compiled as a function of its global scope: its imports stay at the top, the rest runs
+  // each time a Worker starts it, with its own `self` and what a worker calls by bare name
+  const workerModule = script => path.join(out, path.relative(fsRoot, script) + '.worker.mjs');
+  const asWorker = (code, script) => {
+    const imports = [];
+    const body = code
+      .replace(/^import\b(?![.(])[^]*?;[ \t]*$/gm, statement => {
+        imports.push(statement);
+        return '';
+      })
+      .replace(/^export\s+(?=(?:async\s+)?(?:function|class|const|let|var)\b)/gm, '')
+      .replace(/^export\s*\{[^}]*\}\s*;?[ \t]*$/gm, '');
+    // named after its file, for what PORTH_DEBUG says of it
+    const name = `porth_worker_${path.basename(script).replace(/\.[^.]+$/, '').replace(/\W/g, '_')}`;
+    return `${imports.join('\n')}\nexport default function ${name}(self, postMessage, addEventListener, removeEventListener, close) {\n${body}\n}\n`;
+  };
+
   for (const file in graph) {
     // esbuild's own helper modules (<define:...>) have nothing on disk
     if (file !== '<stdin>' && (file[0] === '<' || /^[a-z-]{2,}:/.test(file))) continue;
@@ -251,6 +302,20 @@ const prepare = () => {
         const target = targets.get(unescape(text));
         return target === undefined ? whole : before + target;
       });
+    }
+    // a worker is started from its compiled-in script, not a URL
+    if (code && code.includes('import.meta.url')) {
+      const scripts = [];
+      code = code.replace(workerUrl, (whole, quote, text) => {
+        scripts.push(`import __porth_worker_${scripts.length} from ${JSON.stringify(workerModule(workerScript(source, text)))};`);
+        return `new Worker(__porth_worker_${scripts.length - 1}`;
+      });
+      if (scripts.length > 0) code = `${scripts.join('\n')}\n${code}`;
+    }
+    if (workers.has(source)) {
+      const to = workerModule(source);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to, asWorker(code, source));
     }
     // the interpreter is linked only into programs that name WebAssembly
     if (options.wasm === undefined && code && code.includes('__porth_WebAssembly')) options.wasm = true;
