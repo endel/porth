@@ -222,7 +222,17 @@ URL.revokeObjectURL = revokeObjectURL;
 
 // --- navigator
 
-const platform = process.platform === 'darwin' ? 'MacIntel' : process.platform === 'win32' ? 'Win32' : 'Linux x86_64';
+// porffor's process.platform tells darwin from everything else, so Windows is asked of the C compiler
+const windows = (() => {
+  let win32 = 0;
+  Porffor.c`
+#ifdef _WIN32
+  win32 = 1;
+#endif
+`;
+  return win32 ? true : false;
+})();
+const platform = process.platform === 'darwin' ? 'MacIntel' : windows ? 'Win32' : 'Linux x86_64';
 // porffor has a navigator of its own, which only names its version: the page's is this one (bin/porth.js renames it)
 globalThis.__porth_navigator = {
   userAgent: `Mozilla/5.0 (${platform}) porth`,

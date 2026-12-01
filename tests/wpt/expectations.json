@@ -28,35 +28,6 @@
     "webtransport/close2.https.any.js": {
       "pulling incomingBidirectionalStreams while closed resolves should not produce a stream": "FAIL"
     },
-    "webtransport/connect.https.any.js": {
-      "WebTransport session is established with status code 204": "FAIL",
-      "Echo back request headers": "FAIL",
-      "Validate subprotocol headers sent": "FAIL",
-      "Protocol with double-quote is escaped in wt-available-protocols header": "FAIL",
-      "Protocol with backslash is escaped in wt-available-protocols header": "FAIL",
-      "Cookie header is not echoed back": "FAIL"
-    },
-    "webtransport/constructor-sharedarraybuffer.https.any.js": {
-      "WebTransport constructor should reject serverCertificateHashes value of type 'SharedArrayBuffer'": "FAIL",
-      "WebTransport constructor should reject serverCertificateHashes value of type 'Uint8Array(SharedArrayBuffer)'": "FAIL"
-    },
-    "webtransport/export-keying-material.https.any.js": {
-      "exportKeyingMaterial returns the requested number of bytes": "FAIL",
-      "exportKeyingMaterial can be called while connecting": "FAIL",
-      "The same inputs on one session produce identical keying material": "FAIL",
-      "Different labels produce different keying material": "FAIL",
-      "Different contexts produce different keying material": "FAIL",
-      "Different sessions produce different keying material": "FAIL",
-      "exportKeyingMaterial accepts ArrayBuffer and ArrayBufferView inputs": "FAIL",
-      "exportKeyingMaterial respects non-zero ArrayBufferView offsets": "FAIL",
-      "exportKeyingMaterial accepts empty label and context inputs": "FAIL",
-      "exportKeyingMaterial accepts 255-byte label and context inputs": "FAIL",
-      "exportKeyingMaterial rejects label and context inputs over 255 bytes": "FAIL",
-      "exportKeyingMaterial rejects a zero output length": "FAIL",
-      "exportKeyingMaterial rejects an output length over 4096 bytes": "FAIL",
-      "exportKeyingMaterial requires all three arguments": "FAIL",
-      "exportKeyingMaterial rejects after the session closes": "FAIL"
-    },
     "webtransport/historical.https.sub.any.js": {
       "WebTransportError(init) constructor is removed": "FAIL"
     },

@@ -1,6 +1,6 @@
 // WebTransport over the platform's QUIC client (platform/porth_wt.zig): one connection per session, polled with
 // the other sockets. What the connection reports arrives as records: a kind, an id, a code and a payload.
-import { wtConnect, wtPoll, wtOpen, wtSend, wtEnd, wtDatagram, wtMaxDatagram, wtDatagramOption, wtStats, wtStreamStats, wtClose, wtDestroy } from './native.js';
+import { wtConnect, wtPoll, wtOpen, wtSend, wtEnd, wtDatagram, wtMaxDatagram, wtDatagramOption, wtStats, wtStreamStats, wtExport, wtClose, wtDestroy } from './native.js';
 import { startPolling, stopPolling } from './net.js';
 import { ReadableStream, WritableStream } from './streams.js';
 
@@ -24,7 +24,8 @@ const deferred = () => {
 };
 
 export class WebTransportError extends DOMException {
-  // (message, options), or the options alone as the standard first had it
+  // (message, options), or the options alone as the standard first had it: web-platform-tests' own stream tests
+  // still abort with the old form, though its historical.https test wants it gone
   constructor(message = '', init = {}) {
     if (message !== null && typeof message === 'object') [ message, init ] = [ message.message ?? '', message ];
     super(String(message), 'WebTransportError');
@@ -619,8 +620,27 @@ export class WebTransport {
     return stats === null ? handled(Promise.reject(gone())) : Promise.resolve(stats);
   }
 
-  exportKeyingMaterial() {
-    return Promise.reject(new DOMException('porth: exportKeyingMaterial is not supported.', 'NotSupportedError'));
+  // bytes the server derives too, from the same label and context: a TLS exporter of this session's own
+  exportKeyingMaterial(label, context, length) {
+    let labelBytes, contextBytes, size;
+    try {
+      if (context === undefined || length === undefined) throw new TypeError('exportKeyingMaterial takes a label, a context and a length.');
+      // copied: the page may write to its buffers before a connecting session gets to them
+      labelBytes = bytesOfSource(label).slice();
+      contextBytes = bytesOfSource(context).slice();
+      size = enforceRange(length, 'The length');
+      if (labelBytes.length > 255 || contextBytes.length > 255) throw new RangeError('The label and the context are at most 255 bytes each.');
+      if (size === 0 || size > 4096) throw new RangeError('The length is between 1 and 4096 bytes.');
+    } catch (e) {
+      return handled(Promise.reject(e));
+    }
+    const gone = () => new DOMException('The WebTransport has no session to export from.', 'InvalidStateError');
+    const exported = () => {
+      const out = new Uint8Array(size);
+      if ((this._state !== 'connected' && this._state !== 'draining') || !wtExport(this._handle, labelBytes, contextBytes, out)) throw gone();
+      return out;
+    };
+    return handled(this._state === 'connecting' ? this.ready.then(exported, () => { throw gone(); }) : new Promise(resolve => resolve(exported())));
   }
 
   createSendGroup() {

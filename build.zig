@@ -85,8 +85,6 @@ pub fn build(b: *std.Build) void {
     c_flags.appendSlice(b.allocator, &.{
         if (release) "-O3" else "-O1",
         "-w",
-        "-fno-unwind-tables",
-        "-fno-asynchronous-unwind-tables",
         // unused node runtime code (tls, crypto, uv) must be strippable: its libraries are not linked
         "-ffunction-sections",
         "-fdata-sections",
@@ -95,6 +93,13 @@ pub fn build(b: *std.Build) void {
         // nothing reads errno after a math call: without it sqrt is an instruction, not a call into the C library
         "-fno-math-errno",
     }) catch @panic("OOM");
+    // No unwind tables, except where a profile walks stacks by them: PORTH_PROFILE on Windows reads each frame's
+    // caller from its function's entry in .pdata, and a function without one sends the walk astray
+    if (symbols and os == .windows) {
+        c_flags.appendSlice(b.allocator, &.{"-fasynchronous-unwind-tables"}) catch @panic("OOM");
+    } else {
+        c_flags.appendSlice(b.allocator, &.{ "-fno-unwind-tables", "-fno-asynchronous-unwind-tables" }) catch @panic("OOM");
+    }
 
     var files: std.ArrayList([]const u8) = .empty;
     var it = std.mem.tokenizeScalar(u8, unit_files, '\n');

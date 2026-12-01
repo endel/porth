@@ -441,6 +441,15 @@ export fn porth_wt_stream_stats(handle: c_int, stream: f64, sending: c_int, out:
     return 0;
 }
 
+/// Fills `out` with keying material both ends of the session derive alike from a label and a context of at most
+/// 255 bytes each: the page's exportKeyingMaterial. -1 before the session is up and once it is gone.
+export fn porth_wt_export(handle: c_int, label: [*]const u8, label_size: usize, context: [*]const u8, context_size: usize, out: [*]u8, size: usize) c_int {
+    const self = wtOf(handle) orelse return -1;
+    const session = self.session() orelse return -1;
+    session.exportKeyingMaterial(self.session_id, label[0..label_size], context[0..context_size], out[0..size]) catch return -1;
+    return 0;
+}
+
 /// Closes the session with a code and reason. Its end still arrives as a record.
 export fn porth_wt_close(handle: c_int, code: f64, reason: [*]const u8, size: usize) void {
     const self = wtOf(handle) orelse return;
