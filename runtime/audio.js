@@ -446,6 +446,24 @@ class PassNode extends AudioNode {
   }
 }
 
+// a compressor and a convolver pass sound through unchanged (no limiter, no reverb), constructed either way
+class DynamicsCompressorNode extends PassNode {
+  constructor(context, options) {
+    super(context, {
+      threshold: options?.threshold ?? -24, knee: options?.knee ?? 30, ratio: options?.ratio ?? 12,
+      attack: options?.attack ?? 0.003, release: options?.release ?? 0.25,
+    });
+    this.reduction = 0;
+  }
+}
+class ConvolverNode extends PassNode {
+  constructor(context, options) {
+    super(context, {});
+    this.buffer = options?.buffer ?? null;
+    this.normalize = !options?.disableNormalization;
+  }
+}
+
 class AnalyserNode extends AudioNode {
   constructor(context, options) {
     super(context, ANALYSER);
@@ -544,11 +562,11 @@ class AudioContext extends DOMEventTarget {
   createMediaElementSource(mediaElement) { return new MediaElementAudioSourceNode(this, { mediaElement }); }
   createBuffer(numberOfChannels, length, sampleRate) { return new AudioBuffer({ numberOfChannels, length, sampleRate }); }
   createBiquadFilter() { return new BiquadFilterNode(this); }
-  createDynamicsCompressor() { return new PassNode(this, { threshold: -24, knee: 30, ratio: 12, attack: 0.003, release: 0.25 }); }
+  createDynamicsCompressor() { return new DynamicsCompressorNode(this); }
   createDelay(maxDelayTime) { return new DelayNode(this, { maxDelayTime }); }
   createPanner() { return new PannerNode(this); }
   createWaveShaper() { return new WaveShaperNode(this); }
-  createConvolver() { return new PassNode(this, {}); }
+  createConvolver() { return new ConvolverNode(this); }
   createAnalyser() { return new AnalyserNode(this); }
   createConstantSource() { return new ConstantSourceNode(this); }
   createPeriodicWave() { return {}; }
@@ -572,9 +590,29 @@ class AudioContext extends DOMEventTarget {
   }
 }
 
+// an offline context decodes and makes buffers, which pages use it for when they want another sample rate; nothing
+// renders offline, so startRendering refuses
+class OfflineAudioContext extends DOMEventTarget {
+  constructor(numberOfChannels, length, sampleRate) {
+    super();
+    const options = typeof numberOfChannels === 'object' ? numberOfChannels : { numberOfChannels, length, sampleRate };
+    this.sampleRate = options.sampleRate ?? audioRate();
+    this.length = options.length ?? 0;
+    this.numberOfChannels = options.numberOfChannels ?? 1;
+    this.currentTime = 0;
+    this.state = 'suspended';
+    this.oncomplete = null;
+  }
+  decodeAudioData(data, onDecoded, onError) { return AudioContext.prototype.decodeAudioData.call(this, data, onDecoded, onError); }
+  createBuffer(numberOfChannels, length, sampleRate) { return new AudioBuffer({ numberOfChannels, length, sampleRate }); }
+  startRendering() { return Promise.reject(failure('OfflineAudioContext cannot render here', 'NotSupportedError')); }
+}
+
 // --- <audio>
 
 const playable = /(ogg|vorbis|mpeg|mp3|wav|wave)/i;
+// codecs with no decoder here, whatever container names them: audio/ogg; codecs="opus" is no Vorbis
+const unplayable = /(opus|flac|mp4a|aac|alac)/i;
 
 class HTMLAudioElement extends HTMLElement {
   constructor(src) {
@@ -601,7 +639,7 @@ class HTMLAudioElement extends HTMLElement {
     if (src) this.src = src;
   }
   canPlayType(type) {
-    if (!playable.test(type)) return '';
+    if (!playable.test(type) || unplayable.test(type)) return '';
     return /codecs=/.test(type) ? 'probably' : 'maybe';
   }
   get src() { return this._src; }
@@ -754,5 +792,8 @@ globalThis.PannerNode = PannerNode;
 globalThis.AudioListener = AudioListener;
 globalThis.DelayNode = DelayNode;
 globalThis.WaveShaperNode = WaveShaperNode;
+globalThis.ConvolverNode = ConvolverNode;
+globalThis.DynamicsCompressorNode = DynamicsCompressorNode;
+globalThis.OfflineAudioContext = OfflineAudioContext;
 globalThis.HTMLAudioElement = HTMLAudioElement;
 globalThis.Audio = HTMLAudioElement;
