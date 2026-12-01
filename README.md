@@ -20,12 +20,16 @@ porth build dev/net.ts --assets public -o out
 PORTH_URL='http://localhost:2567/?name=Mac' ./out/net   # the page's address: its server and query
 ```
 
-## Requirements
+## Install
 
-- zig 0.17+
+```sh
+npm install -g @endel/porth
+```
+
 - node 26+ (porffor needs `--experimental-import-text`)
 - Xcode, for iOS only
-- `git submodule update --init` for `vendor/porffor`, and `npm install` (esbuild)
+
+zig 0.17 is downloaded into `~/.cache/porth` on the first build, unless the `zig` on the path is a 0.17 already; `PORTH_ZIG=<path>` names another. From a git checkout: `git submodule update --init` for `vendor/porffor`, and `npm install` (esbuild).
 
 SDL3, plutovg, ada, [quic-zig](https://github.com/endel/quic-zig) (sockets and TLS) and wasmz (only for programs using WebAssembly) are fetched by zig; stb_image, stb_vorbis, dr_mp3 and dr_wav are in `platform/vendor`; ANGLE, the SDL3 iOS framework, Dawn (only for programs using WebGPU) and Khronos's OpenXR SDK (only for programs using WebXR) are downloaded into `~/.cache/porth` on first use.
 

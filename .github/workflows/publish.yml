@@ -1,0 +1,45 @@
+name: publish
+
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+  pull_request:
+    paths: [package.json, bin/**, build.zig, build.zig.zon, .github/workflows/publish.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # npm trusted publishing
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true # the tarball takes vendor/porffor from disk
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+
+      - id: version
+        run: |
+          local=$(node -p "require('./package.json').version")
+          published=$(npm view @endel/porth version 2>/dev/null || echo none)
+          echo "local $local, published $published"
+          echo "changed=$([ "$local" != "$published" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - run: npm pack
+
+      # what a user gets: installed from the tarball, zig downloaded on the first build
+      - name: build an example with the packed install
+        run: |
+          npm install -g ./endel-porth-*.tgz
+          mkdir "$RUNNER_TEMP/game" && cp examples/triangle/main.ts "$RUNNER_TEMP/game/"
+          cd "$RUNNER_TEMP/game" && porth build main.ts -o out
+          test -x out/main
+
+      - if: github.event_name != 'pull_request' && steps.version.outputs.changed == 'true'
+        run: npm publish ./endel-porth-*.tgz --access public
