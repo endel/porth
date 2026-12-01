@@ -18,7 +18,8 @@ PORTH_PORFFOR=~/src/porffor npm run bench -- micro js --only native    # another
 - Results are in `dist/bench/results.json`; copy it aside before a change to compare.
 - The C porffor emitted for a build stays in `~/.cache/porth/build/<hash>/units/` (the newest directory). The page's modules are `src_...<file>.c`, the builtins `porf_builtins.c`, shared inline helpers `porf.h`. Reading the loop of a benchmark there is the quickest way to see what an operation costs.
 - A profile with names: build with `--release --debug`, run with `PORTH_BENCH=100000`, then `sample <name> 6 -file out.txt`. `sample`'s "Sort by top of stack" mixes in idle worker threads: read the main thread.
-- A changed builtin (`compiler/builtins/*.ts`) needs `builtins_precompiled.js` regenerated, from an LF checkout (see `porffor-issues.md`, items 2 and 3). A change in `codegen.js` or `render.js` does not.
+- A changed builtin (`compiler/builtins/*.ts`) needs `builtins_precompiled.js` regenerated: `node --experimental-import-text compiler/precompile.js` in the checkout, under two seconds, and from a CRLF checkout too since 2026-12-01 (see `porffor-issues.md`, items 2 and 3). A change in `codegen.js` or `render.js` does not.
+- On Windows, a `--debug` build's `PORTH_PROFILE` names callers too: `PORTH_PROFILE_CALLERS=icSlow,object_get` adds a table of who reached the functions named by the first part, through any named by the second.
 - Add a benchmark for the case first, in `examples/bench/micro/js.js`: the function gets `n`, does the operation `n` times, and returns a number that depends on the work.
 
 ## The gaps, worst first
@@ -40,6 +41,8 @@ PORTH_PORFFOR=~/src/porffor npm run bench -- micro js --only native    # another
 | 13 | array and typed array reads and writes | 1.3 to 1.9 | 0.6 to 0.9 | 2x |
 
 At parity: a plain function call, `Math.sqrt`/`Math.sin`, `for...of` over an array.
+
+The same suites on a Windows laptop (an RTX 3070 one, 2026-12-01, porth's side only) run 1.3 to 2 times the M1 Pro's figures, in the same order: `new` of a class 152, spread call 55, getter 33, method call 27, three property reads 17, `Map.get` 40, `instanceof` 40. 4000 three.js meshes take 61 ms of script a frame there.
 
 What these add up to in three.js (`micro three`): `Vector3.applyMatrix4` 96 against 2.2, `Matrix4.compose` 143 against 3.7, `Matrix4.multiplyMatrices` 254 against 18, `updateMatrixWorld` over 1000 unmoved objects 554 against 41 per object.
 
@@ -64,6 +67,8 @@ Why it matters: three.js allocates little per frame, but startup (the minecraft 
 `add3(...args)` becomes `porf_call_dynamic_arr(fn, this, newTarget, array)`: the generic call path, though the callee is a known three-parameter function. Not looked at further.
 
 ### 3. `Math.floor`, `Math.min`, `Math.max`
+
+**Done on 2026-12-01**, on the fork's `math-at-the-call` branch (endel/porffor#1), which `vendor/porffor` does not point at yet: `InlineCalls` in `compiler/builtins.js` computes `floor`, `ceil`, `trunc`, `round`, `abs` and `sqrt` at the call, and `min` and `max` of up to four arguments through `porf_math_min`/`porf_math_max`, with `ToNumber` on each argument in order. 47.9 ns became 7.3 on the Windows laptop. `examples/checks/math.js` holds the cases (NaN, the zeros, strings, bigints, spreads, the functions as values). What it was:
 
 ```c
 _2363 = p_builtins___Math_floor(_2362);          // boxed argument, call into porf_builtins.c
@@ -104,7 +109,10 @@ if (porf_jv_type(a) == 4 | porf_jv_type(b) == 4) p_builtins___Porffor_bigint_bin
 
 A value read from a property has no known type, so every operation on it checks for strings and bigints and re-boxes its result. A loop over plain numbers (`function call` above) has none of this and matches Chrome. So the lever is knowing more types: inferring a field's type from its class's constructor, or guessing "number" and falling back.
 
-**Open question, worth answering first:** in a profile of `pages webgl-cubes`, property reads are about 27% of the frame, and a third of that is in `__Porffor_object_get_icSlow`, the path taken when the cache misses. The callers are three.js's `painterSortStable` (render list sort), `updateMatrixWorld`, `updateMatrix` and `setProgram`. These read fields of objects that all have the same layout, so they should hit. Ruled out by benchmark: properties made with `Object.defineProperty` (they read at normal speed) and objects of 300 properties (17 ns, slower but cached). Not ruled out: reads of a property that is absent (`a.materialVariant` in the comparator), whose cached "not there" answer depends on a global epoch (`icEpoch`) that something may be bumping every frame.
+**Answered on 2026-12-01, on Windows:** the epoch is not it, and neither are absent properties. `icEpoch` stops moving after the first frame, and a read of a property an object lacks costs 10 ns in every shape tried (`property read, absent, ...` in `micro js`, and `object.isSkinnedMesh` on real meshes in `micro three`). In the profile there, `get_ic` itself is 26.6% of the frame and `get_icSlow` 6.6%, reached from `painterSortStable` (25% of it), `updateMatrixWorld` (13%) and `setProgram` (12%).
+Counted in `get_ic` for one frame of 4000 cubes, 315 000 reads leave the fast path, 79 a cube: 58% find nothing at the site for the receiver's shape, 17% find the site's word for that shape (one of four, picked by the shape's two low bits) held by another shape, 18% are accessors or found through the epoch, and 8% are data further up the chain than the receiver's own prototype. No read is a full miss: each costs 5 to 20 ns on the real objects. So the site's cache is too small for three.js, four direct-mapped own words and two prototype entries, rather than wrong: more entries, or own words keyed by more of the shape, is the thing to try.
+
+**The question as it stood:** in a profile of `pages webgl-cubes`, property reads are about 27% of the frame, and a third of that is in `__Porffor_object_get_icSlow`, the path taken when the cache misses. The callers are three.js's `painterSortStable` (render list sort), `updateMatrixWorld`, `updateMatrix` and `setProgram`. These read fields of objects that all have the same layout, so they should hit. Ruled out by benchmark: properties made with `Object.defineProperty` (they read at normal speed) and objects of 300 properties (17 ns, slower but cached). Not ruled out: reads of a property that is absent (`a.materialVariant` in the comparator), whose cached "not there" answer depends on a global epoch (`icEpoch`) that something may be bumping every frame.
 
 ### 8. `instanceof`
 
@@ -130,7 +138,7 @@ three.js keeps per-object renderer state in `WeakMap`s (`properties.get(material
 
 Smaller, and porth's to fix:
 
-- 2d canvas, on the CPU with plutovg: a four-segment stroke 47 µs against 1.6, `fillText` of twelve characters 34 µs against 1.8 (glyph outlines are rasterized every time: no glyph cache).
+- 2d canvas, on the CPU with plutovg: a four-segment stroke 47 µs against 1.6. `fillText` of twelve characters was 34 µs against 1.8 with the string's outline rasterized on every call; since 2026-12-01 upright text in a plain colour is blended from a cache of glyph coverage (`platform/porth_canvas.c`), 2.7 µs where it was 41 on a Windows laptop. Stroked, rotated, clipped or gradient-filled text still takes plutovg's path.
 - WebGL uniform and state calls are 2 to 3 times Chrome's main-thread cost (62 ns for `uniform1f`). Chrome only queues them for another process, so this is not all overhead. A context without error checks (`SDL_GL_CONTEXT_NO_ERROR`) changed nothing.
 - Apple's OpenGL takes 20 µs for a `bufferSubData` into a buffer that queued draws still use.
 - WebGPU's smallest calls (`setPipeline` 42 ns against 28, `setVertexBuffer` 55 against 32) pay for a property read and a call through the wrapper class.

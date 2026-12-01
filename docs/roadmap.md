@@ -15,14 +15,14 @@ Gain, both panners, biquad filter, delay, wave shaper, analyser, the sources and
 
 - `DynamicsCompressorNode` and `ConvolverNode` pass sound through unchanged: no reverb, no limiter on a loud mix (it clips).
 - `PannerNode` pans by equal power only: `panningModel: 'HRTF'` gives no sense of above or behind.
-- A mono source through `StereoPannerNode` is panned as a stereo one: centred it is 3 dB louder than in a browser.
 - No `AudioWorklet`, no params driven by another node's signal (an LFO on a filter's frequency).
 - AAC does not decode (`canPlayType` says so; Ogg Vorbis, MP3 and WAV do).
 - Nodes in a feedback loop are never freed: a game that builds an echo per sound grows until the mixer's 1024 nodes are used.
 
 ## 3. Assets
 
-- **Compressed textures.** No `WEBGL_compressed_texture_*` extension is offered, so KTX2/Basis assets have to transcode to plain RGBA, which costs memory. three.js's Basis and Draco decoders also failed to load in its example pages (a fetch of the decoder from `three/examples/jsm/libs` that fails): untraced.
+- **Compressed textures.** No `WEBGL_compressed_texture_*` extension is offered, so KTX2/Basis assets have to transcode to plain RGBA, which costs memory.
+- **three.js's Basis and Draco decoders.** `KTX2Loader` and `DRACOLoader` fetch their decoder's script as text from `three/examples/jsm/libs`, paste it after a function's own source (`fn.toString()`) and start the result as a `Worker` from a blob URL. The fetch that fails in the example pages is only the first of three things missing: there is no `Worker`, and no code is compiled at run time. They need a prelude each (`runtime/preludes/`, as pixi has) that runs the decoder's WebAssembly on the main thread.
 - **Images.** PNG, JPEG, GIF and BMP only: no WebP, AVIF or SVG.
 - **Fonts.** A family named in CSS or loaded with `FontFace` is not fetched: only system fonts and files in `fonts/`.
 - **Video.** No `<video>`: no cutscenes, no video textures, no `importExternalTexture`.
@@ -40,8 +40,6 @@ Elements exist and hold state, and nothing draws them: an HTML and CSS HUD, or a
 This is the largest item here by far, and deferred: a layout and paint engine for the DOM.
 Until then a game's interface has to be canvas-drawn (pixi, three.js sprites, the 2d canvas as a texture).
 
-Selectors stop short of sibling combinators (`+`, `~`), `:is()`, `:has()` and a `:not()` holding more than one compound: a query using one finds nothing, or the wrong elements.
-
 ## 6. Networking
 
 `fetch`, HTTP, WebSocket and WebTransport work.
@@ -49,7 +47,7 @@ Selectors stop short of sibling combinators (`+`, `~`), `:is()`, `:has()` and a 
 - TLS 1.3 only: a server limited to 1.2 fails the handshake.
 - HTTP/1.1, one request per connection.
 - WebSocket compression is not negotiated.
-- WebTransport, from what its web-platform-tests fail on (`tests/wpt/expectations.json`): the CONNECT request's `:authority` leaves out the port, and only a 200 opens a session, not any 2xx (both quic-zig's); no `exportKeyingMaterial`. Run on macOS only.
+- WebTransport: what its web-platform-tests still fail on is in `tests/wpt/expectations.json`, one case of closing and one whose server handler the pinned tests lack. Run on macOS and Windows.
 - No WebRTC: no peer-to-peer, no voice.
 - No IndexedDB or Cache API, for games that keep downloaded assets.
 
@@ -65,7 +63,7 @@ Selectors stop short of sibling combinators (`+`, `~`), `:is()`, `:has()` and a 
 ## 8. Shipping
 
 - macOS: `--app` builds a signed `.app`, but with no hardened runtime or notarization, and its minimum macOS is the building Mac's version.
-- Windows: the executable is unsigned. That it opens without a console window, shows its `--icon`, and still prints to the terminal it was started from are unchecked on Windows.
+- Windows: the executable is unsigned. An `--icon` built on macOS holds seven sizes, and how sharp the small ones look on Windows is unchecked.
 - Linux builds link and have never been run. iOS ran on one phone: rendering, multi-touch and rotation; audio, networking, storage and backgrounding are unchecked there.
 - No `index.html` entry: what the page's markup provides has to be set by a script imported first.
 - Nothing for a store's requirements: Steam's overlay and input, iOS's launch screen and orientation beyond the defaults, controller glyphs.

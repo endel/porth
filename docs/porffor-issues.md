@@ -22,6 +22,8 @@ Link-time optimization would let it, but does not link with zig's MinGW C librar
 Upstream has since reworked this path (`a201b0ad`, "inline caches pass key pointers, slots cache hash").
 A back-to-back run of webgl_interactive_cubes built before and after that merge showed no clear change (median script 13 to 16 ms before, 14 to 24 ms after, on a machine busy with other work), so the profile above should be retaken on a quiet machine before filing.
 
+Retaken on 2026-12-01 with `bench/webgl-cubes` at 4000 meshes (68 ms of script a frame): 26.6% in `get_ic`, 6.6% in `get_icSlow`, 3.2% in `__Porffor_object_get`. Where the reads that leave the fast path go is in `porffor-performance.md`, item 7.
+
 What to ask for: an inline fast path for a monomorphic hit (shape compare and slot load emitted at the read site), with the helper kept for misses.
 
 ### 2. Precompiled builtins depend on the checkout's line endings
@@ -30,9 +32,11 @@ What to ask for: an inline fast path for a monomorphic hit (shape compare and sl
 The difference is not cosmetic: the string table loses entries such as `porf_env_new` and `#closure_env_local`, and the file is about 16 KB smaller.
 From an LF checkout, Windows reproduces upstream's committed file byte for byte.
 
-Status: worked around by regenerating from an LF worktree (`72f584c3`). The cause inside the compiler was not traced.
+The cause: eight builtin files start with `// @porf --closures`, and `precompile.js` takes that line up to its `\n`, so with CRLF the flag read is `--closures\r`, which is no flag. Those files compile without closures.
 
-What to ask for: a `.gitattributes` with `* text=auto eol=lf`, or a parser that treats `\r\n` as `\n`. The second also covers user programs saved with CRLF, which were not tested here.
+Status: fixed on the fork's `math-at-the-call` branch on 2026-12-01 (endel/porffor#1) (`precompile.js` reads its sources with `\r\n` as `\n`): a CRLF checkout on Windows now reproduces the committed file byte for byte.
+
+What to ask for: that fix, or a `.gitattributes` with `* text=auto eol=lf`. User programs saved with CRLF were not tested here.
 
 ### 3. `builtins_precompiled.js` conflicts on every merge
 
@@ -54,7 +58,7 @@ What to ask for: write a unit only when its content changed.
 
 After the switch of generated code to the System V calling convention (CanadaHonk/porffor#493), porth's sampling profiler (`platform/win32/porth_profile.c`, `RtlVirtualUnwind` over `.pdata`) often loses the chain inside generated functions.
 Self times are correct; caller attribution is not.
-The cause was not isolated: porth also compiles units with `-fno-unwind-tables`, which may matter as much as the convention.
+The cause was porth's, not the convention: units were compiled with `-fno-unwind-tables`, so generated functions had no entry in `.pdata` and the walk took each for a leaf. Since 2026-12-01 a `--debug` build on Windows keeps the tables, and the chain reaches `main` at the same speed. Nothing to ask upstream.
 
 ### 6. The runtime assumes POSIX
 

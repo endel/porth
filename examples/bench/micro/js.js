@@ -47,6 +47,18 @@ for (let i = 0; i < N; i++) defined.push(new Defined(i));
 for (let i = 0; i < 64; i++) byNumber[2800 + i * 7] = i;
 // more properties than a material has
 for (let i = 0; i < 64; i++) { const o = {}; for (let k = 0; k < 300; k++) o[`p${k}`] = k; o.last = i; wide.push(o); }
+// three.js asks every object what it is by flags most of them lack (object.isSkinnedMesh), three classes down from
+// the one that would define them, and its render items are one layout with a field only some were given
+class Dispatcher { on() { return 1; } }
+class Node3 extends Dispatcher { constructor(i) { super(); this.isNode3 = true; this.id = i; this.visible = true; } step() { return this.id; } }
+class Solid extends Node3 { constructor(i) { super(i); this.isSolid = true; this.order = i & 7; } }
+const solids = [], items = [];
+for (let i = 0; i < N; i++) {
+  solids.push(new Solid(i));
+  const item = { id: i, order: i & 7, z: i * 0.5 };
+  if (i % 2 === 0) item.variant = i;
+  items.push(item);
+}
 const add3 = (a, b, c) => a + b + c;
 const sum = (...rest) => { let s = 0; for (let i = 0; i < rest.length; i++) s += rest[i]; return s; };
 const makeCounter = () => { let c = 0; return () => ++c; };
@@ -57,6 +69,13 @@ bench('property read, four layouts', n => { let s = 0; for (let i = 0; i < n; i+
 bench('property read, defined with a descriptor', n => { let s = 0; for (let i = 0; i < n; i++) s += defined[i & 1023].id; return s; });
 bench('property read, beside a descriptor one', n => { let s = 0; for (let i = 0; i < n; i++) { const d = defined[i & 1023]; s += d.a + d.b; } return s; });
 bench('property read, object of 300 properties', n => { let s = 0; for (let i = 0; i < n; i++) s += wide[i & 63].last; return s; });
+bench('property read, absent, object literal', n => { let s = 0; for (let i = 0; i < n; i++) if (plain[i & 1023].w === undefined) s++; return s; });
+bench('property read, absent, one class', n => { let s = 0; for (let i = 0; i < n; i++) if (vecs[i & 1023].w === undefined) s++; return s; });
+bench('property read, absent, three classes deep', n => { let s = 0; for (let i = 0; i < n; i++) if (!solids[i & 1023].isSkinned) s++; return s; });
+bench('property read, absent in half the objects', n => { let s = 0; for (let i = 0; i < n; i++) if (items[i & 1023].variant === undefined) s++; return s; });
+bench('property read, own, three classes deep', n => { let s = 0; for (let i = 0; i < n; i++) { const o = solids[i & 1023]; if (o.isSolid && o.visible) s += o.order; } return s; });
+bench('method call, two classes up', n => { let s = 0; for (let i = 0; i < n; i++) s += solids[i & 1023].step(); return s; });
+bench('method call, three classes up', n => { let s = 0; for (let i = 0; i < n; i++) s += solids[i & 1023].on(); return s; });
 bench('property read, number key', n => { let s = 0; for (let i = 0; i < n; i++) s += byNumber[2800 + (i & 63) * 7]; return s; });
 bench('property write, number key', n => { for (let i = 0; i < n; i++) byNumber[2800 + (i & 63) * 7] = i; return byNumber[2800]; });
 bench('property write', n => { for (let i = 0; i < n; i++) { const v = vecs[i & 1023]; v.x = i; v.y = i; } return vecs[5].x; });
