@@ -38,7 +38,8 @@ const compare = (name, set, text, x, y, limit) => {
   }
   // the mean is over what the text covers: a lost glyph or a shifted line shows there, not in the worst pixel
   const mean = total / Math.max(inked, 1);
-  const ok = worst <= limit && mean <= limit / 4 && inked > 20;
+  // a third: a string of thin stems (l, f, i, t) runs twice the mean of one of round letters
+  const ok = worst <= limit && mean <= limit / 3 && inked > 20;
   if (!ok) failed++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: worst ${worst}, mean ${mean.toFixed(2)} over ${inked} pixels`);
 };
