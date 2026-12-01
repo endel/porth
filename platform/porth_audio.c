@@ -610,16 +610,18 @@ static void render(node *n) {
     }
     case PORTH_NODE_PANNER: {
       sum_inputs(n);
+      const int mono = n->mono;
       n->mono = 0;
       double pan = param_at(&n->params[0], t);
       pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
-      // equal power, as StereoPannerNode pans a stereo input
-      const double x = (pan <= 0 ? pan + 1 : pan) * PI / 2;
+      // equal power. One signal is placed between the speakers, 3 dB down in each at the centre; a stereo one keeps
+      // its near side and has the far one folded into it
+      const double x = (mono ? (pan + 1) / 2 : pan <= 0 ? pan + 1 : pan) * PI / 2;
       const float c = (float)cos(x), s = (float)sin(x);
       for (int i = 0; i < QUANTUM; i++) {
         const float l = n->out[i * 2], r = n->out[i * 2 + 1];
-        n->out[i * 2] = pan <= 0 ? l + r * c : l * c;
-        n->out[i * 2 + 1] = pan <= 0 ? r * s : r + l * s;
+        n->out[i * 2] = mono ? l * c : pan <= 0 ? l + r * c : l * c;
+        n->out[i * 2 + 1] = mono ? l * s : pan <= 0 ? r * s : r + l * s;
       }
       break;
     }
