@@ -19,10 +19,25 @@ const stripQuery = url => {
   return cut === -1 ? url : url.slice(0, cut);
 };
 
+// a directory as the path of a file: url. A Windows one is /C:/dir, with forward slashes
+export const fileUrlPath = dir => {
+  const path = dir.replaceAll('\\', '/');
+  return /^[A-Za-z]:/.test(path) ? `/${path}` : path;
+};
+
 // candidate file paths for a URL: a page's root is the executable's directory, like a site's is its origin
 export const filePaths = url => {
-  // a file: url made from a root-relative one (file:///assets/x) is as root-relative as it was
   const path = decodeURIComponent(stripQuery(url.startsWith('file://') ? url.slice(7) : url)), base = basePath(), cwd = process.cwd();
+  // a url resolved against document.baseURI (the working directory) is as relative as the page wrote it: found under
+  // the working directory or beside the executable, like any relative one
+  const here = `${fileUrlPath(cwd)}/`;
+  if (path.startsWith(here)) {
+    const relative = path.slice(here.length);
+    return [ `${cwd}/${relative}`, base + relative ];
+  }
+  // a whole path on a Windows drive
+  if (/^\/[A-Za-z]:\//.test(path)) return [ path.slice(1) ];
+  // a file: url made from a root-relative one (file:///assets/x) is as root-relative as it was
   if (path.startsWith('/')) return [ base + path.slice(1), cwd + path, path ];
   const relative = path.startsWith('./') ? path.slice(2) : path;
   return [ `${cwd}/${relative}`, base + relative ];

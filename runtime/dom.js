@@ -1,6 +1,6 @@
 // the slice of the DOM that rendering code touches: elements, events with bubbling, document and window
 import { decodeImageBytes, screenScale, setPointerLock, setFullscreen, safeArea, touchPrimary } from './native.js';
-import { readUrl } from './resources.js';
+import { readUrl, fileUrlPath } from './resources.js';
 
 // --- events
 
@@ -1025,7 +1025,7 @@ class Document extends DOMNode {
     this.hidden = false;
     this.visibilityState = 'visible';
     this.readyState = 'complete';
-    this.baseURI = `file://${process.cwd()}/`;
+    this.baseURI = `file://${fileUrlPath(process.cwd())}/`;
     this.documentElement = new HTMLElement('html');
     this.head = new HTMLElement('head');
     this.body = new HTMLElement('body');
@@ -1092,7 +1092,7 @@ globalThis.location = pageUrl ? {
   href: process.env.PORTH_URL, protocol: pageUrl[1], host: pageUrl[3] ? `${pageUrl[2]}:${pageUrl[3]}` : pageUrl[2], hostname: pageUrl[2],
   port: pageUrl[3] ?? '', origin: `${pageUrl[1]}//${pageUrl[3] ? `${pageUrl[2]}:${pageUrl[3]}` : pageUrl[2]}`, pathname: pageUrl[4] || '/',
   search: pageUrl[5] ?? '', hash: pageUrl[6] ?? '', reload() {}, assign() {}, replace() {}, toString() { return this.href; },
-} : { href: document.baseURI, protocol: 'file:', host: '', hostname: '', port: '', origin: 'null', pathname: process.cwd() + '/', search: '', hash: '', reload() {}, assign() {}, replace() {} };
+} : { href: document.baseURI, protocol: 'file:', host: '', hostname: '', port: '', origin: 'null', pathname: `${fileUrlPath(process.cwd())}/`, search: '', hash: '', reload() {}, assign() {}, replace() {} };
 globalThis.addEventListener = (type, listener, options) => windowTarget.addEventListener(type, listener, options);
 globalThis.removeEventListener = (type, listener) => windowTarget.removeEventListener(type, listener);
 globalThis.dispatchEvent = event => windowTarget.dispatchEvent(event);
