@@ -1,8 +1,19 @@
 # Porffor issues found while bringing porth to Windows
 
-Notes from compiling three.js examples natively on Windows 11 (x64, zig 0.17.1, node 26.12.1) in November 2026.
+Notes from compiling three.js examples natively on Windows 11 (x64, zig 0.17.1, node 26.12.1) in November 2026, and from items 7 on, a pixi.js v8 + `@pixi/3d` + Colyseus game (`~/Projects/birds`: 73 000 lines of TypeScript, 1391 C units) on 2026-12-01.
 Each entry says what went wrong, where it stands on the fork's `porth` branch, and what an upstream issue could ask for.
 Commit hashes are on `endel/porffor`, branch `porth`.
+
+What it took to bring birds up, in the order it came up:
+
+| | what stopped it or slowed it | worked around in | entry |
+|---|---|---|---|
+| 1 | a JS local `daylight` read as MinGW's `_daylight` macro: six errors in three units | porth (`platform/win32/porth_win32.h`) | 7 |
+| 2 | its chunk painting, generated maps and region search run in Workers: one heap, no second thread | porth (`bin/porth.js`, `runtime/web.js`) | 8 |
+| 3 | each link took about 5 minutes: almost every unit changes whatever changed | not worked around | 9 |
+| 4 | the chunk painter ran 6 to 12 times slower than V8 (by ring and build), nearly half of it in `Math.imul`, `floor` and `trunc` | porffor (`vendor/porffor`, not committed) | `porffor-performance.md`, items 3 and 14 |
+
+The other faults it met were porth's own and are fixed there: a CommonJS module mirrored as ES (esbuild reports a define as an import of every file), `file:` URLs from `document.baseURI` on Windows, `canPlayType` saying yes to Opus, and no `ConvolverNode`, `DynamicsCompressorNode` or `OfflineAudioContext` constructors.
 
 ## Open
 
@@ -51,6 +62,7 @@ Porffor writes all units on each compile, even when their bytes are unchanged.
 Build systems that key on modification time, zig's among them, then recompile everything: a rebuild with no source change took 45 to 165 seconds.
 
 Status: worked around in porth. `emitUnits` in `bin/porth.js` has porffor emit into a scratch directory and copies over only the files that differ, which brings a no-change rebuild to 1 or 2 seconds.
+It does nothing for a rebuild after a change, though small: see item 9.
 
 What to ask for: write a unit only when its content changed.
 
@@ -70,3 +82,60 @@ Two things a naive shim gets wrong:
 - **Math calls:** without `-fno-math-errno`, `sqrt` is a call into the C library instead of an instruction; about 5% on a math-heavy scene.
 
 What to ask for: a small platform header in porffor itself, and a documented set of recommended C flags.
+
+### 7. A JS name that is also a C one becomes a MinGW macro
+
+`render.js` keeps a list of names that C or its library already use (`time`, `daylight`, `environ`, `stat`, `inline`, ...) and writes a JS identifier on that list with an underscore in front: a local `daylight` is `_daylight` in C.
+MinGW's headers define several of those underscored names as macros, so the identifier is replaced before the compiler sees it:
+
+| macro | MinGW's definition | header |
+|---|---|---|
+| `_daylight`, `_timezone`, `_tzname` | `(* __daylight())` and the like | `time.h` |
+| `_environ` | `(* __p__environ())` | `stdlib.h` |
+| `_HUGE` | `(* __MINGW_IMP_SYMBOL(_HUGE))` | `math.h` |
+| `_stat`, `_fstat` | `_stat64i32`, `_fstat64i32` | `_mingw_stat64.h` |
+| `_inline` | `__inline` | `_mingw.h` |
+
+birds has a variable or parameter named `daylight` in five places across `game/life.ts`, `game/shadows.ts` and `game/surprises/breeze.ts`, and each one became `jsval (* __daylight())`: six errors, "conflicting types" between four functions' prototypes and their definitions, and "illegal initializer" with "conflicting types for '__daylight'" for the variable.
+The list above is every name on porffor's list whose underscored form is a macro in zig's MinGW headers, found by checking them all, not only the ones birds used. A few more (`_alloca`, `_nan`) are macros taking arguments, which a variable never triggers; others (`_strdup`, `_snprintf`) are in headers the runtime does not include.
+
+Status: worked around in porth. `platform/win32/porth_win32.h`, which every unit includes first, includes `time.h` and `math.h` itself and then undefines these. The runtime's `process.env` reads `environ`, which MinGW defines as `_environ`. A function reads it before the undefine (`porth_environ()`), and `environ` is defined to that call. Without it the link failed: undefined `_environ` in porffor's `node/process.js` unit.
+
+What to ask for: a mangling outside the names C reserves for its implementation (an underscore and a lowercase letter at file scope), such as a `js_` prefix or a suffix. Until then, the same collision is waiting in any C library that defines underscored macros.
+
+### 8. One heap, so no second thread for a Worker
+
+A Worker cannot be compiled from its URL at run time (no code is), and cannot run on a thread of its own either: the program has one heap arena, one collector and one set of inline caches, all global, so two threads would share them unguarded.
+birds starts four kinds of worker: the chunk painter (two to five of them, by core count), the minimap's tiles, the world map's regions, and the map wash's pieces. Without them it stopped at its first `new Worker` with a grey screen.
+
+Status: worked around in porth, on the main thread.
+
+- `bin/porth.js` finds `new Worker(new URL('./x.ts', import.meta.url))`, which esbuild does not follow, resolves the script, joins its imports to the program's graph, and replaces the URL with the compiled script.
+- A module's top level runs once in a compiled program, and each worker needs its own globals. So the worker's entry is rewritten into a function of its scope: imports stay at the top, the rest becomes the body of `export default function porth_worker_chunkWorker(self, postMessage, addEventListener, removeEventListener, close)`.
+- `runtime/web.js` calls that function for each `new Worker`. Each instance gets its own `self`, and messages are cloned and delivered in later tasks. The tasks run back to back for up to about 8 ms, then wait for a frame to go by. A single task that takes longer is not cut. `PORTH_DEBUG` names each task longer than 50 ms, with its script and the message's `type`.
+- Porffor's own `structuredClone` copies each transferred `ArrayBuffer` (`slice(0)`, then `transfer()`), so the messages use a clone of porth's that hands transferred buffers across as they are: a chunk's paint is megabytes of typed arrays.
+
+What this does not give:
+
+- **Parallelism.** All the work shares the page's thread. birds' chunk paints took 2 to 4 seconds each at first, each one a frozen frame. Made 2.35 times faster since (`porffor-performance.md`, item 14), the near ones still take up to about a second, and loading the island takes 2 to 2.5 minutes at 0.2 to 10 frames a second. In a browser that work is spread over up to five threads.
+- **Separate modules.** What a worker imports is the page's own copy of the module. birds' chunk worker calls `setPainterRevival` on the same `world/dead.ts` the page sets it on. Both pass a `Revival` of the same island, so nothing has shown, but in a browser each worker would have had its own.
+- **A separate global object.** `globalThis` inside a worker is the page's, and a worker that assigns `onmessage = ...` bare, instead of `self.onmessage`, sets the page's.
+
+What would give parallelism: the same executable started again as a worker process, with messages over pipes (each process has its own heap), or runtime state held per thread.
+What to ask for: runtime state held per thread, or failing that, the constraint written down where people compile programs that use workers.
+
+### 9. Static data addresses are written into every unit
+
+Porffor lays out the program's static data (strings, inline cache slots) at fixed addresses, and each unit has them as numbers:
+
+```c
+_2361 = p_builtins___Porffor_object_get_ic(params, (i32)154888u, 4353608u + 168);   // one build
+_2361 = p_builtins___Porffor_object_get_ic(params, (i32)154976u, 4353720u + 168);   // the next
+```
+
+Anything that adds data moves what comes after it. A few lines changed in porth's runtime (`dom.js`, `resources.js`, `web.js`) rewrote 1312 of birds' 1391 units, compared byte for byte, the unit of the untouched `gamepads.js` among them, so item 4's copy-only-what-changed saves nothing.
+Each build of birds took 283 to 344 seconds on the Windows laptop, most of it zig compiling units that differ only in these numbers. The page's modules come after porth's runtime in the program, so a change to the runtime moves all of them.
+
+Status: open.
+
+What to ask for: addresses fixed by the linker instead of the compiler, such as a symbol for each unit's data and offsets from it, or a layout that does not move what did not change (data placed by a hash of its content, or appended).

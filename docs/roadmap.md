@@ -30,7 +30,7 @@ Gain, both panners, biquad filter, delay, wave shaper, analyser, the sources and
 
 ## 4. Things a page runs code in
 
-- **Workers.** `new Worker` throws. A game that puts physics or asset decoding on one has to run it on the main thread, or the worker has to become a second compiled program with messages between them.
+- **Workers.** `new Worker(new URL('./x.js', import.meta.url))` runs the worker's script on the main thread, in slices between frames, and any other worker throws. That keeps a game running, not fast: birds' chunk painting, spread over up to five threads in a browser, made its island take 2 to 2.5 minutes to load (`porffor-issues.md`, item 8). Parallel workers need a second process (the same executable started in a worker mode, messages over pipes, its own heap) or porffor's runtime state held per thread.
 - **WebAssembly is interpreted.** Fine for a decoder at load time, costly per frame: a wasm physics engine (Rapier, Ammo, Jolt) stepping every frame is the case to measure. See the README for what crosses the boundary and what does not.
 - **No code at run time.** `eval` and `new Function` refuse, by design: a library that needs them needs its interpreted path or a prelude (`runtime/preludes/`).
 

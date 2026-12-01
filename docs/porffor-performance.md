@@ -82,6 +82,8 @@ porf_arr_set(_2371, 1u, porf_box_num(500.0));
 
 Probably the cheapest item here: a two- and three-argument case in codegen. three.js uses `Math.min`/`max` in clamps and bounds throughout.
 
+**Then, on 2026-12-01, in the working tree of `vendor/porffor` (not committed, on top of `math-at-the-call`):** `floor`, `ceil` and `trunc` computed at the call were still calls. `render.js` wrote them as C's `floor(x)`. porth builds Windows for baseline x86-64 (`-Dtarget=x86_64-windows-gnu`, so the program starts on any x64 CPU), which has no rounding instruction before SSE4.1, so clang calls MinGW's `floor`. They are `porf_floor`, `porf_ceil` and `porf_trunc` now, in the header. Where SSE4.1 or arm64 make them one instruction they are libm's. Elsewhere, a value under 2^52 is converted to an integer and stepped, and NaN, the infinities and larger values come back as they are, as do integers and -0. `porf_round` uses `porf_floor`. In birds' chunk painter, `floor` and `trunc` were 24% of the time, most of it reached through item 14's `Math.imul`. With that gone first, inlining `floor` bought another 5%.
+
 ### 4. Getters, and 6. method calls
 
 A method call is a property read for the function, then an indirect call through `porf_call1`/`porf_thk` thunks (`porf_thk` is 5% of a three.js frame on its own). The callee is never inlined, however small. V8 inlines `v.dot(w)` into the loop; that, not the call itself, is most of the 13x.
@@ -134,10 +136,58 @@ three.js keeps per-object renderer state in `WeakMap`s (`properties.get(material
 
 `forEach` with a closure costs 26 ns an element against 1.3 for the same loop written with `for...of`. Array and typed array access is within 2x, the smallest gap here: a bounds check and a hole check per read.
 
+### 14. `Math.imul`, in a game's chunk painter
+
+Found in birds (see `porffor-issues.md`, items 7 to 9), whose island is painted from integer hash noise: `hash2` in `packages/shared/src/noise.ts` is five `Math.imul`s, and `noise2` calls it four times a sample.
+
+**Done on 2026-12-01, in the working tree of `vendor/porffor` (not committed, on top of `math-at-the-call`).** `InlineCalls.__Math_imul` in `compiler/builtins.js` computes a call of two arguments where it is made. It applies `ToNumber` to each argument in order, takes `ToUint32` of each through codegen's `toUint32`, does one wrapping 32-bit multiply, and reads the result signed. `codegen.js` now passes `toUint32` to the inline forms with the other helpers. It knows that `x | 0` and constants are exact already, so the hash's multiplies come out as one instruction each:
+
+```c
+_2331 = porf_to_uint32(_2311) * 668265261u;                        // now
+_2362 = p_builtins___Math_imul(_2361, porf_box_num(668265261.0));  // before
+```
+
+Before, the call went into `porf_builtins.c`, boxed, and was never inlined. The builtin took each operand modulo 2^32 with `trunc` and `floor(x / 4294967296.0) * 4294967296.0`, which on baseline x86-64 is four library calls a multiply. A call with fewer arguments still goes to the builtin.
+
+The edge cases were compared with node in a scratch test, not kept, and matched:
+
+- `Math.imul` of every pair from 0, -0, fractions, 2^31, 2^32, 2^32 + 5, 1e20, 2^53 + 2, NaN and the infinities.
+- The hash's own loop.
+- `ToNumber` order through `valueOf`, and strings, booleans, `null` and `undefined` as arguments.
+- `floor`, `ceil`, `trunc` and `round` of 35 values, among them ±0.5, 2^52 ± 0.5, 2^63, ±`Number.MIN_VALUE` and NaN.
+
+They belong in `examples/checks/math.js`, which still passes as it is (48 checks).
+
+Measured with `packages/client/scripts/porth-paintbench.ts` in birds, which paints four chunks at each level of detail. It runs unchanged under node (`tsx`) and as a porth build, and both sides make the same number of strokes. The porth builds were `--release --debug`, and V8 was node 22.23.2. Milliseconds a chunk:
+
+| | V8 | before | `Math.imul` at the call | and `floor` inline |
+|---|---|---|---|---|
+| nearest ring (LOD 0) | 386 | 2741 | 1234 | 1166 |
+| LOD 1 | 65 | 453 | 201 | 197 |
+| LOD 2 | 23 | 149 | 67 | 64 |
+| LOD 3 | 11 | 65 | 32 | 30 |
+| close-up detail tile | 35 | 361 | 145 | 140 |
+
+Where the time went, `PORTH_PROFILE`'s self time:
+
+| before | | after both | |
+|---|---|---|---|
+| `__Math_imul` | 22.3% | `hash2` | 23.9% |
+| `hash2` | 17.9% | `__Porffor_object_get_ic` | 10.0% |
+| `floor` | 14.7% | `noise2` | 7.1% |
+| `trunc` | 9.2% | `porf_cmp` | 5.1% |
+| `__Porffor_object_get_ic` | 4.5% | `porf_thk` | 4.4% |
+
+What is left of the gap, about 3x:
+
+- `hash2` is straight integer code now and still a quarter of the time. Its callers are in other units, so it is never inlined. It takes five 16-byte `jsval`s by value, and `x | 0` on a parameter of unknown type tests for a bigint first. Inlining small functions across units, or a version of a function for number arguments, is the next thing to try.
+- In `get_ic`, a third of the reads come from the painter's `shadeAt` closure and 15% from `h`, which read a context object's fields. That is item 7.
+
 ## Outside the compiler
 
 Smaller, and porth's to fix:
 
+- A canvas the window does not show is drawn in full all the same. birds' minimap is a canvas in its HTML HUD. Each frame it is redrawn with several full-size, turned `drawImage`s, composited with `destination-in` and `multiply`. With the island loaded that was about 35% of the main thread, in plutovg (`plutovg_blend` 12%, `composition_source_over` 7%, `plutovg_convert_rgba_to_argb` 6%, `fastMemset` 6%), for pixels nobody sees. `PORTH_DEBUG`'s "2d canvas" figure missed it: it times text and pixel reads, not fills or `drawImage`.
 - 2d canvas, on the CPU with plutovg: a four-segment stroke 47 µs against 1.6. `fillText` of twelve characters was 34 µs against 1.8 with the string's outline rasterized on every call; since 2026-12-01 upright text in a plain colour is blended from a cache of glyph coverage (`platform/porth_canvas.c`), 2.7 µs where it was 41 on a Windows laptop. Stroked, rotated, clipped or gradient-filled text still takes plutovg's path.
 - WebGL uniform and state calls are 2 to 3 times Chrome's main-thread cost (62 ns for `uniform1f`). Chrome only queues them for another process, so this is not all overhead. A context without error checks (`SDL_GL_CONTEXT_NO_ERROR`) changed nothing.
 - Apple's OpenGL takes 20 µs for a `bufferSubData` into a buffer that queued draws still use.
