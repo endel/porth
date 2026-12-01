@@ -28,6 +28,16 @@ const openxrRelease = 'release-1.1.65';
 const openxrSdk = [ openxrRelease, `https://github.com/KhronosGroup/OpenXR-SDK/archive/refs/tags/${openxrRelease}.tar.gz` ];
 const hostArch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
 const hostOs = { darwin: 'macos', linux: 'linux', win32: 'windows' }[process.platform];
+// the zig that builds every program, per host: sha256 of ziglang.org's archive
+const zigVersion = '0.17.1';
+const zigBuilds = {
+  'aarch64-macos': '75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d',
+  'x86_64-macos': '9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7',
+  'aarch64-linux': 'a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795',
+  'x86_64-linux': '3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a',
+  'aarch64-windows': '4789895bdb1e312a2ea73b2a7c0a0cc8d2ab62ba6976e834a7c54cf443377c15',
+  'x86_64-windows': 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e',
+};
 
 const die = message => {
   console.error(`porth: ${message}`);
@@ -258,7 +268,7 @@ const prepare = () => {
 const emitUnits = script => {
   // PORTH_PORFFOR=<checkout> compiles with another porffor than the pinned one, to try a newer compiler
   const porffor = path.join(process.env.PORTH_PORFFOR ?? path.join(root, 'vendor/porffor'), 'runtime/index.js');
-  if (!fs.existsSync(porffor)) die(process.env.PORTH_PORFFOR ? `no porffor at ${process.env.PORTH_PORFFOR}` : 'vendor/porffor is missing: run `git submodule update --init`');
+  if (!fs.existsSync(porffor)) die(process.env.PORTH_PORFFOR ? `no porffor at ${process.env.PORTH_PORFFOR}` : 'vendor/porffor is missing: in a git checkout, run `git submodule update --init`');
 
   // browser globals first, then the page's script untouched
   const stub = path.join(work, 'entry.js');
@@ -379,6 +389,42 @@ const fetchOpenxr = () => {
   return dir;
 };
 
+// --- zig: PORTH_ZIG, or the one on the path when it is the pinned minor version, or a download
+
+const zigPkgs = path.join(cache, 'zig-pkg');
+
+const findZig = () => {
+  const minor = zigVersion.replace(/\.\d+$/, '');
+  const version = exe => spawnSync(exe, [ 'version' ], { encoding: 'utf8' }).stdout?.trim();
+  if (process.env.PORTH_ZIG) return version(process.env.PORTH_ZIG) ? process.env.PORTH_ZIG : die(`no zig at ${process.env.PORTH_ZIG}`);
+  // build scripts break between minor versions: any other zig is passed over
+  if (version('zig')?.startsWith(`${minor}.`)) return 'zig';
+
+  const host = `${hostArch}-${hostOs}`, sha256 = zigBuilds[host] ?? die(`no zig download for ${host}: install zig ${minor} or set PORTH_ZIG`);
+  const dir = path.join(cache, 'zig-toolchain', `${zigVersion}-${host}`), exe = path.join(dir, hostOs === 'windows' ? 'zig.exe' : 'zig');
+  if (!fs.existsSync(dir)) {
+    const url = `https://ziglang.org/download/${zigVersion}/zig-${host}-${zigVersion}.${hostOs === 'windows' ? 'zip' : 'tar.xz'}`;
+    console.error(`downloading zig ${zigVersion} (once, into ${dir})`);
+    const temp = `${dir}.${process.pid}`;
+    fs.mkdirSync(temp, { recursive: true });
+    const archive = path.join(temp, 'archive');
+    const tar = hostOs === 'windows' ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+    const ran = (tool, ...args) => spawnSync(tool, args, { stdio: 'inherit' }).status === 0;
+    const fail = why => {
+      fs.rmSync(temp, { recursive: true, force: true });
+      die(`${why}: install zig ${minor} or set PORTH_ZIG`);
+    };
+    if (!ran('curl', '-fSL', '--progress-bar', url, '-o', archive)) fail(`could not download zig from ${url}`);
+    if (crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex') !== sha256) fail(`the zig archive from ${url} does not match its checksum`);
+    // the archive holds one directory, named after the build
+    const unpacked = ran(tar, '-xf', archive, '-C', temp, '--strip-components', '1');
+    fs.rmSync(archive, { force: true });
+    if (!unpacked || !fs.existsSync(path.join(temp, path.basename(exe)))) fail('could not unpack zig');
+    fs.renameSync(temp, dir);
+  }
+  return exe;
+};
+
 // --- C units + platform layer -> executable, by zig
 
 // libraries the node runtime declares but a browser-style program never reaches: their code is stripped as
@@ -400,13 +446,16 @@ const link = (units, angle, dawn, openxr) => {
   const stubs = path.join(work, 'stubs.c');
   const unitList = path.join(work, 'units.txt');
   fs.writeFileSync(unitList, files.join('\n'));
+  const zigExe = findZig();
   const build = () => {
     fs.rmSync(prefix, { recursive: true, force: true });
-    const zig = spawnSync('zig', [
+    const zig = spawnSync(zigExe, [
       'build', '--build-file', path.join(root, 'build.zig'),
       '--prefix', prefix,
       // shared across programs, so SDL builds once per target
       '--cache-dir', path.join(cache, 'zig'),
+      // fetched packages too: an installed porth may be read-only
+      '--pkg-dir', zigPkgs,
       // the host's own target stays implicit, so zig finds the system SDK. Not on Windows: zig's idea of this machine
       // is its exact CPU (a program that won't start on an older one) and Visual Studio's ABI wherever that is installed
       ...(triple === triples[hostOs] && hostOs !== 'windows' ? [] : [ `-Dtarget=${triple}` ]),
@@ -423,7 +472,7 @@ const link = (units, angle, dawn, openxr) => {
       ...(options.icon && targetOs === 'windows' ? [ `-Dresources=${writeIconResource()}` ] : []),
       ...(iosSdk ? [ `-Dsdk=${iosSdk}`, `-Dmain-unit=${mainUnit}` ] : []),
     ], { stdio: [ 'inherit', 'inherit', 'pipe' ], encoding: 'utf8', maxBuffer: 1 << 28 });
-    if (zig.error?.code === 'ENOENT') die('zig is not installed (0.17 or newer is needed)');
+    if (zig.error) die(`could not run ${zigExe}: ${zig.error.message}`);
     return zig;
   };
 
@@ -601,8 +650,7 @@ const bundleIos = lib => {
   // ada links against Apple's libc++, so Apple's compiler builds it
   const adaObject = path.join(work, 'ada.o');
   if (!fs.existsSync(adaObject)) {
-    const pkgs = path.join(root, 'zig-pkg');
-    const adaDir = fs.readdirSync(pkgs).map(x => path.join(pkgs, x)).find(x => fs.existsSync(path.join(x, 'ada.cpp')));
+    const adaDir = fs.readdirSync(zigPkgs).map(x => path.join(zigPkgs, x)).find(x => fs.existsSync(path.join(x, 'ada.cpp')));
     xcrun('--sdk', 'iphoneos', 'clang++', ...arch, '-std=c++20', '-O2', '-fno-exceptions', '-fno-rtti', '-c', path.join(adaDir, 'ada.cpp'), '-o', adaObject);
   }
 

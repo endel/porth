@@ -4,6 +4,20 @@
   "description": "Compile browser games written in TypeScript to native binaries: porffor plus a native WebGL2 and DOM runtime",
   "license": "MIT",
   "type": "module",
+  "repository": "github:endel/porth",
+  "engines": {
+    "node": ">=26"
+  },
+  "files": [
+    "bin",
+    "runtime",
+    "platform",
+    "build.zig",
+    "build.zig.zon",
+    "vendor/porffor/compiler",
+    "vendor/porffor/runtime",
+    "vendor/porffor/LICENSE"
+  ],
   "bin": {
     "porth": "./bin/porth.js"
   },
