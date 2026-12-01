@@ -23,7 +23,7 @@ PORTH_URL='http://localhost:2567/?name=Mac' ./out/net   # the page's address: it
 ## Install
 
 ```sh
-npm install -g porth
+npm install -g @endel/porth
 ```
 
 - node 26+ (porffor needs `--experimental-import-text`)
