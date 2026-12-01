@@ -82,6 +82,8 @@ export class DOMEventTarget {
 }
 
 const windowTarget = new DOMEventTarget();
+/** Whether an event of the type sent to the window would be heard: by a listener, or by an on<type> handler. */
+export const windowHears = type => typeof globalThis['on' + type] === 'function' || (windowTarget._listeners?.get(type)?.length ?? 0) > 0;
 
 // --- nodes
 
@@ -253,43 +255,108 @@ export class CharacterData extends DOMNode {
 // what append() and its kin take: nodes, and strings as text
 const toNode = x => typeof x === 'object' && x !== null ? x : new CharacterData('#text', 3, String(x));
 
-// --- selectors: tag, #id, .class, [attr] and its value tests, a few pseudo-classes (the structural ones, :not() of a
-// compound, :checked, :disabled), joined by descendant and child (>) combinators, in comma lists
+// --- selectors: tag, #id, .class, [attr] and its value tests, a few pseudo-classes (the structural ones, :checked,
+// :disabled, and :not(), :is(), :where() and :has() of selector lists), joined by descendant, child (>) and sibling
+// (+, ~) combinators, in comma lists
 
-// one alternative per comma: its compounds right to left, each a list of [ kind, name, value ] checks, with '>' between
-// those joined by a child combinator
-const compileSelector = selector => String(selector).split(',').map(part => {
-  const steps = [];
-  for (const word of part.trim().replace(/\s*>\s*/g, ' > ').split(/\s+/)) {
-    if (word === '>') {
-      steps.push('>');
-      continue;
-    }
-    // sibling combinators aren't followed: the selector matches nothing
-    if (word === '+' || word === '~') {
-      steps.push([ [ 'never' ] ]);
-      continue;
-    }
-    const checks = [];
-    steps.push(compileCompound(word));
+// where the bracket opened at `from` closes, past nested ones and quoted text; the text's end when it never does
+const closingOf = (text, from) => {
+  let depth = 0, quote = '';
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (quote !== '') { if (c === quote) quote = ''; }
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === '(' || c === '[') depth++;
+    else if ((c === ')' || c === ']') && --depth === 0) return i;
   }
-  return steps;
-});
+  return text.length;
+};
+// a comma list: one alternative per comma that is outside brackets and quotes. Kept by its text: a page asks the
+// same few selectors over and over, closest() once an ancestor
+const compiledSelectors = new Map();
+const compileSelector = selector => {
+  const text = String(selector), known = compiledSelectors.get(text);
+  if (known !== undefined) return known;
+  const out = [];
+  let start = 0;
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i];
+    if (c === '(' || c === '[') i = closingOf(text, i);
+    else if (c === '"' || c === "'") { for (i++; i < text.length && text[i] !== c; i++); }
+    else if (i === text.length || c === ',') {
+      out.push(compileComplex(text.slice(start, i)));
+      start = i + 1;
+    }
+  }
+  if (compiledSelectors.size >= 512) compiledSelectors.clear();
+  compiledSelectors.set(text, out);
+  return out;
+};
+// one alternative: its compounds left to right, each a list of [ kind, name, value ] checks, and the combinator
+// between each two (' ', '>', '+' or '~'). `lead` is the one written before the first, as :has(> a) does.
+const compileComplex = part => {
+  const compounds = [], joins = [];
+  let lead = ' ', i = 0;
+  while (i < part.length) {
+    let join = '';
+    for (; i < part.length; i++) {
+      const c = part[i];
+      if (c === '>' || c === '+' || c === '~') join = c;
+      else if (isSpace(part.charCodeAt(i))) { if (join === '') join = ' '; }
+      else break;
+    }
+    if (i >= part.length) {
+      // a combinator with nothing after it: the selector matches nothing
+      if (join !== '' && join !== ' ') compounds.length = 0;
+      break;
+    }
+    if (compounds.length > 0) joins.push(join);
+    else if (join !== '') lead = join;
+    const start = i;
+    for (; i < part.length; i++) {
+      const c = part[i];
+      if (c === '(' || c === '[') i = closingOf(part, i);
+      else if (c === '>' || c === '+' || c === '~' || isSpace(part.charCodeAt(i))) break;
+    }
+    compounds.push(compileCompound(part.slice(start, i)));
+  }
+  return { compounds, joins, lead };
+};
+const listPseudos = [ 'not', 'is', 'where', 'matches', 'has' ];
 const compileCompound = word => {
   const checks = [];
-  for (const [ token ] of word.matchAll(/:[\w-]+(?:\([^)]*\))?|[#.]?[\w-]+|\[[^\]]+\]|\*/g)) {
-    if (token === '*') continue;
-    if (token[0] === '#') checks.push([ '#', token.slice(1) ]);
-    else if (token[0] === '.') checks.push([ '.', token.slice(1) ]);
-    else if (token[0] === '[') {
-      const parts = /^\[\s*([^\s~|^$*=\]]+)\s*(?:([~|^$*]?=)\s*(.*?)\s*)?\]$/.exec(token);
+  let i = 0;
+  while (i < word.length) {
+    const c = word[i];
+    if (c === '*') {
+      i++;
+    } else if (c === '[') {
+      const end = closingOf(word, i);
+      const parts = /^\[\s*([^\s~|^$*=\]]+)\s*(?:([~|^$*]?=)\s*(.*?)\s*)?\]$/.exec(word.slice(i, end + 1));
       if (parts === null) checks.push([ 'never' ]);
         else checks.push([ '[', parts[1], parts[2] ?? null, (parts[3] ?? '').replace(/^["']|["']$/g, '') ]);
-    } else if (token[0] === ':') {
-      const paren = token.indexOf('('), name = paren === -1 ? token.slice(1) : token.slice(1, paren);
-      const inner = paren === -1 ? '' : token.slice(paren + 1, -1).trim();
-      checks.push([ ':', name, name === 'not' ? compileCompound(inner) : inner ]);
-    } else checks.push([ 'tag', token.toUpperCase() ]);
+      i = end + 1;
+    } else if (c === ':') {
+      // a pseudo-element (::before) is no element
+      const element = word[i + 1] === ':' ? 1 : 0, name = /^[\w-]*/.exec(word.slice(i + 1 + element))[0];
+      let end = i + 1 + element + name.length, inner = '';
+      if (word[end] === '(') {
+        const close = closingOf(word, end);
+        inner = word.slice(end + 1, close).trim();
+        end = close + 1;
+      }
+      checks.push(element === 1 ? [ 'never' ] : [ ':', name, listPseudos.includes(name) ? compileSelector(inner) : inner ]);
+      i = end;
+    } else {
+      const token = /^[#.]?[\w-]+/.exec(word.slice(i));
+      // nothing a selector is made of: it matches nothing
+      if (token === null) return [ [ 'never' ] ];
+      const text = token[0];
+      if (c === '#') checks.push([ '#', text.slice(1) ]);
+      else if (c === '.') checks.push([ '.', text.slice(1) ]);
+      else checks.push([ 'tag', text.toUpperCase() ]);
+      i += text.length;
+    }
   }
   return checks;
 };
@@ -331,7 +398,9 @@ const nthMatches = (place, formula) => {
 // a state nothing here tracks (:hover, :focus-visible) matches no element
 const pseudoMatches = (node, name, argument) => {
   switch (name) {
-    case 'not': return !matchesChecks(node, argument);
+    case 'not': return !matchesCompiled(node, argument);
+    case 'is': case 'where': case 'matches': return matchesCompiled(node, argument);
+    case 'has': return hasMatch(node, argument);
     case 'first-child': return placeOf(node, false, false) === 1;
     case 'last-child': return placeOf(node, true, false) === 1;
     case 'only-child': return placeOf(node, false, false) === 1 && placeOf(node, true, false) === 1;
@@ -362,21 +431,55 @@ const matchesChecks = (node, checks) => {
   }
   return true;
 };
-const matchesSteps = (node, steps, at) => {
-  if (!matchesChecks(node, steps[at])) return false;
-  if (at === 0) return true;
-  if (steps[at - 1] === '>') {
+// whether the node is the compound at `at` and what is to its left is found around it. `anchor`, when there is one,
+// is the element a :has() is asked of: it stands where a compound before the first would, joined by the lead.
+const matchesComplex = (node, complex, at, anchor) => {
+  if (at < 0) return node === anchor;
+  if (!matchesChecks(node, complex.compounds[at])) return false;
+  if (at === 0 && anchor === null) return true;
+  const join = at === 0 ? complex.lead : complex.joins[at - 1];
+  if (join === '>') {
     const parent = node.parentNode;
-    return at > 1 && parent !== null && parent.nodeType === 1 && matchesSteps(parent, steps, at - 2);
+    return parent !== null && parent.nodeType === 1 && matchesComplex(parent, complex, at - 1, anchor);
   }
-  for (let up = node.parentNode; up !== null && up.nodeType === 1; up = up.parentNode) if (matchesSteps(up, steps, at - 1)) return true;
+  if (join === '+') {
+    const before = node.previousElementSibling;
+    return before !== null && matchesComplex(before, complex, at - 1, anchor);
+  }
+  if (join === '~') {
+    // by index: each previousElementSibling would look the node up among its siblings again
+    const siblings = node.parentNode === null ? [] : node.parentNode.childNodes;
+    for (let i = siblings.indexOf(node) - 1; i >= 0; i--) {
+      if (siblings[i].nodeType === 1 && matchesComplex(siblings[i], complex, at - 1, anchor)) return true;
+    }
+    return false;
+  }
+  for (let up = node.parentNode; up !== null && up.nodeType === 1; up = up.parentNode) if (matchesComplex(up, complex, at - 1, anchor)) return true;
   return false;
 };
+// a selector that ends on a combinator, or is empty, has no compounds and matches nothing
 const matchesCompiled = (node, alternatives) => {
   if (node.nodeType !== 1) return false;
   for (let i = 0; i < alternatives.length; i++) {
-    const steps = alternatives[i];
-    if (steps.length > 0 && steps[steps.length - 1] !== '>' && matchesSteps(node, steps, steps.length - 1)) return true;
+    const complex = alternatives[i], count = complex.compounds.length;
+    if (count > 0 && matchesComplex(node, complex, count - 1, null)) return true;
+  }
+  return false;
+};
+// :has(): whether an element below the node, or after it for a sibling lead, ends one of the alternatives
+const hasMatch = (node, alternatives) => {
+  for (let i = 0; i < alternatives.length; i++) {
+    const complex = alternatives[i], last = complex.compounds.length - 1;
+    if (last < 0) continue;
+    const ends = x => x.nodeType === 1 && matchesComplex(x, complex, last, node);
+    if (complex.lead !== '+' && complex.lead !== '~') {
+      if (node._find(node, ends) !== null) return true;
+      continue;
+    }
+    const siblings = node.parentNode === null ? [] : node.parentNode.childNodes;
+    for (let k = siblings.indexOf(node) + 1; k < siblings.length; k++) {
+      if (ends(siblings[k]) || siblings[k]._find(siblings[k], ends) !== null) return true;
+    }
   }
   return false;
 };
