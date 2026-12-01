@@ -71,6 +71,8 @@ void porth_cursor(const char *keyword);
 #define PORTH_GAMEPAD_AXES 4
 /** Per slot: the pad's id (0 for an empty slot), then the standard mapping's button values and axes. */
 #define PORTH_GAMEPAD_FIELDS (1 + PORTH_GAMEPAD_BUTTONS + PORTH_GAMEPAD_AXES)
+/** Starts SDL's gamepads, once. Left to the page's first interest in one: listing the devices takes 36 ms on Windows. */
+void porth_gamepads_start(void);
 /** Every slot's state, PORTH_GAMEPADS * PORTH_GAMEPAD_FIELDS doubles, as of the last porth_pump. */
 void porth_gamepads_read(double *out);
 /** The name a browser gives the pad, vendor and product ids included. Valid until the next call. */
@@ -127,6 +129,8 @@ double porth_wt_max_datagram(int handle);
 void porth_wt_datagram_option(int handle, int which, double value);
 int porth_wt_stats(int handle, double *out);
 int porth_wt_stream_stats(int handle, double stream, int sending, double *out);
+/** Keying material from a label and a context of at most 255 bytes each. 0, or -1 with no session to ask. */
+int porth_wt_export(int handle, const uint8_t *label, size_t label_size, const uint8_t *context, size_t context_size, uint8_t *out, size_t size);
 void porth_wt_close(int handle, double code, const uint8_t *reason, size_t size);
 void porth_wt_destroy(int handle);
 

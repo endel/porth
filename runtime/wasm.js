@@ -235,11 +235,15 @@ const defineImportGlobal = (linker, moduleName, fieldName, kind, value) => {
 
 // --- memory: the instance's own, mirrored in an ArrayBuffer
 
+const bufferOf = (shared, bytes) => shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
+
 class Memory {
   constructor(descriptor) {
     // one made by the page, to be imported: instances define their own, so this only holds the size asked for
     this._instance = 0;
-    this._mirror = new ArrayBuffer((descriptor?.initial ?? 0) * 65536);
+    // shared with no one, there being no workers, but of the type a page asking for shared memory expects
+    this._shared = descriptor?.shared === true;
+    this._mirror = bufferOf(this._shared, (descriptor?.initial ?? 0) * 65536);
   }
   get buffer() { return this._mirror; }
   _size() {
@@ -267,7 +271,7 @@ class Memory {
   grow(pages) {
     const instance = this._instance, before = this._mirror.byteLength / 65536;
     if (instance === 0) {
-      const grown = new ArrayBuffer((before + pages) * 65536);
+      const grown = bufferOf(this._shared, (before + pages) * 65536);
       new Uint8Array(grown).set(new Uint8Array(this._mirror));
       this._mirror = grown;
       return before;

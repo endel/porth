@@ -134,6 +134,20 @@ next();
 tone(440, 0.5, delay, slot * SLOT, 0.05);
 next();
 
+// 25, 26: one signal through a StereoPannerNode, centred and halfway left
+for (const pan of [ 0, -0.5 ]) {
+  const panner = new StereoPannerNode(context, { pan });
+  panner.connect(context.destination);
+  tone(440, 0.5, panner);
+  next();
+}
+
+// 27: a stereo source through one, centred: as it was
+const centred = new AudioBufferSourceNode(context, { buffer: stereo }), centre = context.createStereoPanner();
+centred.connect(centre).connect(context.destination);
+centred.start(slot * SLOT);
+next();
+
 // an analyser hears a tone without being wired to the destination
 const analyser = context.createAnalyser();
 tone(3000, 0.5, analyser, 0.5, slot * SLOT);

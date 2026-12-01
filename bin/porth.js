@@ -204,8 +204,11 @@ const prepare = () => {
     die('could not resolve the program\'s imports');
   }
 
+  // CommonJS by what the file says, not by its package: a file that only imports, in a package whose "type" is
+  // "commonjs" (what `npm init` writes), is called cjs by esbuild, and is a module all the same
+  const commonJs = file => graph[file]?.format === 'cjs' && !graph[file].imports.some(x => x.kind === 'import-statement');
   // a file on another drive than the entry's keeps its drive's name, as a directory
-  const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '').replace(/^([A-Za-z]):/, '$1') + (graph[file]?.format === 'cjs' ? '.cjs' : '.mjs'));
+  const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '').replace(/^([A-Za-z]):/, '$1') + (commonJs(file) ? '.cjs' : '.mjs'));
   // a string literal's text, its escapes read
   const unescape = text => text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]+)\}|([^]))/g, (_, x, u, point, other) =>
     other === undefined ? String.fromCodePoint(parseInt(x ?? u ?? point, 16)) : { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }[other] ?? other);

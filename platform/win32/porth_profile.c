@@ -25,7 +25,7 @@ typedef struct {
 typedef struct {
   char name[120];
   int in_exe, seen;
-  unsigned long long self, inclusive, under;
+  unsigned long long self, inclusive, under, calling;
 } entry;
 
 static HANDLE main_thread, sampler;
@@ -165,6 +165,7 @@ static struct { DWORD64 address; int name; } *slots;
 static int by_self(const void *a, const void *b) { return ((const entry *)b)->self > ((const entry *)a)->self ? 1 : -1; }
 static int by_inclusive(const void *a, const void *b) { return ((const entry *)b)->inclusive > ((const entry *)a)->inclusive ? 1 : -1; }
 static int by_under(const void *a, const void *b) { return ((const entry *)b)->under > ((const entry *)a)->under ? 1 : -1; }
+static int by_calling(const void *a, const void *b) { return ((const entry *)b)->calling > ((const entry *)a)->calling ? 1 : -1; }
 
 static BOOL (WINAPI *sym_from_addr)(HANDLE, DWORD64, DWORD64 *, SYMBOL_INFO *);
 
@@ -255,11 +256,17 @@ static void report(void) {
 
   names = calloc(MAX_NAMES, sizeof(entry));
   slots = calloc(SLOTS, sizeof(*slots));
-  unsigned long long total = 0;
+  // PORTH_PROFILE_CALLERS=object_get: who called the functions with that in their name, and for how much of the time.
+  // PORTH_PROFILE_CALLERS=icSlow,object_get: who called them through others with the second part in theirs
+  static char wanted[100];
+  const char *callers = getenv("PORTH_PROFILE_CALLERS"), *comma = callers ? strchr(callers, ',') : NULL;
+  const char *through = comma ? comma + 1 : "";
+  if (callers) snprintf(wanted, sizeof(wanted), "%.*s", comma ? (int)(comma - callers) : 99, callers);
+  unsigned long long total = 0, called = 0;
   for (int i = 0; i < count; i++) {
     const sample *s = &samples[i];
     total += s->cycles;
-    int innermost_exe = -1;
+    int innermost_exe = -1, inside = 0;
     for (int f = 0; f < s->depth; f++) {
       // a return address belongs to the call before it
       const int index = name_of(f ? s->frames[f] - 1 : s->frames[f]);
@@ -270,6 +277,15 @@ static void report(void) {
         e->inclusive += s->cycles;
       }
       if (innermost_exe < 0 && e->in_exe) innermost_exe = index;
+      // the first frame past the named ones: a helper that calls another named helper is not the caller asked about
+      if (*wanted && inside < 2) {
+        if (strstr(e->name, wanted)) inside = 1;
+        else if (inside == 1 && !(*through && strstr(e->name, through))) {
+          inside = 2;
+          e->calling += s->cycles;
+          called += s->cycles;
+        }
+      }
     }
     if (innermost_exe >= 0) names[innermost_exe].under += s->cycles;
   }
@@ -278,6 +294,11 @@ static void report(void) {
   table(out, "self: where the thread was", by_self, offsetof(entry, self), total);
   table(out, "the program's own function nearest the top of the stack (libraries it called count for it)", by_under, offsetof(entry, under), total);
   table(out, "inclusive: anywhere on the stack", by_inclusive, offsetof(entry, inclusive), total);
+  if (called > 0) {
+    char title[200];
+    snprintf(title, sizeof(title), "callers of *%.80s*, which is on the stack for %.1f%% of the time: each one's share of that", wanted, 100.0 * called / total);
+    table(out, title, by_calling, offsetof(entry, calling), called);
+  }
   if (out != stderr) fclose(out);
 }
 

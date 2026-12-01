@@ -46,4 +46,18 @@ bench('PlaneGeometry: new, rotate, translate', n => { let s = 0; for (let i = 0;
 bench('geometry clone and applyMatrix4', n => { let s = 0; for (let i = 0; i < n; i++) s += quad.clone().applyMatrix4(b).attributes.position.count; return s; });
 bench('mergeGeometries, 256 quads', n => { let s = 0; const parts = []; for (let i = 0; i < 256; i++) parts.push(quad.clone()); for (let r = 0; r < n; r += 256) s += BufferGeometryUtils.mergeGeometries(parts).attributes.position.count; return s; });
 
+// WebGLRenderer's render list, and the reads its sort makes of each pair of items (painterSortStable)
+const materials = [ 0xff5a5f, 0x3fa7d6, 0x59cd90, 0xfac05e, 0xee6c4d ].map(hex => new THREE.MeshStandardMaterial({ color: hex }));
+const renderItems = [];
+for (let i = 0; i < 1024; i++) {
+  const object = new THREE.Mesh(box, materials[i % 5]);
+  renderItems.push({ id: object.id, object, geometry: box, material: object.material, materialVariant: 0, groupOrder: 0, renderOrder: object.renderOrder, z: (i * 7919) % 1024, group: null });
+}
+bench('render item: its own four numbers', n => { let s = 0; for (let i = 0; i < n; i++) { const item = renderItems[i & 1023]; s += item.groupOrder + item.renderOrder + item.z + item.id; } return s; });
+bench('render item: material.id over five materials', n => { let s = 0; for (let i = 0; i < n; i++) s += renderItems[i & 1023].material.id; return s; });
+bench('render item: object.visible over 1024 meshes', n => { let s = 0; for (let i = 0; i < n; i++) if (renderItems[i & 1023].object.visible) s++; return s; });
+bench('render item: object.isSkinnedMesh, which a mesh lacks', n => { let s = 0; for (let i = 0; i < n; i++) if (!renderItems[i & 1023].object.isSkinnedMesh) s++; return s; });
+bench('render item: object.matrixWorld.elements', n => { let s = 0; for (let i = 0; i < n; i++) s += renderItems[i & 1023].object.matrixWorld.elements[0]; return s; });
+bench('render item: object.layers.test, a method one class up', n => { let s = 0; for (let i = 0; i < n; i++) if (renderItems[i & 1023].object.layers.test(camera.layers)) s++; return s; });
+
 report('three');

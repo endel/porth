@@ -1,6 +1,6 @@
 // navigator.getGamepads(): SDL's pads in the standard mapping
-import { readGamepads, gamepadId, gamepadRumble } from './native.js';
-import { DOMEvent } from './dom.js';
+import { startGamepads, readGamepads, gamepadId, gamepadRumble } from './native.js';
+import { DOMEvent, windowHears } from './dom.js';
 
 // platform/porth.h's layout
 const SLOTS = 4, BUTTONS = 17, AXES = 4, FIELDS = 1 + BUTTONS + AXES;
@@ -42,12 +42,28 @@ class Gamepad {
 }
 globalThis.Gamepad = Gamepad;
 
-export const getGamepads = () => pads;
+// SDL's gamepads start with the page's first interest in one, not with the program: a page shows it by asking for
+// the pads or by listening for one to connect, which pollGamepads looks for
+let started = false;
+const start = () => {
+  if (started) return;
+  started = true;
+  startGamepads();
+};
+
+export const getGamepads = () => {
+  start();
+  return pads;
+};
 
 const announce = (type, gamepad) => globalThis.dispatchEvent(new DOMEvent(type, { gamepad }));
 
 /** Brings every pad up to date with the window's last pump, and reports the ones plugged in or out since. */
 export const pollGamepads = () => {
+  if (!started) {
+    if (!windowHears('gamepadconnected')) return;
+    start();
+  }
   readGamepads(state);
   for (let slot = 0; slot < SLOTS; slot++) {
     const at = slot * FIELDS, device = state[at];

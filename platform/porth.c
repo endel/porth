@@ -82,8 +82,6 @@ static int init(void) {
 #endif
   done = SDL_Init(SDL_INIT_VIDEO) ? 1 : -1;
   if (done < 0) fprintf(stderr, "porth: SDL_Init failed: %s\n", SDL_GetError());
-  // a system without them still gets its window
-  else if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD) && getenv("PORTH_DEBUG")) fprintf(stderr, "porth: no gamepads: %s\n", SDL_GetError());
   return done > 0;
 }
 
@@ -426,6 +424,14 @@ void porth_present(void) {
 
 static SDL_Gamepad *pads[PORTH_GAMEPADS];
 
+void porth_gamepads_start(void) {
+  static bool started;
+  if (started) return;
+  started = true;
+  // a system without them still gets its window
+  if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD) && getenv("PORTH_DEBUG")) fprintf(stderr, "porth: no gamepads: %s\n", SDL_GetError());
+}
+
 // the standard mapping's button order; its two triggers are axes to SDL
 #define PAD_TRIGGER SDL_GAMEPAD_BUTTON_INVALID
 #define PAD_FIRST_TRIGGER 6
@@ -537,6 +543,7 @@ void porth_cursor(const char *keyword) {
 static void scripted_pad(int stick, int n, float value) {
   static SDL_Joystick *pad;
   if (!pad) {
+    porth_gamepads_start();
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;

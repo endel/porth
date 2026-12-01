@@ -177,6 +177,10 @@ export const isFullscreen = () => {
   return out === 1;
 };
 
+export const startGamepads = () => {
+  Porffor.c`porth_gamepads_start();`;
+};
+
 // every gamepad slot into out, laid out as platform/porth.h says
 export const readGamepads = out => {
   Porffor.c`porth_gamepads_read((double *)PW_VIEW(out));`;
@@ -335,6 +339,13 @@ export const wtMaxDatagram = handle => {
 
 export const wtDatagramOption = (handle, which, value) => {
   Porffor.c`porth_wt_datagram_option((int)NUM(handle), (int)NUM(which), NUM(value));`;
+};
+
+export const wtExport = (handle, label, context, out) => {
+  const labelSize = label.byteLength, contextSize = context.byteLength, size = out.byteLength;
+  let ok = -1;
+  Porffor.c`ok = porth_wt_export((int)NUM(handle), (const uint8_t *)PW_VIEW(label), (size_t)NUM(labelSize), (const uint8_t *)PW_VIEW(context), (size_t)NUM(contextSize), (uint8_t *)PW_VIEW(out), (size_t)NUM(size));`;
+  return ok === 0;
 };
 
 // out: a Float64Array of 11

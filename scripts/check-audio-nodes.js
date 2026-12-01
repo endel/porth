@@ -90,5 +90,13 @@ check('a freed shaper keeps its curve', inSlot(23, 0, 440), 0.1, 0.002);
 below('a freed delay still delays', amplitude(0, 440, 24 * SLOT, 24 * SLOT + 0.09), 0.001);
 check('and plays what it held', amplitude(0, 440, 24 * SLOT + 0.105, 24 * SLOT + 0.145), 0.5, 0.01);
 
+// one signal is 3 dB down in each speaker at the centre, as in a browser
+check('stereo panner, mono centred, left', inSlot(25, 0, 440), 0.5 * Math.SQRT1_2, 0.003);
+check('stereo panner, mono centred, right', inSlot(25, 1, 440), 0.5 * Math.SQRT1_2, 0.003);
+check('stereo panner, mono halfway left, left', inSlot(26, 0, 440), 0.5 * Math.cos(Math.PI / 8), 0.003);
+check('stereo panner, mono halfway left, right', inSlot(26, 1, 440), 0.5 * Math.sin(Math.PI / 8), 0.003);
+check('stereo panner, stereo centred, left', inSlot(27, 0, 440), 0.25, 0.003);
+check('stereo panner, stereo centred, right', inSlot(27, 1, 440), 0.125, 0.003);
+
 console.log(failed === 0 ? 'audio nodes: all passed' : `audio nodes: ${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);
