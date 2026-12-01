@@ -41,8 +41,24 @@
 #include <signal.h>
 #include <setjmp.h>
 #include <time.h>
+#include <math.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+// porffor writes a js name that is also a C one with a '_' before it (daylight is _daylight): mingw's headers
+// define these to expressions or other names, so a js variable `daylight` would read as (* __daylight())
+#undef _daylight
+#undef _timezone
+#undef _tzname
+// the runtime's process.env reads environ, which mingw spells _environ: kept, through a function that reads it
+// while the macro still stands
+static inline char **porth_environ(void) { return _environ; }
+#undef environ
+#define environ porth_environ()
+#undef _environ
+#undef _HUGE
+#undef _stat
+#undef _fstat
+#undef _inline
 
 // --- memory: mmap over VirtualAlloc
 #define PROT_NONE 0
