@@ -38,10 +38,10 @@ Gain, both panners, biquad filter, delay, wave shaper, analyser, the sources and
 
 The page's elements are drawn over the canvas since 2026-12-01 (litehtml, see the README's "The page's elements"). What is left:
 
-- **CSS litehtml lacks:** `transform`, `transition`, `animation`, `filter`, `text-shadow`, `letter-spacing`, `pointer-events`. Transitions and animations could run in the runtime, writing their values into style attributes each frame.
+- **CSS litehtml lacks** that porth does not add yet: `transition`, `animation`, `filter`, `text-shadow`, `letter-spacing`, `pointer-events`. Transitions and animations could run in the runtime, writing their values into style attributes each frame (a change to part of the page now makes only that part again). `transform` is 2D only, and what a transformed element contains is hit as if it were over everything untransformed. Opacity is not composed as an isolated group.
 - **Text input and focus.** Keys go to `document.activeElement`, but nothing draws a caret or edits an input's value.
 - **A page with no canvas** opens no window: a DOM-only game shows nothing.
-- **Cost.** The document is written out as text every frame and laid out again when it changed: a HUD that changes a number every frame is laid out every frame. Element sizes as scripts read them (`getBoundingClientRect`, `offsetWidth`) are still the window's, not litehtml's.
+- **Cost.** The document is written out as text every frame to see what changed (2 ms for a game's 89 KB HUD): `element.style` is plain fields, so a change to it cannot be seen otherwise; accessors on the declaration, or a change counter the rest of the DOM bumps, would let a frame with no change skip it. Each change paints the whole overlay again (2 ms) and uploads it. Element sizes as scripts read them (`getBoundingClientRect`, `offsetWidth`) are still the window's, not litehtml's.
 - **iOS** draws no elements: litehtml is C++, which iOS links with Apple's libc++.
 
 ## 6. Networking
