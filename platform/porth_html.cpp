@@ -366,7 +366,8 @@ class container : public litehtml::document_container {
   std::string cursor;
   std::unordered_map<std::string, html_image> images;
   // where canvases were drawn in the last whole paint, in CSS pixels: repainted alone when only they changed
-  std::vector<litehtml::position> canvas_rects;
+  // each 2d canvas in the page where it was last painted, by its id (porth_html_repaint_canvases paints those drawn on)
+  std::vector<std::pair<int, litehtml::position>> canvas_rects;
   bool recording = true;
   // CSS transforms, which litehtml does not know: each transformed element masks itself with a marker image
   // ("porth-transform:N", see collect_boxes), and push_mask and pop_mask, around everything it paints, apply its
@@ -457,6 +458,46 @@ class container : public litehtml::document_container {
     }
   }
 
+  // shadows made before, by what they are made of (their shape's coverage, the blur, the colour): a page painted again
+  // (a canvas in it drawn on, something animating) blurred the same text and boxes again each time. Least recently
+  // used out past the budget
+  struct kept_shadow { plutovg_surface_t *surface; size_t bytes; uint64_t used; };
+  static std::unordered_map<uint64_t, kept_shadow> &kept_shadows() { static std::unordered_map<uint64_t, kept_shadow> kept; return kept; }
+  static inline size_t kept_shadow_bytes = 0;
+  static inline uint64_t kept_shadow_clock = 0;
+  static uint64_t shadow_key(const std::vector<uint8_t> &map, int w, int h, float sigma, const litehtml::web_color &col, float a) {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    const auto mix = [&](uint64_t v) { hash = (hash ^ v) * 0x100000001b3ull; hash ^= hash >> 29; };
+    mix((uint64_t)w << 32 | (uint32_t)h);
+    uint32_t bits;
+    std::memcpy(&bits, &sigma, 4);
+    mix(bits);
+    std::memcpy(&bits, &a, 4);
+    mix((uint64_t)bits << 32 | (uint32_t)col.red << 16 | (uint32_t)col.green << 8 | col.blue);
+    size_t i = 0;
+    for (; i + 8 <= map.size(); i += 8) {
+      uint64_t v;
+      std::memcpy(&v, map.data() + i, 8);
+      mix(v);
+    }
+    for (; i < map.size(); i++) mix(map[i]);
+    return hash;
+  }
+  static void keep_shadow(uint64_t key, plutovg_surface_t *s, size_t bytes) {
+    static const size_t budget = (size_t)32 << 20;
+    auto &kept = kept_shadows();
+    while (!kept.empty() && kept_shadow_bytes + bytes > budget) {
+      auto oldest = kept.begin();
+      for (auto it = kept.begin(); it != kept.end(); ++it) if (it->second.used < oldest->second.used) oldest = it;
+      kept_shadow_bytes -= oldest->second.bytes;
+      plutovg_surface_destroy(oldest->second.surface);
+      kept.erase(oldest);
+    }
+    if (bytes > budget) return;
+    kept[key] = { plutovg_surface_reference(s), bytes, ++kept_shadow_clock };
+    kept_shadow_bytes += bytes;
+  }
+
   // a shape blurred as a browser blurs a shadow (blur is the CSS blur radius: a Gaussian of half that), painted in col.
   // add_shape adds the shape, in page coordinates, to a canvas's path; bounds is around it. The blur is made at the
   // canvas's own scale, in a surface of its own, and drawn as an image
@@ -494,14 +535,24 @@ class container : public litehtml::document_container {
     const int stride = plutovg_surface_get_stride(s);
     std::vector<uint8_t> map((size_t)w * h);
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) map[(size_t)y * w + x] = (uint8_t)(*(uint32_t *)(data + (size_t)y * stride + x * 4) >> 24);
-    blur_coverage(map, w, h, sigma);
     const float a = col.alpha / 255.f * alpha;
-    for (int y = 0; y < h; y++) {
-      for (int x = 0; x < w; x++) {
-        const float cover = map[(size_t)y * w + x] * a;
-        const uint32_t pa = (uint32_t)(cover + 0.5f), pr = (uint32_t)(col.red * cover / 255 + 0.5f), pg = (uint32_t)(col.green * cover / 255 + 0.5f), pb = (uint32_t)(col.blue * cover / 255 + 0.5f);
-        *(uint32_t *)(data + (size_t)y * stride + x * 4) = (pa << 24) | (pr << 16) | (pg << 8) | pb;
+    const uint64_t key = shadow_key(map, w, h, sigma, col, a);
+    const auto found = kept_shadows().find(key);
+    if (found != kept_shadows().end()) {
+      // made before: drawn as it was
+      plutovg_surface_destroy(s);
+      s = plutovg_surface_reference(found->second.surface);
+      found->second.used = ++kept_shadow_clock;
+    } else {
+      blur_coverage(map, w, h, sigma);
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          const float cover = map[(size_t)y * w + x] * a;
+          const uint32_t pa = (uint32_t)(cover + 0.5f), pr = (uint32_t)(col.red * cover / 255 + 0.5f), pg = (uint32_t)(col.green * cover / 255 + 0.5f), pb = (uint32_t)(col.blue * cover / 255 + 0.5f);
+          *(uint32_t *)(data + (size_t)y * stride + x * 4) = (pa << 24) | (pr << 16) | (pg << 8) | pb;
+        }
       }
+      keep_shadow(key, s, (size_t)stride * h);
     }
     plutovg_matrix_t tm;
     plutovg_matrix_init_translate(&tm, (float)bounds.x, (float)bounds.y);
@@ -909,7 +960,7 @@ class container : public litehtml::document_container {
       }
     }
     plutovg_surface_t *px = pixels(img, (int)std::ceil(bw * scale), (int)std::ceil(bh * scale));
-    if (img->canvas && recording) canvas_rects.push_back(transformed(layer.origin_box));
+    if (img->canvas && recording) canvas_rects.emplace_back(img->canvas, transformed(layer.origin_box));
     if (!px) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
@@ -2624,15 +2675,41 @@ bool animation_progress(const running_animation &a, double now, float &p, bool &
 }
 
 // the frame's values on every element that moves: whether any changed (the page is then painted again)
+// the elements whose animations or transitions changed what is painted at the last tick, shown before or after it, and
+// whether anything else (a :hover restyle, a layout) asked for the whole page to be painted again: porth_html_repaint
+// paints only where the first moved, unless the second
+std::vector<litehtml::element::ptr> motion_changed;
+bool repaint_all = false;
+
+// whether an element is drawn at all: none of it or its ancestors transparent or not displayed
+bool shows(const litehtml::element::ptr &el) {
+  for (auto e = el; e; e = e->parent()) {
+    if (e->css().get_opacity() <= 0 || e->css().get_display() == litehtml::display_none) return false;
+  }
+  return true;
+}
+
 bool tick_motions() {
   if (motions.empty()) return false;
   const double now = motion_now();
   bool changed = false;
+  // PORTH_DEBUG: which elements' animations or transitions changed what is painted, once a second
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  static uint64_t debug_last = 0, debug_ticks = 0, debug_changed = 0;
+  static std::string debug_what;
+  const auto noted = [&](const litehtml::element::ptr &el, const char *what) {
+    if (!debug || debug_what.size() > 300) return;
+    const char *tag = el->get_tagName(), *cls = el->get_attr("class"), *id = el->get_attr("id");
+    debug_what += std::string(" ") + (tag ? tag : "?") + (id ? std::string("#") + id : "") + (cls ? std::string(".") + cls : "") + "(" + what + ")";
+  };
   for (auto &[id, m] : motions) {
     auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(m.el);
     if (!tag) continue;
     float opacity = m.base_opacity;
     std::array<std::string, 4> parts = m.base_parts;
+    // an element animating while it is not drawn (a pointer's icon at opacity 0) changes nothing on screen
+    const bool was_shown = shows(m.el);
+    bool moved = false;
     for (const auto &a : m.animations) {
       float p;
       bool done;
@@ -2656,18 +2733,34 @@ bool tick_motions() {
     if (opacity != m.applied_opacity) {
       m.el->css().set_opacity(opacity);
       m.applied_opacity = opacity;
-      changed = true;
+      moved = true;
     }
     const auto box = transform_index.find(m.el.get());
     if (box != transform_index.end()) {
       const std::string value = compose_transform(parts);
       if (transform_boxes[box->second].value != value) {
         transform_boxes[box->second].value = value;
-        changed = true;
+        moved = true;
       }
+    }
+    if (moved && (was_shown || shows(m.el))) {
+      changed = true;
+      motion_changed.push_back(m.el);
+      noted(m.el, "moved");
     }
     m.shown_opacity = opacity;
     m.shown_parts = parts;
+  }
+  if (debug) {
+    debug_ticks++;
+    if (changed) debug_changed++;
+    const uint64_t t = SDL_GetTicksNS();
+    if (t - debug_last > 1000000000ull) {
+      fprintf(stderr, "porth: animations changed the page in %llu of %llu frames (%zu animated elements):%s\n", (unsigned long long)debug_changed, (unsigned long long)debug_ticks, motions.size(), debug_what.c_str());
+      debug_last = t;
+      debug_ticks = debug_changed = 0;
+      debug_what.clear();
+    }
   }
   return changed;
 }
@@ -2692,6 +2785,7 @@ void recollect() {
 // again, and the page laid out
 void restyle() {
   if (!doc || !doc->root()) return;
+  repaint_all = true;
   recollect();
   layout();
 }
@@ -3068,6 +3162,9 @@ extern "C" {
 
 int porth_html_render(const char *html, double width, double height, double scale) {
   if (!page) page = new container;
+  // painted whole below
+  motion_changed.clear();
+  repaint_all = false;
   const bool resized = page->width != (float)width || page->height != (float)height || page->scale != (float)scale;
   page->width = (float)width;
   page->height = (float)height;
@@ -3153,60 +3250,208 @@ int porth_html_box(int id, double *out) {
   return 1;
 }
 
-int porth_html_repaint(void) {
-  if (!doc) return 0;
+// the margin, in CSS pixels, that an element's and its descendants' shadows paint outside their boxes (a blur pads
+// 3 deviations, half its length each), or a huge one when one of them is a canvas in the page, whose rectangle
+// repaint_canvases keeps from the last whole paint
+float paint_margin(const litehtml::element::ptr &el) {
+  const char *tag = el->get_tagName();
+  if (tag && std::strcmp(tag, "canvas") == 0) return 1e6f;
+  float m = 2;
+  for (const auto &s : el->css().get_box_shadows()) {
+    if (!s.inset) m = std::max(m, std::fabs(s.x.val()) + std::fabs(s.y.val()) + std::fabs(s.spread.val()) + 1.5f * std::fabs(s.blur.val()) + 2);
+  }
+  if (const auto *f = (const html_font *)el->css().get_font()) {
+    for (const auto &s : f->shadows) m = std::max(m, std::fabs(s.x) + std::fabs(s.y) + 1.5f * s.blur + 2);
+  }
+  for (const auto &child : el->children()) m = std::max(m, paint_margin(child));
+  return m;
+}
+
+// where an element and all in it are drawn, with its matrix as it stands, in CSS pixels; false when that can't be
+// told from its boxes alone (another transformed element in it, a canvas in it)
+bool drawn_rect(const litehtml::element::ptr &el, plutovg_rect_t &out) {
+  for (const auto &t : transform_boxes) {
+    if (t.el == el) continue;
+    for (auto e = t.el->parent(); e; e = e->parent()) if (e == el) return false;
+  }
+  const float margin = paint_margin(el);
+  if (margin >= 1e6f) return false;
+  const auto own = transform_index.find(el.get());
+  litehtml::position laid;
+  plutovg_matrix_t m = { 1, 0, 0, 1, 0, 0 };
+  if (own != transform_index.end()) {
+    laid = transform_boxes[own->second].bounds;
+    m = transform_boxes[own->second].matrix;
+  } else {
+    const auto ri = first_renderer(el);
+    if (!ri) return false;
+    const litehtml::position box = border_box(ri);
+    float x0 = box.x, y0 = box.y, x1 = box.x + box.width, y1 = box.y + box.height;
+    subtree_bounds(ri, x0, y0, x1, y1);
+    laid = litehtml::position(x0, y0, x1 - x0, y1 - y0);
+    const int outer = transform_of(el);
+    if (outer >= 0) m = transform_boxes[outer].matrix;
+  }
+  const plutovg_rect_t r = { (float)laid.x, (float)laid.y, (float)laid.width, (float)laid.height };
+  plutovg_matrix_map_rect(&m, &r, &out);
+  // the margin as the matrix scales it
+  const float k = std::max(std::fabs(m.a) + std::fabs(m.c), std::fabs(m.b) + std::fabs(m.d)), pad = margin * std::max(k, 1.f);
+  out.x -= pad, out.y -= pad, out.w += 2 * pad, out.h += 2 * pad;
+  return true;
+}
+
+// a frame's animations painted again where they moved: each moved element where it was drawn and where it is drawn
+// now, cleared and painted again, clipped to their union (in birds' flight, the pointer's 18-pixel flower turning made
+// the whole page be painted every frame, 4.4 ms). False when the whole page must be painted
+bool paint_moved() {
+  if (repaint_all || motion_changed.empty() || !visible || !page->surface) return false;
+  float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
+  const auto add = [&](const plutovg_rect_t &r) {
+    ux0 = std::min(ux0, r.x), uy0 = std::min(uy0, r.y), ux1 = std::max(ux1, r.x + r.w), uy1 = std::max(uy1, r.y + r.h);
+  };
+  for (const auto &el : motion_changed) {
+    plutovg_rect_t r;
+    if (!drawn_rect(el, r)) return false;
+    add(r);
+  }
+  // the matrices the moved transforms have now
+  place_transforms();
+  for (const auto &el : motion_changed) {
+    plutovg_rect_t r;
+    if (!drawn_rect(el, r)) return false;
+    add(r);
+  }
+  const float s = page->scale;
+  const int sw = plutovg_surface_get_width(page->surface), sh = plutovg_surface_get_height(page->surface);
+  const int x0 = std::max(0, (int)std::floor(ux0 * s)), y0 = std::max(0, (int)std::floor(uy0 * s));
+  const int x1 = std::min(sw, (int)std::ceil(ux1 * s)), y1 = std::min(sh, (int)std::ceil(uy1 * s));
+  if (x1 <= x0 || y1 <= y0) return true;
+  // most of the page: painted whole
+  if ((int64_t)(x1 - x0) * (y1 - y0) * 2 > (int64_t)sw * sh) return false;
+  const int stride = plutovg_surface_get_stride(page->surface);
+  unsigned char *data = plutovg_surface_get_data(page->surface);
+  for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
+  page->recording = false;
+  plutovg_canvas_save(page->main);
+  plutovg_canvas_new_path(page->main);
+  plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
+  plutovg_canvas_clip(page->main);
+  page->reset_opacity();
+  page->reset_transforms();
+  const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
+  doc->draw((litehtml::uint_ptr)page->main, 0, 0, &drawn);
+  plutovg_canvas_restore(page->main);
+  page->recording = true;
+  mark_dirty(x0, y0, x1, y1);
+  return true;
+}
+
+int repaint_canvases(const int *canvases, int count);
+
+// PORTH_REPAINT_CHECK=1: the page painted whole after a partial paint, and where the two differ said
+void check_whole(const char *what) {
+  const int w = plutovg_surface_get_width(page->surface), h = plutovg_surface_get_height(page->surface), stride = plutovg_surface_get_stride(page->surface);
+  std::vector<unsigned char> part(plutovg_surface_get_data(page->surface), plutovg_surface_get_data(page->surface) + (size_t)stride * h);
   visible = paint();
+  const unsigned char *full = plutovg_surface_get_data(page->surface);
+  int count = 0, worst = 0, bx0 = w, by0 = h, bx1 = -1, by1 = -1;
+  if (plutovg_surface_get_width(page->surface) == w && plutovg_surface_get_height(page->surface) == h) {
+    for (int y = 0; y < h; y++) for (int x = 0; x < w * 4; x++) {
+      const int d = std::abs((int)part[(size_t)y * stride + x] - (int)full[(size_t)y * stride + x]);
+      if (d <= 1) continue;
+      count++, worst = std::max(worst, d);
+      bx0 = std::min(bx0, x / 4), by0 = std::min(by0, y), bx1 = std::max(bx1, x / 4), by1 = std::max(by1, y);
+    }
+  }
+  static uint64_t checks = 0, bad = 0, last = 0;
+  checks++;
+  if (count > 0) {
+    bad++;
+    fprintf(stderr, "porth: a partial paint (%s) differs from the whole page's in %d channels (by up to %d) in %d,%d to %d,%d\n", what, count, worst, bx0, by0, bx1, by1);
+  }
+  const uint64_t now = SDL_GetTicksNS();
+  if (now - last > 1000000000ull) {
+    fprintf(stderr, "porth: partial paints checked %llu, %llu differed\n", (unsigned long long)checks, (unsigned long long)bad);
+    last = now;
+  }
+}
+
+int porth_html_repaint(const int *canvases, int count) {
+  if (!doc) return 0;
+  // PORTH_REPAINT_WHOLE=1 paints the whole page for every animation frame, as before; PORTH_REPAINT_CHECK=1 paints it
+  // whole after each partial paint too, and says where the two differ
+  static const bool whole = getenv("PORTH_REPAINT_WHOLE") != nullptr, check = getenv("PORTH_REPAINT_CHECK") != nullptr;
+  const bool partial = !whole && paint_moved();
+  if (!partial) visible = paint();
+  // a whole paint draws the canvases as they are; a partial one, where they are, if they were drawn on
+  else if (count > 0) repaint_canvases(canvases, count);
+  if (partial && check) check_whole("animations");
+  motion_changed.clear();
+  repaint_all = false;
   return visible ? 1 : 0;
 }
 
-int porth_html_repaint_canvases(void) {
-  if (!doc || !visible || page->canvas_rects.empty()) return 0;
+int repaint_canvases(const int *canvases, int count) {
+  if (!doc || !visible || page->canvas_rects.empty() || count <= 0) return 0;
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
   const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
   page->recording = false;
   const int sw = plutovg_surface_get_width(page->surface), sh = plutovg_surface_get_height(page->surface);
   const int stride = plutovg_surface_get_stride(page->surface);
   unsigned char *data = plutovg_surface_get_data(page->surface);
-  // the canvases' rectangles cleared and drawn again, everything in them (what is over a canvas, and what it shows
-  // through), in one pass over the page clipped to them all
+  // each canvas drawn on, its rectangle cleared and drawn again on its own, everything in it (what is over the canvas,
+  // and what it shows through): not the others, nor all that lies between them, which a pass over their union drew
+  // (in birds, five canvases and the HUD's shadowed text around them, 3.6 ms a frame for the one map that changed)
   const float s = page->scale;
-  float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
-  plutovg_canvas_save(page->main);
-  plutovg_canvas_new_path(page->main);
-  for (const auto &r : page->canvas_rects) {
+  bool any = false;
+  for (const auto &[id, r] : page->canvas_rects) {
+    if (std::find(canvases, canvases + count, id) == canvases + count) continue;
     const float rx = r.x, ry = r.y, rw = r.width, rh = r.height;
     const int x0 = std::max(0, (int)std::floor(rx * s)), y0 = std::max(0, (int)std::floor(ry * s));
     const int x1 = std::min(sw, (int)std::ceil((rx + rw) * s)), y1 = std::min(sh, (int)std::ceil((ry + rh) * s));
     if (x1 <= x0 || y1 <= y0) continue;
     for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
+    plutovg_canvas_save(page->main);
+    plutovg_canvas_new_path(page->main);
     plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-    ux0 = std::min(ux0, x0 / s);
-    uy0 = std::min(uy0, y0 / s);
-    ux1 = std::max(ux1, x1 / s);
-    uy1 = std::max(uy1, y1 / s);
-    mark_dirty(x0, y0, x1, y1);
-  }
-  if (ux1 > ux0 && uy1 > uy0) {
     plutovg_canvas_clip(page->main);
     page->reset_opacity();
     page->reset_transforms();
-    const litehtml::position drawn = draw_clip(litehtml::position(ux0, uy0, ux1 - ux0, uy1 - uy0));
+    const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
     doc->draw((litehtml::uint_ptr)page->main, 0, 0, &drawn);
-  }
-  plutovg_canvas_restore(page->main);
-  page->recording = true;
-  if (debug) {
-    // PORTH_DEBUG: what painting the canvases in the page again costs, once a second
-    static uint64_t last = 0, spent = 0, count = 0;
-    const uint64_t now = SDL_GetTicksNS();
-    spent += now - t0;
-    count++;
-    if (now - last > 1000000000ull) {
-      fprintf(stderr, "porth: canvases in the page painted again %llu times, %.2f ms each (%zu of them)\n", (unsigned long long)count, spent / 1e6 / count, page->canvas_rects.size());
-      last = now;
-      spent = count = 0;
+    plutovg_canvas_restore(page->main);
+    mark_dirty(x0, y0, x1, y1);
+    any = true;
+    if (debug) {
+      static uint64_t noted = 0;
+      if (t0 - noted > 1000000000ull) {
+        fprintf(stderr, "porth: canvas %d painted again at %d,%d, %d x %d device pixels\n", id, x0, y0, x1 - x0, y1 - y0);
+        noted = t0;
+      }
     }
   }
+  page->recording = true;
+  if (!any) return 0;
+  if (debug) {
+    // PORTH_DEBUG: what painting the canvases in the page again costs, once a second
+    static uint64_t last = 0, spent = 0, times = 0, painted = 0;
+    const uint64_t now = SDL_GetTicksNS();
+    spent += now - t0;
+    times++;
+    painted += (uint64_t)count;
+    if (now - last > 1000000000ull) {
+      fprintf(stderr, "porth: canvases in the page painted again %llu times, %.2f ms each (%.1f of the %zu each time)\n", (unsigned long long)times, spent / 1e6 / times, (double)painted / times, page->canvas_rects.size());
+      last = now;
+      spent = times = painted = 0;
+    }
+  }
+  return 1;
+}
+
+int porth_html_repaint_canvases(const int *canvases, int count) {
+  static const bool check = getenv("PORTH_REPAINT_CHECK") != nullptr;
+  if (!repaint_canvases(canvases, count)) return 0;
+  if (check) check_whole("canvases");
   return 1;
 }
 

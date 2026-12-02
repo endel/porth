@@ -8,15 +8,16 @@
 /** Lays out and paints a document (its styles in it) at width x height CSS pixels, scale device pixels to one.
  * Laid out again only when the text or the size changed. 1 when anything was painted, 0 when the overlay is empty. */
 int porth_html_render(const char *html, double width, double height, double scale);
-/** Paints the laid-out document again: a :hover changed, or a canvas in it was drawn on. */
-int porth_html_repaint(void);
+/** Paints the laid-out document again: a :hover changed, or what animates moved. */
+// canvases: whether a canvas in the page was drawn on since it was painted (a partial paint paints them too)
+int porth_html_repaint(const int *canvases, int count);
 /** Keeps a data: URL as porth-data:id, which the page names in its place. */
 void porth_html_data(int id, const char *url);
 /** Sets this frame's values of what animates or is in a transition (opacity, transforms): 1 when any changed, for a
  * repaint. */
 int porth_html_tick(void);
 /** Paints again only where canvases in the page are: what to call when only they changed. 1 when it did. */
-int porth_html_repaint_canvases(void);
+int porth_html_repaint_canvases(const int *canvases, int count);
 /** The part of the overlay changed since this was last asked, in device pixels (the rest uploaded already): 0 when none. */
 int porth_html_dirty(int *x, int *y, int *w, int *h);
 /** The overlay's pixels, premultiplied ARGB (plutovg's), or NULL when it is empty. */

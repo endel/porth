@@ -181,10 +181,11 @@ export const htmlRender = (html, width, height, scale) => {
   return out === 1;
 };
 
-/** Paints the laid-out document again: whether anything shows. */
-export const htmlRepaint = () => {
+/** Paints the laid-out document again, or where its animations moved and the canvases in it, if they were drawn on: whether anything shows. */
+export const htmlRepaint = canvases => {
   let out = 0;
-  Porffor.c`out = porth_html_repaint();`;
+  const count = canvases.length;
+  Porffor.c`out = porth_html_repaint((const int *)PW_VIEW(canvases), (int)NUM(count));`;
   return out === 1;
 };
 
@@ -211,9 +212,10 @@ export const htmlBox = id => {
 };
 
 /** Paints again only where the canvases in the page are: whether it did. */
-export const htmlRepaintCanvases = () => {
+export const htmlRepaintCanvases = canvases => {
   let out = 0;
-  Porffor.c`out = porth_html_repaint_canvases();`;
+  const count = canvases.length;
+  Porffor.c`out = porth_html_repaint_canvases((const int *)PW_VIEW(canvases), (int)NUM(count));`;
   return out === 1;
 };
 

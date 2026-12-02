@@ -50,7 +50,8 @@ const number = node => {
   return id;
 };
 // the drawing count (canvas2d.js's _version) of each canvas in it, to repaint only those when only they changed
-let canvasStamp = '';
+// the 2d canvases in the page and their versions as written this frame, as [id, version] pairs
+let canvasVersions = [];
 
 // an element's style: what cssText holds, unless a field (what scripts set since) names the same property, then the fields
 const styleText = style => {
@@ -74,7 +75,7 @@ const canvasImage = canvas => {
   const window = canvas._surface === true;
   if (!window && (!context || canvas._contextType !== '2d' || !context._id)) return '';
   const id = number(canvas);
-  if (!window) canvasStamp += `${context._id}:${context._version},`;
+  if (!window) canvasVersions.push(context._id, context._version);
   const style = styleText(canvas.style);
   // its pixel size is its natural size, given as attributes so that a stylesheet's rule sizing it wins, as for a
   // canvas in a browser (an inline size would override the rule)
@@ -141,7 +142,9 @@ const drawable = node => {
   return false;
 };
 
-let lastText = '', lastWidth = 0, lastHeight = 0, lastScale = 0, lastStamp = '';
+let lastText = '', lastWidth = 0, lastHeight = 0, lastScale = 0;
+// each canvas's version when the page was last painted
+const paintedVersions = new Map();
 
 // PORTH_DEBUG: how long writing the page out takes, and where its text last changed, once a second
 const debug = !!process.env.PORTH_DEBUG;
@@ -163,7 +166,7 @@ export const overlayFrame = () => {
     return true;
   }
   nodes.clear();
-  canvasStamp = '';
+  canvasVersions = [];
   const writeAt = debug ? performance.now() : 0;
   const text = '<!DOCTYPE html>' + write(document.documentElement);
   if (debug) {
@@ -179,8 +182,16 @@ export const overlayFrame = () => {
       debugChange = '';
     }
   }
-  const stamp = canvasStamp, canvasesChanged = stamp !== lastStamp;
-  lastStamp = stamp;
+  // the canvases drawn on since: only where they are is painted again
+  let changed = [];
+  for (let i = 0; i < canvasVersions.length; i += 2) {
+    const id = canvasVersions[i], version = canvasVersions[i + 1];
+    if (paintedVersions.get(id) !== version) {
+      changed.push(id);
+      paintedVersions.set(id, version);
+    }
+  }
+  const changedCanvases = new Int32Array(changed);
   const width = globalThis.innerWidth, height = globalThis.innerHeight, scale = globalThis.devicePixelRatio;
   if (text !== lastText || width !== lastWidth || height !== lastHeight || scale !== lastScale) {
     lastText = text;
@@ -195,13 +206,13 @@ export const overlayFrame = () => {
   // what animates or is in a transition, at this frame's values (porth_html.cpp runs CSS animations and transitions)
   if (htmlTick()) repaint = true;
   if (repaint) {
-    shown = htmlRepaint();
+    shown = htmlRepaint(changedCanvases);
     repaint = false;
     overlayUpdate();
     return true;
   }
   // only canvases in the page were drawn on: only where they are is painted again (nothing, when none was drawn)
-  if (canvasesChanged && htmlRepaintCanvases()) {
+  if (changedCanvases.length > 0 && htmlRepaintCanvases(changedCanvases)) {
     overlayUpdate();
     return true;
   }
