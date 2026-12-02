@@ -40,14 +40,32 @@ const writeCanvas = (id, pixels, x, y, w, h) => {
 const setGradient = (id, radial, geometry, stops, count) => {
   Porffor.c`porth_canvas_gradient((int)NUM(id), (int)NUM(radial), (const float *)PW_VIEW(geometry), (const float *)PW_VIEW(stops), (int)NUM(count));`;
 };
-const setPattern = (id, pixels, w, h) => {
-  Porffor.c`porth_canvas_pattern((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h));`;
-};
 const setDash = (id, offset, dashes, count) => {
   Porffor.c`porth_canvas_dash((int)NUM(id), (float)NUM(offset), (const float *)PW_VIEW(dashes), (int)NUM(count));`;
 };
 const drawPixels = (id, pixels, w, h, box) => {
   Porffor.c`{ const float *b = (const float *)PW_VIEW(box); porth_canvas_draw_image((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
+};
+const drawPixelsKept = (id, pixels, w, h, key, box) => {
+  Porffor.c`{ const float *b = (const float *)PW_VIEW(box); porth_canvas_draw_image_kept((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), NUM(key), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
+};
+const drawCanvas = (id, src, box) => {
+  Porffor.c`{ const float *b = (const float *)PW_VIEW(box); porth_canvas_draw_canvas((int)NUM(id), (int)NUM(src), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
+};
+const setPatternKept = (id, pixels, w, h, key) => {
+  Porffor.c`porth_canvas_pattern_kept((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), NUM(key));`;
+};
+// pixels that never change (an image's, a bitmap's, a pattern's copy) get a key once, which porth_canvas.c keeps
+// their converted surface by; never reused, so a buffer freed and another at its address can't share one
+const pixelKeys = new WeakMap();
+let nextPixelKey = 1;
+const pixelKey = pixels => {
+  let key = pixelKeys.get(pixels);
+  if (key === undefined) {
+    key = nextPixelKey++;
+    pixelKeys.set(pixels, key);
+  }
+  return key;
 };
 const selectFont = (id, family, size, bold, italic) => {
   let out = 0;
@@ -356,7 +374,7 @@ class CanvasRenderingContext2D {
   }
   _paint(id, style) {
     if (style instanceof CanvasGradient) setGradient(id, style._radial ? 1 : 0, style._geometry, style._pack(), style._stops.length);
-    else if (style instanceof CanvasPattern) setPattern(id, style._pixels, style._width, style._height);
+    else if (style instanceof CanvasPattern) setPatternKept(id, style._pixels, style._width, style._height, pixelKey(style._pixels));
     else {
       const color = parseColor(style);
       op(id, COLOR, color[0], color[1], color[2], color[3], 0, 0);
@@ -530,10 +548,20 @@ class CanvasRenderingContext2D {
 
   // images
   drawImage(source, ...a) {
-    const pixels = sourcePixels(source), w = sourceWidth(source), h = sourceHeight(source);
+    const w = sourceWidth(source), h = sourceHeight(source);
+    const box = () => new Float32Array(a.length === 2 ? [ 0, 0, w, h, a[0], a[1], w, h ] : a.length === 4 ? [ 0, 0, w, h, a[0], a[1], a[2], a[3] ] : a);
+    // another 2d canvas: drawn from its own surface, not read back to rgba and converted again
+    if (source?._contextType === '2d' && source._context instanceof CanvasRenderingContext2D) {
+      if (!w || !h) return;
+      const src = source._context._begin();
+      drawCanvas(this._draw(), src, box());
+      return;
+    }
+    const pixels = sourcePixels(source);
     if (pixels === null || !w || !h) return;
-    const box = new Float32Array(a.length === 2 ? [ 0, 0, w, h, a[0], a[1], w, h ] : a.length === 4 ? [ 0, 0, w, h, a[0], a[1], a[2], a[3] ] : a);
-    drawPixels(this._draw(), pixels, w, h, box);
+    // an image's or a bitmap's pixels never change: converted once
+    if (source.naturalWidth > 0 || source instanceof globalThis.ImageBitmap) drawPixelsKept(this._draw(), pixels, w, h, pixelKey(pixels), box());
+      else drawPixels(this._draw(), pixels, w, h, box());
   }
   createPattern(source) {
     const pixels = sourcePixels(source);

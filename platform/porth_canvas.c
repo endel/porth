@@ -130,10 +130,59 @@ static plutovg_surface_t *surface_of(const uint8_t *rgba, int w, int h) {
   return s;
 }
 
+// an image's pixels converted once: drawImage and patterns of an <img> or ImageBitmap, whose pixels never change,
+// converted their whole source on every call (a sprite drawn from a sheet converted the sheet). Kept by the key the
+// runtime gives each pixel buffer (never reused, so a freed buffer's address can't match), least recently used out
+// past the budget; an image larger than a quarter of it is converted each time, as before
+#define KEPT_SLOTS 64
+#define KEPT_BUDGET ((size_t)256 << 20)
+static struct { double key; int w, h; plutovg_surface_t *s; unsigned long long used; } kept[KEPT_SLOTS];
+static unsigned long long kept_clock;
+static size_t kept_bytes;
+static plutovg_surface_t *kept_surface(const uint8_t *rgba, int w, int h, double key) {
+  for (int i = 0; i < KEPT_SLOTS; i++) {
+    if (kept[i].s && kept[i].key == key && kept[i].w == w && kept[i].h == h) {
+      kept[i].used = ++kept_clock;
+      return kept[i].s;
+    }
+  }
+  const size_t bytes = (size_t)w * (size_t)h * 4;
+  if (bytes > KEPT_BUDGET / 4) return NULL;
+  int slot = -1;
+  for (;;) {
+    int free_slot = -1, oldest = -1;
+    for (int i = 0; i < KEPT_SLOTS; i++) {
+      if (!kept[i].s) { if (free_slot < 0) free_slot = i; }
+      else if (oldest < 0 || kept[i].used < kept[oldest].used) oldest = i;
+    }
+    if (free_slot >= 0 && kept_bytes + bytes <= KEPT_BUDGET) { slot = free_slot; break; }
+    if (oldest < 0) break;
+    kept_bytes -= (size_t)kept[oldest].w * (size_t)kept[oldest].h * 4;
+    plutovg_surface_destroy(kept[oldest].s);
+    kept[oldest].s = NULL;
+  }
+  if (slot < 0) return NULL;
+  kept[slot].s = surface_of(rgba, w, h);
+  kept[slot].key = key;
+  kept[slot].w = w;
+  kept[slot].h = h;
+  kept[slot].used = ++kept_clock;
+  kept_bytes += bytes;
+  return kept[slot].s;
+}
+
 void porth_canvas_pattern(int id, const uint8_t *rgba, int w, int h) {
   plutovg_surface_t *s = surface_of(rgba, w, h);
   plutovg_canvas_set_texture(C(id), s, PLUTOVG_TEXTURE_TYPE_TILED, 1, NULL);
   plutovg_surface_destroy(s);
+}
+void porth_canvas_pattern_kept(int id, const uint8_t *rgba, int w, int h, double key) {
+  plutovg_surface_t *s = kept_surface(rgba, w, h, key);
+  if (!s) {
+    porth_canvas_pattern(id, rgba, w, h);
+    return;
+  }
+  plutovg_canvas_set_texture(C(id), s, PLUTOVG_TEXTURE_TYPE_TILED, 1, NULL);
 }
 
 void porth_canvas_alpha(int id, float alpha) { plutovg_canvas_set_opacity(C(id), alpha); }
@@ -270,11 +319,9 @@ void porth_canvas_clear_rect(int id, float x, float y, float w, float h) {
   unpark(id, kept);
 }
 
-// drawImage: the source rectangle of straight RGBA pixels onto the destination rectangle
-void porth_canvas_draw_image(int id, const uint8_t *rgba, int w, int h, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
-  if (sw == 0 || sh == 0) return;
-  plutovg_surface_t *s = surface_of(rgba, w, h);
-  plutovg_path_t *kept = park(id);
+// drawImage: the source rectangle of a surface onto the destination rectangle
+static void draw_surface(int id, plutovg_surface_t *s, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
+  plutovg_path_t *parked = park(id);
   plutovg_canvas_save(C(id));
   plutovg_matrix_t m;
   plutovg_matrix_init_translate(&m, dx - sx * dw / sw, dy - sy * dh / sh);
@@ -282,8 +329,39 @@ void porth_canvas_draw_image(int id, const uint8_t *rgba, int w, int h, float sx
   plutovg_canvas_set_texture(C(id), s, PLUTOVG_TEXTURE_TYPE_PLAIN, 1, &m);
   plutovg_canvas_fill_rect(C(id), dx, dy, dw, dh);
   plutovg_canvas_restore(C(id));
-  unpark(id, kept);
+  unpark(id, parked);
+}
+// of straight RGBA pixels, converted for this call
+void porth_canvas_draw_image(int id, const uint8_t *rgba, int w, int h, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
+  if (sw == 0 || sh == 0) return;
+  plutovg_surface_t *s = surface_of(rgba, w, h);
+  draw_surface(id, s, sx, sy, sw, sh, dx, dy, dw, dh);
   plutovg_surface_destroy(s);
+}
+// of an image's pixels, converted once (kept_surface)
+void porth_canvas_draw_image_kept(int id, const uint8_t *rgba, int w, int h, double key, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
+  if (sw == 0 || sh == 0) return;
+  plutovg_surface_t *s = kept_surface(rgba, w, h, key);
+  if (!s) {
+    porth_canvas_draw_image(id, rgba, w, h, sx, sy, sw, sh, dx, dy, dw, dh);
+    return;
+  }
+  draw_surface(id, s, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+// of another 2d canvas: its own surface, nothing read back or converted (a canvas drawn onto itself draws a copy of
+// what it was)
+void porth_canvas_draw_canvas(int id, int src, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
+  if (sw == 0 || sh == 0 || src <= 0 || src >= MAX_CANVASES || !canvases[src].surface) return;
+  plutovg_surface_t *s = canvases[src].surface;
+  if (src != id) {
+    draw_surface(id, s, sx, sy, sw, sh, dx, dy, dw, dh);
+    return;
+  }
+  const int w = plutovg_surface_get_width(s), h = plutovg_surface_get_height(s);
+  plutovg_surface_t *copy = plutovg_surface_create(w, h);
+  memcpy(plutovg_surface_get_data(copy), plutovg_surface_get_data(s), (size_t)plutovg_surface_get_stride(s) * (size_t)h);
+  draw_surface(id, copy, sx, sy, sw, sh, dx, dy, dw, dh);
+  plutovg_surface_destroy(copy);
 }
 
 // --- text
