@@ -972,6 +972,52 @@ static uint8_t *image_px;
 static int image_w, image_h;
 
 const uint8_t *porth_image_pixels(void) { return image_px; }
+
+// --- PNG out (canvas.toDataURL, toBlob): SDL writes it into memory, kept until the next one
+
+static uint8_t *png_out;
+static size_t png_size;
+
+size_t porth_encode_png(const uint8_t *rgba, int w, int h) {
+  SDL_free(png_out);
+  png_out = NULL;
+  png_size = 0;
+  SDL_Surface *surface = w > 0 && h > 0 ? SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, (void *)rgba, w * 4) : NULL;
+  SDL_IOStream *io = surface ? SDL_IOFromDynamicMem() : NULL;
+  if (io && SDL_SavePNG_IO(surface, io, false)) {
+    const Sint64 size = SDL_TellIO(io);
+    const void *bytes = SDL_GetPointerProperty(SDL_GetIOProperties(io), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL);
+    if (bytes && size > 0 && (png_out = SDL_malloc((size_t)size))) {
+      memcpy(png_out, bytes, (size_t)size);
+      png_size = (size_t)size;
+    }
+  }
+  if (io) SDL_CloseIO(io);
+  SDL_DestroySurface(surface);
+  return png_size;
+}
+const uint8_t *porth_encoded_png(void) { return png_out; }
+
+// the last PNG as a data: URL, until the next one
+const char *porth_encoded_png_url(void) {
+  static char *url;
+  static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  static const char head[] = "data:image/png;base64,";
+  SDL_free(url);
+  url = SDL_malloc(sizeof head + (png_size + 2) / 3 * 4);
+  if (!url) return "data:,";
+  memcpy(url, head, sizeof head - 1);
+  char *out = url + sizeof head - 1;
+  for (size_t i = 0; i < png_size; i += 3) {
+    const unsigned a = png_out[i], b = i + 1 < png_size ? png_out[i + 1] : 0, c = i + 2 < png_size ? png_out[i + 2] : 0;
+    *out++ = digits[a >> 2];
+    *out++ = digits[((a & 3) << 4) | (b >> 4)];
+    *out++ = i + 1 < png_size ? digits[((b & 15) << 2) | (c >> 6)] : '=';
+    *out++ = i + 2 < png_size ? digits[c & 63] : '=';
+  }
+  *out = 0;
+  return url;
+}
 int porth_image_width(void) { return image_w; }
 int porth_image_height(void) { return image_h; }
 

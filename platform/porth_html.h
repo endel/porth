@@ -10,6 +10,8 @@
 int porth_html_render(const char *html, double width, double height, double scale);
 /** Paints the laid-out document again: a :hover changed, or a canvas in it was drawn on. */
 int porth_html_repaint(void);
+/** Keeps a data: URL as porth-data:id, which the page names in its place. */
+void porth_html_data(int id, const char *url);
 /** Sets this frame's values of what animates or is in a transition (opacity, transforms): 1 when any changed, for a
  * repaint. */
 int porth_html_tick(void);

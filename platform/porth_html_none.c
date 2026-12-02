@@ -6,6 +6,7 @@
 int porth_html_render(const char *html, double width, double height, double scale) { (void)html; (void)width; (void)height; (void)scale; return 0; }
 int porth_html_repaint(void) { return 0; }
 int porth_html_tick(void) { return 0; }
+void porth_html_data(int id, const char *url) { (void)id; (void)url; }
 int porth_html_box(int id, double *out) { (void)id; (void)out; return 0; }
 int porth_html_decode_svg(const uint8_t *bytes, size_t size, int *w, int *h, unsigned char **rgba) { (void)bytes; (void)size; (void)w; (void)h; (void)rgba; return 0; }
 int porth_html_repaint_canvases(void) { return 0; }

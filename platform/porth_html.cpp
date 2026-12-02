@@ -137,7 +137,14 @@ std::string base64_decode(const std::string &s) {
   return out;
 }
 
+// the data: URLs the page names as porth-data:id (runtime/overlay.js gives them once)
+std::unordered_map<int, std::string> data_urls;
+
 bool read_url(const std::string &url, std::string &out) {
+  if (url.rfind("porth-data:", 0) == 0) {
+    const auto found = data_urls.find(std::atoi(url.c_str() + 11));
+    return found != data_urls.end() && read_url(found->second, out);
+  }
   if (url.rfind("data:", 0) == 0) {
     const size_t comma = url.find(',');
     if (comma == std::string::npos) return false;
@@ -638,25 +645,103 @@ class container : public litehtml::document_container {
     for (size_t at = 0; text[at]; at = next_char(text, at)) n++;
     return n;
   }
+  static uint32_t codepoint(const char *text, size_t at, size_t next) {
+    const unsigned char *s = (const unsigned char *)text + at;
+    const size_t n = next - at;
+    if (n == 1) return s[0];
+    if (n == 2) return ((s[0] & 0x1f) << 6) | (s[1] & 0x3f);
+    if (n == 3) return ((s[0] & 0x0f) << 12) | ((s[1] & 0x3f) << 6) | (s[2] & 0x3f);
+    return ((s[0] & 0x07) << 18) | ((s[1] & 0x3f) << 12) | ((s[2] & 0x3f) << 6) | (s[3] & 0x3f);
+  }
+
+  // whether a face draws a character: its glyph is not the one it draws for none (.notdef)
+  static bool has_glyph(plutovg_font_face_t *face, uint32_t cp) {
+    static std::unordered_map<uint64_t, bool> known;
+    const uint64_t key = ((uint64_t)(uintptr_t)face << 21) ^ cp;
+    const auto found = known.find(key);
+    if (found != known.end()) return found->second;
+    float advance = 0, bearing = 0, none_advance = 0, none_bearing = 0;
+    plutovg_rect_t box{}, none{};
+    plutovg_font_face_get_glyph_metrics(face, 64, cp, &advance, &bearing, &box);
+    plutovg_font_face_get_glyph_metrics(face, 64, 0xffff, &none_advance, &none_bearing, &none);
+    const bool has = advance != none_advance || bearing != none_bearing || box.x != none.x || box.y != none.y || box.w != none.w || box.h != none.h;
+    if (known.size() > 65536) known.clear();
+    return known[key] = has;
+  }
+
+  // the face for a character the font's face has no glyph for, as a browser falls back: the system's symbol and script
+  // faces, then its sans-serif ones (the face itself when none has it)
+  static plutovg_font_face_t *fallback_face(plutovg_font_face_t *face, uint32_t cp) {
+    if (cp < 0x80 || has_glyph(face, cp)) return face;
+    static const char *const names[] = { "Segoe UI Symbol", "Segoe UI", "Segoe UI Emoji", "Arial", "Segoe UI Historic", "Microsoft YaHei", "Yu Gothic", "Malgun Gothic",
+      "Nirmala UI", "Ebrima", "Gadugi", "Leelawadee UI", "Microsoft Himalaya", "Mongolian Baiti", "Microsoft Yi Baiti", "Javanese Text", "Apple Symbols",
+      "Helvetica Neue", "Hiragino Sans", "PingFang SC", "DejaVu Sans", "Noto Sans Symbols", "Noto Sans Symbols2", "Noto Sans", "Noto Sans CJK SC" };
+    static std::unordered_map<uint32_t, plutovg_font_face_t *> chosen;
+    const auto found = chosen.find(cp);
+    if (found != chosen.end()) return found->second ? found->second : face;
+    plutovg_font_face_t *out = nullptr;
+    for (const char *name : names) {
+      plutovg_font_face_t *f = plutovg_font_face_cache_get(porth_canvas_fonts(), name, false, false);
+      if (f && has_glyph(f, cp)) {
+        out = f;
+        break;
+      }
+    }
+    chosen[cp] = out;
+    return out ? out : face;
+  }
+
+  // the text in runs of one face each: f(start, end, face)
+  template <typename Run>
+  static void face_runs(const html_font *f, const char *text, Run run) {
+    bool ascii = true;
+    for (const char *p = text; *p && ascii; p++) ascii = (unsigned char)*p < 0x80;
+    if (ascii) {
+      run((size_t)0, std::strlen(text), f->face);
+      return;
+    }
+    size_t start = 0;
+    plutovg_font_face_t *face = nullptr;
+    for (size_t i = 0; text[i];) {
+      const size_t next = next_char(text, i);
+      plutovg_font_face_t *want = fallback_face(f->face, codepoint(text, i, next));
+      if (face && want != face) {
+        run(start, i, face);
+        start = i;
+      }
+      face = want;
+      i = next;
+    }
+    if (face) run(start, std::strlen(text), face);
+  }
 
   pixel_t text_width(const char *text, litehtml::uint_ptr font) override {
     auto *f = (html_font *)font;
     if (!f || !f->face) return std::strlen(text) * (f ? f->size * 0.5f : 8);
-    const float width = plutovg_font_face_text_extents(f->face, f->size, text, -1, PLUTOVG_TEXT_ENCODING_UTF8, nullptr);
+    float width = 0;
+    face_runs(f, text, [&](size_t start, size_t end, plutovg_font_face_t *face) {
+      width += plutovg_font_face_text_extents(face, f->size, text + start, (int)(end - start), PLUTOVG_TEXT_ENCODING_UTF8, nullptr);
+    });
     return f->spacing != 0 ? width + f->spacing * char_count(text) : width;
   }
 
-  // the text's glyphs added to a canvas's path, with the font's letter-spacing after each character: its advance
+  // the text's glyphs added to a canvas's path, each from its face (one with the glyph), with the font's letter-spacing
+  // after each character: its advance
   static float add_text(plutovg_canvas_t *c, const html_font *f, const char *text, float x, float baseline) {
-    plutovg_canvas_set_font_face(c, f->face);
     plutovg_canvas_set_font_size(c, f->size);
-    if (f->spacing == 0) return plutovg_canvas_add_text(c, text, -1, PLUTOVG_TEXT_ENCODING_UTF8, x, baseline);
     float at = x;
-    for (size_t i = 0; text[i];) {
-      const size_t next = next_char(text, i);
-      at += plutovg_canvas_add_text(c, text + i, (int)(next - i), PLUTOVG_TEXT_ENCODING_UTF8, at, baseline) + f->spacing;
-      i = next;
-    }
+    face_runs(f, text, [&](size_t start, size_t end, plutovg_font_face_t *face) {
+      plutovg_canvas_set_font_face(c, face);
+      if (f->spacing == 0) {
+        at += plutovg_canvas_add_text(c, text + start, (int)(end - start), PLUTOVG_TEXT_ENCODING_UTF8, at, baseline);
+        return;
+      }
+      for (size_t i = start; i < end;) {
+        const size_t next = next_char(text, i);
+        at += plutovg_canvas_add_text(c, text + i, (int)(next - i), PLUTOVG_TEXT_ENCODING_UTF8, at, baseline) + f->spacing;
+        i = next;
+      }
+    });
     return at - x;
   }
 
@@ -2938,6 +3023,8 @@ int porth_html_render(const char *html, double width, double height, double scal
 
 // the frame's values of what animates or is in a transition: whether any changed, for the page to be painted again
 int porth_html_tick(void) { return doc && tick_motions() ? 1 : 0; }
+
+void porth_html_data(int id, const char *url) { data_urls[id] = url; }
 
 int porth_html_decode_svg(const uint8_t *bytes, size_t size, int *w, int *h, unsigned char **rgba) {
   const std::string text((const char *)bytes, size);

@@ -139,6 +139,11 @@ int porth_decode_memory(const uint8_t *bytes, size_t size);
 /** Decodes an image file to straight-alpha RGBA8, row 0 at the top. The pixels stay valid until the next call. */
 int porth_decode(const char *path);
 const uint8_t *porth_image_pixels(void);
+/** A PNG of w x h straight RGBA pixels: its size (0 when it failed), its bytes in porth_encoded_png until the next. */
+size_t porth_encode_png(const uint8_t *rgba, int w, int h);
+const uint8_t *porth_encoded_png(void);
+/** The last PNG as a data: URL (base64), until the next. */
+const char *porth_encoded_png_url(void);
 int porth_image_width(void);
 int porth_image_height(void);
 

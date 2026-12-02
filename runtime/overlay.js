@@ -7,7 +7,7 @@
 // Pointer events go to the element under the pointer when one paints there or is there to be pressed (a button, a
 // link, an input, an image, or anything with a background or a cursor of its own), and to the canvas otherwise: a
 // page's full-window container, transparent, does not take the canvas's clicks. litehtml knows no pointer-events.
-import { htmlRender, htmlRepaint, htmlRepaintCanvases, htmlTick, htmlBox, htmlHit, htmlCursor, overlayUpdate } from './native.js';
+import { htmlRender, htmlRepaint, htmlRepaintCanvases, htmlTick, htmlBox, htmlData, htmlHit, htmlCursor, overlayUpdate } from './native.js';
 import { voidTags, escapeText, escapeAttribute, styleField, layout } from './dom.js';
 
 const skipped = new Set([ 'script', 'template', 'noscript', 'iframe', 'video', 'audio', 'object' ]);
@@ -80,6 +80,20 @@ const canvasImage = canvas => {
   return `<canvas data-porth="${id}" src="porth-canvas:${context._id}"${attributes}${style ? ` style="${escapeAttribute(style)}"` : ''}></canvas>`;
 };
 
+// a long data: URL (a picture a script made, canvas.toDataURL's) given to porth_html.cpp once and written as
+// porth-data:id, not as the many kilobytes of its text in the page each frame
+const dataIds = new Map();
+let lastDataId = 0;
+const attributeValue = (name, value) => {
+  if (value.length < 512 || !value.startsWith('data:') || (name !== 'src' && name !== 'href')) return value;
+  let id = dataIds.get(value);
+  if (id === undefined) {
+    dataIds.set(value, id = ++lastDataId);
+    htmlData(id, value);
+  }
+  return `porth-data:${id}`;
+};
+
 const write = node => {
   if (node.nodeType === 3) return escapeText(node.data);
   if (node.nodeType === 9 || node.nodeType === 11) return writeChildren(node);
@@ -97,7 +111,7 @@ const write = node => {
   for (const name of node.getAttributeNames()) {
     if (name === 'style' || name === 'data-porth') continue;
     const value = node.getAttribute(name);
-    if (value !== null) out += ` ${name}="${escapeAttribute(String(value))}"`;
+    if (value !== null) out += ` ${name}="${escapeAttribute(attributeValue(name, String(value)))}"`;
   }
   const style = styleText(node.style);
   if (style !== '') out += ` style="${escapeAttribute(style)}"`;

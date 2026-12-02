@@ -1,5 +1,5 @@
 // the slice of the DOM that rendering code touches: elements, events with bubbling, document and window
-import { decodeImageBytes, screenScale, setPointerLock, setFullscreen, safeArea, touchPrimary } from './native.js';
+import { decodeImageBytes, encodePng, pngUrl, screenScale, setPointerLock, setFullscreen, safeArea, touchPrimary } from './native.js';
 import { readUrl, fileUrlPath } from './resources.js';
 
 // --- events
@@ -1009,8 +1009,15 @@ export class HTMLCanvasElement extends HTMLElement {
   _cssHeight() { return this._surface ? globalThis.innerHeight : this.height / devicePixelRatio; }
   // what a texture upload or drawImage reads: a 2d canvas's drawing, as straight rgba
   get _pixels() { return this._contextType === '2d' ? this._context._readPixels() : null; }
-  toDataURL() { return 'data:,'; }
-  toBlob(callback) { setTimeout(() => callback(null), 0); }
+  // a 2d canvas's drawing as a PNG (the type asked for is not looked at): a data: URL an <img> can show, or a Blob
+  toDataURL() {
+    const pixels = this._pixels;
+    return pixels === null ? 'data:,' : pngUrl(pixels, this.width, this.height);
+  }
+  toBlob(callback) {
+    const pixels = this._pixels, png = pixels === null ? null : encodePng(pixels, this.width, this.height);
+    setTimeout(() => callback(png === null ? null : new Blob([ png ], { type: 'image/png' })), 0);
+  }
 }
 
 export class HTMLImageElement extends HTMLElement {
@@ -1027,9 +1034,11 @@ export class HTMLImageElement extends HTMLElement {
     this._pixels = null;
   }
   get src() { return this._src; }
-  // decode after the current task, then fire load or error like a browser
+  // decode after the current task, then fire load or error like a browser. The attribute is set too, as a browser
+  // reflects it (the page's markup, which the overlay draws, has it)
   set src(url) {
     this._src = url;
+    this._attributes.set('src', String(url));
     this.complete = false;
     setTimeout(() => this._load(), 0);
   }

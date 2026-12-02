@@ -188,6 +188,12 @@ export const htmlRepaint = () => {
   return out === 1;
 };
 
+/** A data: URL kept for the page as porth-data:id, which the overlay writes in its place: not the URL's text in the
+ * page each frame. */
+export const htmlData = (id, url) => {
+  Porffor.c`{ char *u = pw_cstr(url); porth_html_data((int)NUM(id), u); free(u); }`;
+};
+
 /** Sets the frame's values of what animates or is in a transition: whether any changed (paint again then). */
 export const htmlTick = () => {
   let out = 0;
@@ -275,6 +281,24 @@ export const decodeImageBytes = bytes => {
   const pixels = new Uint8Array(w * h * 4);
   Porffor.c`memcpy(PW_VIEW(pixels), porth_image_pixels(), (size_t)NUM(w) * (size_t)NUM(h) * 4);`;
   return { width: w, height: h, pixels };
+};
+
+/** A PNG of w x h straight RGBA pixels as a data: URL, or 'data:,' when it could not be made. */
+export const pngUrl = (pixels, w, h) => {
+  let size = 0, out = 'data:,';
+  Porffor.c`size = (f64)porth_encode_png((const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h));`;
+  if (size > 0) Porffor.c`out = pw_str(porth_encoded_png_url());`;
+  return out;
+};
+
+/** A PNG of w x h straight RGBA pixels, or null. */
+export const encodePng = (pixels, w, h) => {
+  let size = 0;
+  Porffor.c`size = (f64)porth_encode_png((const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h));`;
+  if (size === 0) return null;
+  const out = new Uint8Array(size);
+  Porffor.c`memcpy(PW_VIEW(out), porth_encoded_png(), (size_t)NUM(size));`;
+  return out;
 };
 
 // directory of the executable, with a trailing separator
