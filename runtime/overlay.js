@@ -75,6 +75,9 @@ const write = node => {
   const style = styleText(node.style);
   if (style !== '') out += ` style="${escapeAttribute(style)}"`;
   if (node.hidden && !node.hasAttribute('hidden')) out += ' hidden';
+  // properties scripts set that decide who takes the pointer
+  if (node.inert === true && !node.hasAttribute('inert')) out += ' inert';
+  if (node.disabled === true && !node.hasAttribute('disabled')) out += ' disabled';
   out += '>';
   if (voidTags.has(tag)) return out;
   return `${out}${writeChildren(node)}</${tag}>`;

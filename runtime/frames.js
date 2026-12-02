@@ -168,6 +168,8 @@ const pointerTarget = (x = pointerX, y = pointerY) => document.pointerLockElemen
 
 const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0) => {
   const target = pointerTarget(x, y);
+  // PORTH_DEBUG names the element a button press went to
+  if (button >= 0) debug(`  to <${target.localName ?? 'canvas'}${target.id ? '#' + target.id : ''}${target.className && typeof target.className === 'string' ? '.' + target.className.trim().split(/\s+/).join('.') : ''}>`);
   for (const type of types) {
     const init = modifiers({
       bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, offsetX: x, offsetY: y,

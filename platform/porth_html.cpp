@@ -3,6 +3,7 @@
 // out, paints it, and says which element is under a point. Each element carries data-porth="<id>", the DOM node
 // the runtime knows it by.
 #include <litehtml.h>
+#include <litehtml/render_item.h>
 #include <plutovg.h>
 #include <algorithm>
 #include <cctype>
@@ -22,6 +23,7 @@ plutovg_font_face_cache_t *porth_canvas_fonts(void);
 plutovg_surface_t *porth_canvas_surface(int id);
 const char *porth_base_path(void);
 const unsigned char *porth_read_file(const char *path, size_t *size);
+void porth_safe_area(double *out);
 }
 
 #define NANOSVG_IMPLEMENTATION
@@ -779,6 +781,43 @@ container *page = nullptr;
 litehtml::document::ptr doc;
 std::string last_html;
 
+// env() is CSS litehtml does not know, and a value using it is dropped whole: `max(20px, env(safe-area-inset-left,
+// 0px))` would leave a property unset. The safe area's insets are the window's, any other name its fallback
+std::string resolve_env(const std::string &text) {
+  if (text.find("env(") == std::string::npos) return text;
+  double safe[4] = { 0, 0, 0, 0 };
+  porth_safe_area(safe);
+  std::string out;
+  size_t at = 0;
+  for (;;) {
+    const size_t start = text.find("env(", at);
+    if (start == std::string::npos) break;
+    // only the function, not a name ending in env
+    if (start > 0 && (std::isalnum((unsigned char)text[start - 1]) || text[start - 1] == '-' || text[start - 1] == '_')) {
+      out.append(text, at, start + 4 - at);
+      at = start + 4;
+      continue;
+    }
+    size_t end = start + 4, comma = std::string::npos;
+    int depth = 1;
+    for (; end < text.size() && depth > 0; end++) {
+      if (text[end] == '(') depth++;
+      else if (text[end] == ')') depth--;
+      else if (text[end] == ',' && depth == 1 && comma == std::string::npos) comma = end;
+    }
+    if (depth != 0) break;
+    const std::string name = trim(text.substr(start + 4, (comma == std::string::npos ? end - 1 : comma) - start - 4));
+    std::string value = comma == std::string::npos ? "0px" : trim(text.substr(comma + 1, end - 1 - comma - 1));
+    const char *sides[] = { "safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left" };
+    for (int i = 0; i < 4; i++) if (name == sides[i]) value = std::to_string(safe[i]) + "px";
+    out.append(text, at, start - at);
+    out += value;
+    at = end;
+  }
+  out.append(text, at, std::string::npos);
+  return out;
+}
+
 // whether anything was painted: a page of only a canvas leaves the overlay empty and the window shows the canvas
 bool painted(plutovg_surface_t *s) {
   const unsigned char *data = plutovg_surface_get_data(s);
@@ -833,7 +872,7 @@ int porth_html_render(const char *html, double width, double height, double scal
   const bool fresh = !doc || last_html != html;
   if (fresh) {
     last_html = html;
-    doc = litehtml::document::createFromString(html, page);
+    doc = litehtml::document::createFromString(resolve_env(html), page);
   }
   if (fresh || resized) doc->render(page->width);
   visible = paint();
@@ -904,28 +943,39 @@ static bool solid(const litehtml::element::ptr &el) {
   return !cur.empty() && cur != "auto" && cur != "default";
 }
 
+// whether an element takes the pointer: not inside an inert element or one at opacity 0 (pages hide things with
+// opacity: 0 and pointer-events: none, which litehtml does not read), and painting there or there to be pressed
+static bool takes_pointer(const litehtml::element::ptr &el) {
+  for (auto e = el; e; e = e->parent()) {
+    if (e->get_attr("inert") || e->css().get_opacity() <= 0.001f) return false;
+  }
+  if (el->get_attr("disabled")) return false;
+  return solid(el);
+}
+
 int porth_html_hit(double x, double y, int *repaint) {
   *repaint = 0;
   if (!doc || !visible) return 0;
-  if (doc->on_mouse_over(pixel_t((float)x), pixel_t((float)y), pixel_t((float)x), pixel_t((float)y), [](const litehtml::position &) {})) *repaint = 1;
-  auto over = doc->get_over_element();
-  if (!over) return 0;
-  auto el = std::const_pointer_cast<litehtml::element>(over);
+  const pixel_t px((float)x), py((float)y);
+  if (doc->on_mouse_over(px, py, px, py, [](const litehtml::position &) {})) *repaint = 1;
+  // the topmost element that takes the pointer, looking past those over it that do not (a transparent layer, a
+  // hidden step of a menu), not merely the topmost box
+  auto root = doc->root_render();
+  litehtml::element::ptr hit = root ? root->get_element_by_point(px, py, px, py, px, py, [](const std::shared_ptr<litehtml::render_item> &ri) {
+    return ri->src_el() && takes_pointer(ri->src_el());
+  }) : nullptr;
   int id = 0;
-  bool hit = false;
-  for (auto e = el; e; e = e->parent()) {
-    const std::string tag = lower(e->get_tagName() ? e->get_tagName() : "");
-    if (tag == "body" || tag == "html") break;
-    if (!id) {
-      const char *attr = e->get_attr("data-porth");
-      if (attr) id = std::atoi(attr);
-    }
-    if (solid(e)) {
-      hit = true;
-      break;
-    }
+  for (auto e = hit; e && !id; e = e->parent()) {
+    const char *attr = e->get_attr("data-porth");
+    if (attr) id = std::atoi(attr);
   }
-  return hit ? id : 0;
+  page->cursor = hit ? hit->css().get_cursor() : "";
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  if (debug && hit) {
+    const char *cls = hit->get_attr("class");
+    fprintf(stderr, "porth: page element at %.0f,%.0f: <%s%s%s>\n", x, y, hit->get_tagName() ? hit->get_tagName() : "?", cls ? "." : "", cls ? cls : "");
+  }
+  return id;
 }
 
 int porth_html_leave(void) {
