@@ -35,8 +35,11 @@ own script. In that order:
    object with the prototype's root shape at once. `new` of a class 156 ns to 56; 4000 three.js meshes 43.2 ms to
    42.3. Then `porf_thk`, which every call through a function value takes: its switch made a call in each case, a
    95 KB stack frame that Windows probed page by page (`___chkstk_ms`, 9 to 10% of the frame); one call after the
-   switch now. 4000 three.js meshes 42.3 ms to 35.5 (V8 7.9, 4.5 times). Next: property reads, `get_ic` 29% of that
-   frame and `get_icSlow` 4.5% (`porffor-performance.md`, item 7: the site's cache is too small for three.js).
+   switch now. 4000 three.js meshes 42.3 ms to 35.5 (V8 7.9, 4.5 times). Then every property read's cache hit inline
+   (35.5 to 34.3), `===` and an array element store always inline, which a split build had called (34.3 to 31.6).
+   **31.6 ms against V8's 7.9, 4 times, from 5.5.** Next: what is left of property reads (`get_ic`'s misses,
+   `setProgram`'s absent `isXxx` reads), arithmetic on values of unknown type (`multiplyMatrices` 5.5%), and dynamic
+   calls (`porf_thk`, `porf_call1`).
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").
