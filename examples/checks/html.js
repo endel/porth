@@ -1,0 +1,89 @@
+// The page's own elements over the canvas (runtime/overlay.js): a HUD of HTML and CSS a browser game would have, over
+// a WebGL canvas that fills the window. Layout (flex, absolute positions), text, gradients, rounded corners, shadows,
+// opacity, an SVG image, a 2d canvas in the page, :hover, and a button that takes clicks while the canvas takes the rest.
+//
+//   porth build examples/checks/html.js -o out
+//   PORTH_INPUT="30 move 640 560; 40 press 0; 42 release 0" PORTH_DUMP=html.ppm PORTH_DUMP_AT=60 ./out/html
+// prints what was clicked; html.ppm shows the HUD over the blue canvas, the button pressed once.
+document.title = 'HTML over the canvas';
+
+const style = document.createElement('style');
+style.textContent = `
+  :root { --gold: #f7c97e; --ink: #2b2733; }
+  body { margin: 0; font-family: sans-serif; }
+  .hud { position: fixed; left: 0; top: 0; right: 0; bottom: 0; }
+  .bar { position: absolute; left: 24px; right: 24px; top: 20px; display: flex; justify-content: space-between; align-items: center; }
+  .title { font-size: 34px; font-weight: bold; color: white; }
+  .chip { padding: 6px 14px; border-radius: 999px; background: rgba(43, 39, 51, 0.7); color: var(--gold); font-size: 16px; }
+  .panel { position: absolute; left: 24px; top: 90px; width: 300px; padding: 16px; border-radius: 14px;
+    background: linear-gradient(180deg, #fbf6ea, #e6dccb); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); color: var(--ink); }
+  .panel h2 { margin: 0 0 8px 0; font-size: 20px; }
+  .row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .meter { flex: 1; height: 10px; border-radius: 5px; background: #d8ccb6; }
+  .meter i { display: block; height: 10px; border-radius: 5px; background: #6f9a4f; }
+  .faded { opacity: 0.5; }
+  .go { position: absolute; left: 540px; top: 530px; width: 200px; height: 56px; border: 3px solid var(--ink); border-radius: 28px;
+    background: var(--gold); color: var(--ink); font-size: 22px; font-weight: bold; text-align: center; line-height: 50px; cursor: pointer; }
+  .go:hover { background: #ffe2a8; }
+  .said { position: absolute; left: 24px; bottom: 24px; color: white; font-size: 18px; }
+`;
+document.head.appendChild(style);
+
+const canvas = document.createElement('canvas');
+canvas.width = innerWidth * devicePixelRatio;
+canvas.height = innerHeight * devicePixelRatio;
+document.body.appendChild(canvas);
+const gl = canvas.getContext('webgl2');
+let canvasClicks = 0;
+canvas.addEventListener('click', () => {
+  canvasClicks++;
+  console.log('html: the canvas was clicked');
+});
+
+const icon = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#e8743b"/><path d="M7 12l3 3 7-7" stroke="white" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>');
+
+const hud = document.createElement('div');
+hud.className = 'hud';
+hud.innerHTML = `
+  <div class="bar"><div class="title">Wings over porth</div><div class="chip">3 birds on the island</div></div>
+  <div class="panel">
+    <h2>Needs</h2>
+    <div class="row"><img src="${icon}" width="24" height="24"><span>Food</span><div class="meter"><i style="width: 70%"></i></div></div>
+    <div class="row faded"><img src="${icon}" width="24" height="24"><span>Water</span><div class="meter"><i style="width: 35%"></i></div></div>
+  </div>
+  <div class="go" id="go">Fly</div>
+  <div class="said" id="said">not pressed yet</div>`;
+document.body.appendChild(hud);
+
+// a 2d canvas in the page: a minimap
+const map = document.createElement('canvas');
+map.width = 120;
+map.height = 120;
+map.style.position = 'absolute';
+map.style.right = '24px';
+map.style.top = '90px';
+map.style.borderRadius = '60px';
+hud.appendChild(map);
+const ctx = map.getContext('2d');
+
+let presses = 0;
+document.getElementById('go').addEventListener('click', () => {
+  presses++;
+  document.getElementById('said').textContent = `pressed ${presses} time${presses === 1 ? '' : 's'}`;
+  console.log(`html: the button was pressed (${presses})`);
+});
+
+let t = 0;
+const frame = () => {
+  t += 1 / 60;
+  gl.clearColor(0.18, 0.36 + 0.05 * Math.sin(t), 0.62, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  ctx.fillStyle = '#7fae5a';
+  ctx.fillRect(0, 0, 120, 120);
+  ctx.fillStyle = '#3d7fc4';
+  ctx.beginPath();
+  ctx.arc(60 + 30 * Math.cos(t), 60 + 30 * Math.sin(t), 12, 0, Math.PI * 2);
+  ctx.fill();
+  requestAnimationFrame(frame);
+};
+requestAnimationFrame(frame);

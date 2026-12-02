@@ -1,0 +1,203 @@
+// The page's elements, drawn. platform/porth_html.cpp lays the DOM out with litehtml and paints it into an overlay the
+// window shows over the canvas. Each frame the document is written out as HTML, every element numbered (data-porth),
+// with the styles scripts set on elements written into their style attributes; it is laid out and painted again only
+// when that text, or the window, changed. The window's own canvas is left out: it is under the overlay.
+//
+// Pointer events go to the element under the pointer when one paints there or is there to be pressed (a button, a
+// link, an input, an image, or anything with a background or a cursor of its own), and to the canvas otherwise: a
+// page's full-window container, transparent, does not take the canvas's clicks. litehtml knows no pointer-events.
+import { htmlRender, htmlRepaint, htmlRepaintCanvases, htmlHasCanvas, htmlHit, htmlLeave, htmlCursor, overlayUpdate } from './native.js';
+
+const voidTags = new Set([ 'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr' ]);
+const skipped = new Set([ 'script', 'template', 'noscript', 'iframe', 'video', 'audio', 'object' ]);
+const escapeText = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const escapeAttribute = text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+const kebab = name => name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+const camel = name => name.startsWith('--') ? name : name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+
+// the nodes the last text numbered: data-porth="n" is nodes[n - 1]
+let nodes = [];
+// the drawing count (canvas2d.js's _version) of each canvas in it, to repaint only those when only they changed
+let canvasStamp = '';
+
+// an element's style: what cssText holds, unless a field (what scripts set since) names the same property, then the fields
+const styleText = style => {
+  let out = '';
+  const text = style.cssText;
+  if (typeof text === 'string' && text !== '') {
+    for (const declaration of text.split(';')) {
+      const colon = declaration.indexOf(':');
+      if (colon < 0) continue;
+      const name = declaration.slice(0, colon).trim();
+      if (name !== '' && !(camel(name) in style)) out += `${name}:${declaration.slice(colon + 1).trim()};`;
+    }
+  }
+  for (const name in style) {
+    if (name === 'cssText') continue;
+    const value = style[name];
+    if ((typeof value === 'string' && value !== '') || typeof value === 'number') out += `${kebab(name)}:${value};`;
+  }
+  return out;
+};
+
+// a canvas is an image of its pixels, at the size CSS gives it: the 2d ones (WebGL's other than the window's are not drawn)
+const canvasImage = canvas => {
+  const context = canvas._context;
+  if (canvas._surface || !context || canvas._contextType !== '2d' || !context._id) return '';
+  const id = nodes.push(canvas);
+  canvasStamp += `${context._id}:${context._version ?? 0},`;
+  const style = styleText(canvas.style);
+  const size = /(^|;)\s*width\s*:/.test(style) ? '' : `width:${canvas.width}px;height:${canvas.height}px;`;
+  let attributes = '';
+  for (const name of canvas.getAttributeNames()) if (name !== 'style' && name !== 'width' && name !== 'height') attributes += ` ${name}="${escapeAttribute(String(canvas.getAttribute(name)))}"`;
+  return `<img data-porth="${id}" src="porth-canvas:${context._id}"${attributes} style="${escapeAttribute(size + style)}">`;
+};
+
+const write = node => {
+  if (node.nodeType === 3) return escapeText(node.data);
+  if (node.nodeType === 9 || node.nodeType === 11) return writeChildren(node);
+  if (node.nodeType !== 1) return '';
+  const tag = node.localName;
+  if (skipped.has(tag)) return '';
+  if (tag === 'canvas') return canvasImage(node);
+  if (tag === 'style') {
+    let css = '';
+    for (const child of node.childNodes) if (child.nodeType === 3) css += child.data;
+    return `<style>${css}</style>`;
+  }
+  const id = nodes.push(node);
+  let out = `<${tag} data-porth="${id}"`;
+  for (const name of node.getAttributeNames()) {
+    if (name === 'style' || name === 'data-porth') continue;
+    const value = node.getAttribute(name);
+    if (value !== null) out += ` ${name}="${escapeAttribute(String(value))}"`;
+  }
+  const style = styleText(node.style);
+  if (style !== '') out += ` style="${escapeAttribute(style)}"`;
+  if (node.hidden && !node.hasAttribute('hidden')) out += ' hidden';
+  out += '>';
+  if (voidTags.has(tag)) return out;
+  return `${out}${writeChildren(node)}</${tag}>`;
+};
+
+const writeChildren = node => {
+  let out = '';
+  for (const child of node.childNodes) out += write(child);
+  return out;
+};
+
+// whether the body holds anything to draw: a page that is only its canvas leaves the overlay alone, and costs nothing
+const drawable = node => {
+  for (const child of node.childNodes) {
+    if (child.nodeType === 3 && child.data.trim() !== '') return true;
+    if (child.nodeType !== 1) continue;
+    const tag = child.localName;
+    if (skipped.has(tag) || tag === 'style' || tag === 'link') continue;
+    if (tag === 'canvas' ? !child._surface && child._contextType === '2d' : true) return true;
+  }
+  return false;
+};
+
+let lastText = '', lastWidth = 0, lastHeight = 0, lastScale = 0, lastStamp = '';
+let shown = false, hasCanvas = false, repaint = false;
+
+/** Lays out and paints the page's elements again where they changed: the frame loop calls it before each frame is
+ * shown. Whether the overlay changed. */
+export const overlayFrame = () => {
+  if (!shown && !drawable(document.body)) {
+    if (lastText === '') return false;
+    lastText = '';
+    overlayUpdate();
+    return true;
+  }
+  nodes = [];
+  canvasStamp = '';
+  const text = '<!DOCTYPE html>' + write(document.documentElement);
+  const stamp = canvasStamp, canvasesChanged = stamp !== lastStamp;
+  lastStamp = stamp;
+  const width = globalThis.innerWidth, height = globalThis.innerHeight, scale = globalThis.devicePixelRatio;
+  if (text !== lastText || width !== lastWidth || height !== lastHeight || scale !== lastScale) {
+    lastText = text;
+    lastWidth = width;
+    lastHeight = height;
+    lastScale = scale;
+    shown = htmlRender(text, width, height, scale);
+    hasCanvas = shown && htmlHasCanvas();
+    repaint = false;
+    overlayUpdate();
+    return true;
+  }
+  if (repaint) {
+    shown = htmlRepaint();
+    repaint = false;
+    overlayUpdate();
+    return true;
+  }
+  // only canvases in the page were drawn on: only where they are is painted again
+  if (hasCanvas && canvasesChanged && htmlRepaintCanvases()) {
+    overlayUpdate();
+    return true;
+  }
+  return false;
+};
+
+// --- the pointer
+
+let hovered = null;
+
+const chain = node => {
+  const out = [];
+  for (let n = node; n; n = n.parentNode) out.push(n);
+  return out;
+};
+
+const pointerInit = (x, y, related) => ({ bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, x, y, relatedTarget: related, pointerId: 1, pointerType: 'mouse', isPrimary: true });
+
+// the over, out, enter and leave events of the pointer moving from one element to another
+const moveHover = (to, x, y, Event) => {
+  if (to === hovered) return;
+  const from = hovered;
+  hovered = to;
+  if (from) {
+    from.dispatchEvent(new Event('pointerout', pointerInit(x, y, to)));
+    from.dispatchEvent(new Event('mouseout', pointerInit(x, y, to)));
+  }
+  const left = from ? chain(from) : [], entered = to ? chain(to) : [];
+  for (const node of left) {
+    if (entered.includes(node)) break;
+    node.dispatchEvent(new Event('pointerleave', { ...pointerInit(x, y, to), bubbles: false }));
+    node.dispatchEvent(new Event('mouseleave', { ...pointerInit(x, y, to), bubbles: false }));
+  }
+  if (to) {
+    to.dispatchEvent(new Event('pointerover', pointerInit(x, y, from)));
+    to.dispatchEvent(new Event('mouseover', pointerInit(x, y, from)));
+  }
+  for (let i = entered.length - 1; i >= 0; i--) {
+    const node = entered[i];
+    if (left.includes(node)) continue;
+    node.dispatchEvent(new Event('pointerenter', { ...pointerInit(x, y, from), bubbles: false }));
+    node.dispatchEvent(new Event('mouseenter', { ...pointerInit(x, y, from), bubbles: false }));
+  }
+};
+
+/** The element under a point in CSS pixels that takes the pointer there, or null for the canvas. Moves the hover with it. */
+export const overlayTarget = (x, y, Event) => {
+  if (!shown) {
+    if (hovered) moveHover(null, x, y, Event);
+    return null;
+  }
+  const hit = htmlHit(x, y);
+  if (hit & 1) repaint = true;
+  const target = hit >= 2 ? nodes[(hit >> 1) - 1] ?? null : null;
+  if (Event) moveHover(target, x, y, Event);
+  return target;
+};
+
+/** The CSS cursor over the element last hit, '' over the canvas. */
+export const overlayCursor = () => hovered ? htmlCursor() : '';
+
+/** The pointer left the window. */
+export const overlayLeave = (x, y, Event) => {
+  if (htmlLeave()) repaint = true;
+  moveHover(null, x, y, Event);
+};

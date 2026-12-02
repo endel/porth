@@ -1,0 +1,14 @@
+// porth_html.h where litehtml is not built (iOS, for now): the overlay is always empty, and the canvas takes every
+// pointer event
+#include "porth_html.h"
+#include <stddef.h>
+
+int porth_html_render(const char *html, double width, double height, double scale) { (void)html; (void)width; (void)height; (void)scale; return 0; }
+int porth_html_repaint(void) { return 0; }
+int porth_html_has_canvas(void) { return 0; }
+int porth_html_repaint_canvases(void) { return 0; }
+int porth_html_dirty(int *x, int *y, int *w, int *h) { *x = *y = *w = *h = 0; return 0; }
+const unsigned char *porth_html_pixels(int *w, int *h, int *stride) { (void)w; (void)h; (void)stride; return NULL; }
+int porth_html_hit(double x, double y, int *repaint) { (void)x; (void)y; *repaint = 0; return 0; }
+int porth_html_leave(void) { return 0; }
+const char *porth_html_cursor(void) { return ""; }

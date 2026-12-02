@@ -301,12 +301,52 @@ pub fn build(b: *std.Build) void {
     if (ios) {
         // headers only: the app links Apple's SDL3.framework build
         mod.addIncludePath(b.dependency("sdl", .{}).path("include"));
+        // the page's HTML is not drawn there yet: litehtml is C++, which iOS links with Apple's libc++, as it does ada
+        mod.addCSourceFile(.{ .file = b.path("platform/porth_html_none.c"), .flags = platform_flags });
     } else {
         mod.linkLibrary(b.dependency("sdl", .{ .target = target, .optimize = .fast }).artifact("SDL3"));
         mod.addCSourceFile(.{
             .file = ada.path("ada.cpp"),
             .flags = &.{ "-std=c++20", "-O2", "-fno-exceptions", "-fno-rtti", "-ffunction-sections", "-fdata-sections" },
         });
+        // the page's HTML and CSS: litehtml lays them out (gumbo parses), porth_html.cpp paints them with plutovg and
+        // nanosvg (litehtml's copy, for SVG images)
+        const litehtml = b.dependency("litehtml", .{});
+        // the archive keeps its top directory
+        const lh = "litehtml-a4df1a0e3eb269f56682644517c0048ca3ffc56f/";
+        mod.addCSourceFiles(.{
+            .root = litehtml.path(lh ++ "src/gumbo/src"),
+            .files = &.{ "attribute.c", "char_ref.c", "char_ref_gperf.c", "error.c", "parser.c", "string_buffer.c", "string_piece.c", "tag.c", "tokenizer.c", "utf8.c", "util.c", "vector.c" },
+            .flags = &.{ "-O2", "-std=c99", "-ffunction-sections", "-fdata-sections" },
+        });
+        const cxx: []const []const u8 = &.{ "-std=c++17", "-O2", "-ffunction-sections", "-fdata-sections", "-Wno-everything" };
+        mod.addCSourceFiles(.{
+            .root = litehtml.path(lh ++ "src"),
+            .files = &.{
+                "codepoint.cpp",         "css_length.cpp",         "css_grid.cpp",           "grid_placement.cpp",    "grid_sizing.cpp",
+                "css_selector.cpp",      "css_tokenizer.cpp",      "css_parser.cpp",         "document.cpp",          "document_container.cpp",
+                "control_text_layout.cpp", "el_anchor.cpp",        "el_base.cpp",            "el_before_after.cpp",   "el_body.cpp",
+                "el_break.cpp",          "el_button.cpp",          "el_cdata.cpp",           "el_comment.cpp",        "el_div.cpp",
+                "element.cpp",           "el_font.cpp",            "el_image.cpp",           "el_input.cpp",          "el_label.cpp",
+                "el_link.cpp",           "el_form.cpp",            "el_optgroup.cpp",        "el_option.cpp",         "el_para.cpp",
+                "el_script.cpp",         "el_select.cpp",          "el_space.cpp",           "el_style.cpp",          "el_svg.cpp",
+                "el_table.cpp",          "el_td.cpp",              "el_text.cpp",            "el_textarea.cpp",       "el_title.cpp",
+                "el_tr.cpp",             "encodings.cpp",          "html.cpp",               "html_tag.cpp",          "html_microsyntaxes.cpp",
+                "iterators.cpp",         "media_query.cpp",        "style.cpp",              "stylesheet.cpp",        "table.cpp",
+                "url.cpp",               "url_path.cpp",           "utf8_strings.cpp",       "web_color.cpp",         "num_cvt.cpp",
+                "strtod.cpp",            "string_id.cpp",          "css_properties.cpp",     "line_box.cpp",          "css_borders.cpp",
+                "render_item.cpp",       "render_block_context.cpp", "render_block.cpp",     "render_multicol.cpp",   "render_inline_context.cpp",
+                "render_table.cpp",      "render_flex.cpp",        "render_grid.cpp",        "render_image.cpp",      "formatting_context.cpp",
+                "flex_item.cpp",         "flex_line.cpp",          "background.cpp",         "gradient.cpp",          "mask.cpp",
+                "render_text.cpp",
+            },
+            .flags = cxx,
+        });
+        mod.addIncludePath(litehtml.path(lh ++ "include"));
+        mod.addIncludePath(litehtml.path(lh ++ "include/litehtml"));
+        mod.addIncludePath(litehtml.path(lh ++ "src/gumbo/src"));
+        mod.addIncludePath(litehtml.path(lh ++ "containers/cairo/nanosvg"));
+        mod.addCSourceFile(.{ .file = b.path("platform/porth_html.cpp"), .flags = cxx });
     }
 
     if (os == .macos) mod.addRPathSpecial("@executable_path");

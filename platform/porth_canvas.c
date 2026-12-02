@@ -34,6 +34,10 @@ static plutovg_font_face_cache_t *font_cache(void) {
   return fonts;
 }
 
+// for the overlay (porth_html.cpp): the same fonts, and a canvas's pixels as an image in the page
+plutovg_font_face_cache_t *porth_canvas_fonts(void) { return font_cache(); }
+plutovg_surface_t *porth_canvas_surface(int id) { return id > 0 && id < MAX_CANVASES ? canvases[id].surface : NULL; }
+
 static void attach(int id, int w, int h) {
   canvases[id].surface = plutovg_surface_create(w > 0 ? w : 1, h > 0 ? h : 1);
   canvases[id].canvas = plutovg_canvas_create(canvases[id].surface);

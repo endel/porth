@@ -1,6 +1,7 @@
 #include "porth.h"
 #include "porth_window.h"
 #include "porth_audio.h"
+#include "porth_html.h"
 #ifdef PORTH_XR
 #include "porth_xr_gl.h"
 #endif
@@ -339,8 +340,149 @@ void porth_canvas_size(double cw, double ch) {
   glBindFramebuffer(GL_READ_FRAMEBUFFER, (unsigned)read == was ? default_framebuffer : (GLuint)read);
 }
 
-// the canvas's buffer into the window's, filling it
+// --- the page's HTML and CSS, laid out and painted by porth_html.cpp: a texture over the window, drawn after the canvas
+
+static GLuint overlay_tex, overlay_prog, overlay_vao;
+static int overlay_w, overlay_h, overlay_on;
+
+void porth_overlay_update(void) {
+  int w = 0, h = 0, stride = 0;
+  const unsigned char *px = porth_html_pixels(&w, &h, &stride);
+  overlay_on = px != NULL;
+  if (!px || !context) return;
+  // the page's unpack state and bindings stay as it set them
+  GLint unit = 0, tex = 0, unpack_buffer = 0, align = 0, row = 0, skip_px = 0, skip_rows = 0;
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+  glActiveTexture(GL_TEXTURE0);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+  glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack_buffer);
+  glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+  glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row);
+  glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skip_px);
+  glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skip_rows);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  if (!overlay_tex) {
+    glGenTextures(1, &overlay_tex);
+    glBindTexture(GL_TEXTURE_2D, overlay_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+  glBindTexture(GL_TEXTURE_2D, overlay_tex);
+  // plutovg's premultiplied ARGB words are B, G, R, A bytes here: uploaded as they are, swizzled when drawn. Only
+  // the part painted since the last upload goes up again
+  int dx = 0, dy = 0, dw = 0, dh = 0;
+  const int dirty = porth_html_dirty(&dx, &dy, &dw, &dh);
+  if (w != overlay_w || h != overlay_h) {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    overlay_w = w;
+    overlay_h = h;
+  } else if (dirty) glTexSubImage2D(GL_TEXTURE_2D, 0, dx, dy, dw, dh, GL_RGBA, GL_UNSIGNED_BYTE, px + (size_t)dy * stride + (size_t)dx * 4);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, row);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_px);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, skip_rows);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)unpack_buffer);
+  glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+  glActiveTexture((GLenum)unit);
+}
+
+static GLuint overlay_shader(GLenum type, const char *source) {
+  const GLuint s = glCreateShader(type);
+  glShaderSource(s, 1, &source, NULL);
+  glCompileShader(s);
+  return s;
+}
+
+// the overlay over the window's buffer, every piece of GL state it touches put back as the page left it
+static void overlay_draw(void) {
+  if (!overlay_on || !overlay_tex) return;
+  if (!overlay_prog) {
+    // a quad from the vertex ids, no buffers
+    const GLuint vs = overlay_shader(GL_VERTEX_SHADER, "#version 300 es\nout vec2 uv;\nvoid main() {\n"
+      "  vec2 p = vec2(float((gl_VertexID & 1) << 1), float(gl_VertexID & 2));\n"
+      "  uv = vec2(p.x * 0.5, 1.0 - p.y * 0.5);\n  gl_Position = vec4(p - 1.0, 0.0, 1.0);\n}\n");
+    const GLuint fs = overlay_shader(GL_FRAGMENT_SHADER, "#version 300 es\nprecision mediump float;\nin vec2 uv;\n"
+      "uniform sampler2D tex;\nout vec4 color;\nvoid main() { color = texture(tex, uv).bgra; }\n");
+    overlay_prog = glCreateProgram();
+    glAttachShader(overlay_prog, vs);
+    glAttachShader(overlay_prog, fs);
+    glLinkProgram(overlay_prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    glGenVertexArrays(1, &overlay_vao);
+    GLint program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    glUseProgram(overlay_prog);
+    glUniform1i(glGetUniformLocation(overlay_prog, "tex"), 0);
+    glUseProgram((GLuint)program);
+  }
+  int pw = 0, ph = 0;
+  SDL_GetWindowSizeInPixels(window, &pw, &ph);
+  GLint program = 0, vao = 0, unit = 0, tex = 0, sampler = 0, draw = 0, viewport[4];
+  GLint src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0, eq_rgb = 0, eq_a = 0;
+  GLboolean mask[4];
+  glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+  glActiveTexture(GL_TEXTURE0);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+  glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  glGetIntegerv(GL_VIEWPORT, viewport);
+  glGetIntegerv(GL_BLEND_SRC_RGB, &src_rgb);
+  glGetIntegerv(GL_BLEND_DST_RGB, &dst_rgb);
+  glGetIntegerv(GL_BLEND_SRC_ALPHA, &src_a);
+  glGetIntegerv(GL_BLEND_DST_ALPHA, &dst_a);
+  glGetIntegerv(GL_BLEND_EQUATION_RGB, &eq_rgb);
+  glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &eq_a);
+  glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+  const GLenum caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_CULL_FACE, GL_SCISSOR_TEST, GL_SAMPLE_ALPHA_TO_COVERAGE, GL_RASTERIZER_DISCARD, GL_POLYGON_OFFSET_FILL };
+  GLboolean was[sizeof caps / sizeof caps[0]];
+  for (size_t i = 0; i < sizeof caps / sizeof caps[0]; i++) {
+    was[i] = glIsEnabled(caps[i]);
+    if (i == 0) glEnable(caps[i]);
+      else glDisable(caps[i]);
+  }
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, system_framebuffer);
+  glViewport(0, 0, pw, ph);
+  glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glUseProgram(overlay_prog);
+  glBindVertexArray(overlay_vao);
+  glBindTexture(GL_TEXTURE_2D, overlay_tex);
+  glBindSampler(0, 0);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  glBindSampler(0, (GLuint)sampler);
+  glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+  glActiveTexture((GLenum)unit);
+  glBindVertexArray((GLuint)vao);
+  glUseProgram((GLuint)program);
+  glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  glBlendEquationSeparate((GLenum)eq_rgb, (GLenum)eq_a);
+  glBlendFuncSeparate((GLenum)src_rgb, (GLenum)dst_rgb, (GLenum)src_a, (GLenum)dst_a);
+  glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+  for (size_t i = 0; i < sizeof caps / sizeof caps[0]; i++) {
+    if (was[i]) glEnable(caps[i]);
+      else glDisable(caps[i]);
+  }
+}
+
+// the canvas's buffer into the window's, filling it, and the page's HTML over it
+static void compose_canvas(void);
 static void compose(void) {
+  compose_canvas();
+  overlay_draw();
+}
+
+static void compose_canvas(void) {
   if (!back) return;
   int pw = 0, ph = 0;
   SDL_GetWindowSizeInPixels(window, &pw, &ph);

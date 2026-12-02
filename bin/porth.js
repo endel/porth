@@ -279,7 +279,24 @@ const prepare = () => {
       fs.writeFileSync(path.join(importedAssets, name), bytes);
       code = `export default ${JSON.stringify(`/assets/${name}`)};\n`;
     } else if (extension === '.css') {
-      code = file.includes('?raw') ? `export default ${JSON.stringify(fs.readFileSync(source, 'utf8'))};\n` : '';
+      const css = fs.readFileSync(source, 'utf8');
+      if (file.includes('?raw')) code = `export default ${JSON.stringify(css)};\n`;
+      else {
+        // a stylesheet the page imports is a <style> in its head, as a bundler's dev server makes it, which the overlay
+        // (runtime/overlay.js) lays the page out with. Its url()s of files beside it are served from the page's root,
+        // like imported assets
+        const rooted = css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (whole, quote, ref) => {
+          if (/^(data:|[a-z]+:|#|\/)/i.test(ref)) return whole;
+          const asset = path.resolve(path.dirname(source), ref.replace(/[?#].*$/, ''));
+          if (!fs.existsSync(asset)) return whole;
+          const bytes = fs.readFileSync(asset), ext = path.extname(asset);
+          const name = `${path.basename(asset, ext)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${ext}`;
+          fs.mkdirSync(importedAssets, { recursive: true });
+          fs.writeFileSync(path.join(importedAssets, name), bytes);
+          return `url("/assets/${name}")`;
+        });
+        code = `const style = document.createElement('style');\nstyle.textContent = ${JSON.stringify(rooted)};\ndocument.head.appendChild(style);\n`;
+      }
     } else {
       const loader = scriptLoaders[extension] ?? 'js';
       try {

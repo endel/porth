@@ -20,6 +20,10 @@
             .url = "https://github.com/sammycage/plutovg/archive/refs/tags/v1.3.3.tar.gz",
             .hash = "N-V-__8AAOAzEACa-VAmXKSx6R1lSesNZgzzj5gsWw2fncQH",
         },
+        .litehtml = .{
+            .url = "https://github.com/litehtml/litehtml/archive/a4df1a0e3eb269f56682644517c0048ca3ffc56f.tar.gz",
+            .hash = "N-V-__8AADsuVADa80VDAgZCdRwdSyT_wb7Mrmj44Tdvgs68",
+        },
         .wasmz = .{
             .url = "git+https://github.com/Ray-D-Song/wasmz#6572a23f5cc46cc8195f5f21aa1d7e2553d28fea",
             .hash = "wasmz-0.1.7-5DVXdgHhMAC4Wa8jo6sjGDdmeediSjWi2eBFPPFeC92n",

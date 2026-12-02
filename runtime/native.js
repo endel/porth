@@ -1,6 +1,7 @@
 // the platform layer's JS face: platform/porth.c does the work, built per target by zig
 Porffor.c`
 #include "porth.h"
+#include "porth_html.h"
 
 // porffor may type a local as f64 or jsval: read either as a number
 static inline f64 pw_f64(f64 x) { return x; }
@@ -169,6 +170,62 @@ export const setFullscreen = on => {
 // a CSS cursor keyword: the system's cursor for it, the arrow when it has none
 export const setCursor = keyword => {
   Porffor.c`{ char *k = pw_cstr(keyword); porth_cursor(k); free(k); }`;
+};
+
+// --- the page's HTML and CSS over the canvas: platform/porth_html.cpp, runtime/overlay.js
+
+/** Lays out and paints the document: whether anything shows. */
+export const htmlRender = (html, width, height, scale) => {
+  let out = 0;
+  Porffor.c`{ char *h = pw_cstr(html); out = porth_html_render(h, NUM(width), NUM(height), NUM(scale)); free(h); }`;
+  return out === 1;
+};
+
+/** Paints the laid-out document again: whether anything shows. */
+export const htmlRepaint = () => {
+  let out = 0;
+  Porffor.c`out = porth_html_repaint();`;
+  return out === 1;
+};
+
+/** Paints again only where the canvases in the page are: whether it did. */
+export const htmlRepaintCanvases = () => {
+  let out = 0;
+  Porffor.c`out = porth_html_repaint_canvases();`;
+  return out === 1;
+};
+
+/** Whether the last paint drew a canvas, which changes every frame. */
+export const htmlHasCanvas = () => {
+  let out = 0;
+  Porffor.c`out = porth_html_has_canvas();`;
+  return out === 1;
+};
+
+/** The element under a point: its number times two, plus one when a :hover changed (0 or 1: none). */
+export const htmlHit = (x, y) => {
+  let out = 0;
+  Porffor.c`{ int repaint = 0; const int id = porth_html_hit(NUM(x), NUM(y), &repaint); out = id * 2 + repaint; }`;
+  return out;
+};
+
+/** The pointer left the window: whether a :hover changed. */
+export const htmlLeave = () => {
+  let out = 0;
+  Porffor.c`out = porth_html_leave();`;
+  return out === 1;
+};
+
+/** The CSS cursor of the element last under the pointer. */
+export const htmlCursor = () => {
+  let out;
+  Porffor.c`out = pw_str(porth_html_cursor());`;
+  return out;
+};
+
+/** The overlay's pixels to the texture the window shows over the canvas. */
+export const overlayUpdate = () => {
+  Porffor.c`porth_overlay_update();`;
 };
 
 export const isFullscreen = () => {

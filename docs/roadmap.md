@@ -36,9 +36,13 @@ Gain, both panners, biquad filter, delay, wave shaper, analyser, the sources and
 
 ## 5. Interface
 
-Elements exist and hold state, and nothing draws them: an HTML and CSS HUD, or a React one, is invisible. Only what the game draws into its canvas shows.
-This is the largest item here by far, and deferred: a layout and paint engine for the DOM.
-Until then a game's interface has to be canvas-drawn (pixi, three.js sprites, the 2d canvas as a texture).
+The page's elements are drawn over the canvas since 2026-12-01 (litehtml, see the README's "The page's elements"). What is left:
+
+- **CSS litehtml lacks:** `transform`, `transition`, `animation`, `filter`, `text-shadow`, `letter-spacing`, `pointer-events`. Transitions and animations could run in the runtime, writing their values into style attributes each frame.
+- **Text input and focus.** Keys go to `document.activeElement`, but nothing draws a caret or edits an input's value.
+- **A page with no canvas** opens no window: a DOM-only game shows nothing.
+- **Cost.** The document is written out as text every frame and laid out again when it changed: a HUD that changes a number every frame is laid out every frame. Element sizes as scripts read them (`getBoundingClientRect`, `offsetWidth`) are still the window's, not litehtml's.
+- **iOS** draws no elements: litehtml is C++, which iOS links with Apple's libc++.
 
 ## 6. Networking
 

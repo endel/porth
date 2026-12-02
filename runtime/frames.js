@@ -9,6 +9,7 @@ import { pollAudio } from './audio.js';
 import { pollGamepads } from './gamepads.js';
 import { saveStorage } from './storage.js';
 import { stats } from './stats.js';
+import { overlayFrame, overlayTarget, overlayCursor } from './overlay.js';
 
 let surface = null; // the canvas drawing into the window
 let shownDraws = 0; // the draw count when the window was last presented
@@ -161,10 +162,12 @@ const modifiers = (init, mods) => {
 let pointerX = 0, pointerY = 0, buttons = 0;
 const buttonBit = button => button === 0 ? 1 : button === 1 ? 4 : button === 2 ? 2 : 1 << button;
 
-const pointerTarget = () => document.pointerLockElement ?? pointerCapture.target ?? surface ?? document.body;
+// a locked or captured pointer goes where it was sent; otherwise to the page's element under it (runtime/overlay.js),
+// and to the canvas where none takes it
+const pointerTarget = (x = pointerX, y = pointerY) => document.pointerLockElement ?? pointerCapture.target ?? overlayTarget(x, y, DOMEvent) ?? surface ?? document.body;
 
 const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0) => {
-  const target = pointerTarget();
+  const target = pointerTarget(x, y);
   for (const type of types) {
     const init = modifiers({
       bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, offsetX: x, offsetY: y,
@@ -190,14 +193,15 @@ const touchList = target => [ ...touches.values() ].map(t => ({
 }));
 
 const dispatchTouch = (type, id, x, y, force, mods) => {
-  const target = pointerCapture.target ?? surface ?? document.body;
   const down = type === 7, up = type === 8, cancel = type === 10;
   let touch = touches.get(id);
   if (down) {
     if (touches.size === 0) primaryTouch = id;
-    touch = { id, x, y, startX: x, startY: y, moved: false, force };
+    // the element under the finger as it came down keeps the touch, as in a browser
+    touch = { id, x, y, startX: x, startY: y, moved: false, force, target: pointerCapture.target ?? overlayTarget(x, y, null) ?? surface ?? document.body };
     touches.set(id, touch);
   } else if (!touch) return;
+  const target = pointerCapture.target ?? touch.target;
   const movementX = x - touch.x, movementY = y - touch.y;
   touch.x = x;
   touch.y = y;
@@ -286,8 +290,8 @@ const dispatchInput = () => {
 // nothing lays out, so no element is under the pointer: the window's canvas stands for whatever is
 let cursorStyle = '';
 const syncCursor = () => {
-  // inherited, as in CSS: the canvas's own, else the nearest ancestor's that has one
-  let style = '';
+  // the page's element under the pointer, else, inherited as in CSS, the canvas's own or its nearest ancestor's
+  let style = document.pointerLockElement ? '' : overlayCursor();
   for (let node = surface; node && !style; node = node.parentNode) style = node.style?.cursor;
   // a canvas not on the page still shows in the window
   style = style || document.body.style.cursor || document.documentElement.style.cursor || '';
@@ -354,6 +358,8 @@ const tick = () => {
     }
     // drawing done outside a frame callback (a page that renders on change, from a listener or a load) is shown too
     if (surface !== null && visible) {
+      const at = wallClock(), changed = overlayFrame();
+      stats.overlay += wallClock() - at;
       const draws = drawCount();
       if (dumpPath && dumpEvery === 0) {
         // no swap while waiting to dump: the drawing stays in the back buffer
@@ -361,7 +367,7 @@ const tick = () => {
           dumpFrame(dumpPath);
           quit();
         }
-      } else if (draws !== shownDraws) {
+      } else if (draws !== shownDraws || changed) {
         presented++;
         present();
       }
@@ -415,11 +421,12 @@ const tick = () => {
   if (statLast > 0 && now - statLast > statGap) statGap = now - statLast;
   statLast = now;
   if (now - statSince >= 2000) {
-    debug(`${(statFrames * 1000 / (now - statSince)).toFixed(1)} fps, script ${(statWork / statFrames).toFixed(2)} ms per frame (worst ${statWorst.toFixed(1)}), longest gap between frames ${statGap.toFixed(1)} ms, present ${(statPresent / statFrames).toFixed(2)} ms; shaders ${stats.shaders.toFixed(0)} ms, texture uploads ${stats.uploads.toFixed(0)} ms, 2d canvas ${stats.canvas.toFixed(0)} ms${stats.workerTasks > 0 ? `; workers ${stats.workers.toFixed(0)} ms in ${stats.workerTasks} tasks (longest ${stats.workerWorst.toFixed(1)})` : ''}`);
+    debug(`${(statFrames * 1000 / (now - statSince)).toFixed(1)} fps, script ${(statWork / statFrames).toFixed(2)} ms per frame (worst ${statWorst.toFixed(1)}), longest gap between frames ${statGap.toFixed(1)} ms, present ${(statPresent / statFrames).toFixed(2)} ms; shaders ${stats.shaders.toFixed(0)} ms, texture uploads ${stats.uploads.toFixed(0)} ms, 2d canvas ${stats.canvas.toFixed(0)} ms${stats.overlay > 0 ? `; page elements ${stats.overlay.toFixed(0)} ms` : ''}${stats.workerTasks > 0 ? `; workers ${stats.workers.toFixed(0)} ms in ${stats.workerTasks} tasks (longest ${stats.workerWorst.toFixed(1)})` : ''}`);
     stats.shaders = 0;
     stats.uploads = 0;
     stats.canvas = 0;
     stats.workers = 0;
+    stats.overlay = 0;
     stats.workerTasks = 0;
     stats.workerWorst = 0;
     seenShaders = 0;
@@ -434,6 +441,9 @@ const tick = () => {
   }
 
   if (surface !== null) {
+    const overlayAt = wallClock();
+    overlayFrame();
+    stats.overlay += wallClock() - overlayAt;
     presented++;
     if (presented === 1) debug(`first frame after ${Math.round(now)}ms`);
     if (dumpPath && dumpEvery > 0) {

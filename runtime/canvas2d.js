@@ -224,6 +224,7 @@ class CanvasRenderingContext2D {
       this._width = wholeSize(canvas.width);
       this._height = wholeSize(canvas.height);
       op(this._id, RESIZE, this._width, this._height, 0, 0, 0, 0);
+      this._version = (this._version ?? 0) + 1;
       this._pixelCache = null;
       this._stack = [];
       this._reset();
@@ -232,6 +233,8 @@ class CanvasRenderingContext2D {
   }
   _draw() {
     this._dirty = true;
+    // what the page's overlay compares to repaint a canvas shown in the page (runtime/overlay.js)
+    this._version = (this._version ?? 0) + 1;
     const id = this._begin();
     op(id, ALPHA, this.globalAlpha, 0, 0, 0, 0, 0);
     op(id, OPERATOR, operators[this.globalCompositeOperation] ?? 0, 0, 0, 0, 0, 0);
@@ -289,6 +292,7 @@ class CanvasRenderingContext2D {
     this._stack = [];
     this._reset();
     this._dirty = true;
+    this._version = (this._version ?? 0) + 1;
   }
 
   // transforms
@@ -401,6 +405,7 @@ class CanvasRenderingContext2D {
   }
   clearRect(x, y, w, h) {
     this._dirty = true;
+    this._version = (this._version ?? 0) + 1;
     op(this._begin(), CLEAR_RECT, x, y, w, h, 0, 0);
   }
 
@@ -432,6 +437,7 @@ class CanvasRenderingContext2D {
   createImageData(w, h) { return new ImageData(typeof w === 'number' ? w : w.width, typeof w === 'number' ? h : w.height); }
   putImageData(image, dx, dy) {
     this._dirty = true;
+    this._version = (this._version ?? 0) + 1;
     writeCanvas(this._begin(), image.data, dx, dy, image.width, image.height);
   }
 
