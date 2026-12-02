@@ -1,7 +1,49 @@
 # Roadmap: what a game still cannot do
 
 Written on 2026-11-28 from a search of `runtime/` and `platform/` for each API and from the README's own list, not from running a game against each one: confirm an item before starting on it.
-Speed is a separate list, in `porffor-performance.md`.
+Speed is a separate list, in `porffor-performance.md`; the plan for it is the next section.
+
+## Speed: the plan (2026-12-02)
+
+The goal: a game runs at a higher frame rate, and answers input sooner, as a porth build than in Chrome on the same
+machine. Where it stands: porth's own layers are at or near Chrome's (WebGL and WebGPU calls, the frame loop), and a
+game that does little script per frame already wins (minecraft: 0.10 ms of script a frame against 0.20). A game that
+does a lot loses, by how fast porffor's compiled JavaScript runs: 4000 three.js meshes take 29.5 ms of script a frame
+against Chrome's 4.0 (61 ms on a Windows laptop), and birds' flight runs about 17 fps, about 50 ms of each frame its
+own script. In that order:
+
+1. **Measure, the same scene on both sides.** `scripts/bench.js` runs pages and microbenchmarks in a porth build and
+   in Chrome, but finds the browser only on macOS (`/Applications/<app>.app`): it needs Chrome or Edge on Windows and
+   Linux (Edge's V8 is Chrome's). Then a scene from a real game: birds' flight (`?autostart=1`), its frame split into
+   script, WebGL, the page's elements (overlay.js and porth_html.cpp), 2d canvas and garbage collection, and the time
+   from an input event to the frame that shows it. birds is served by its own dev server, not from `examples/`: the
+   frame probe (`examples/bench/probe.js`) goes in over the DevTools protocol (`Page.addScriptToEvaluateOnNewDocument`)
+   rather than into its page. A baseline goes in this section before any fix.
+2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
+   - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
+     loaded (`porffor-performance.md`, "Outside the compiler").
+   - The page is written out as text each frame to see whether it changed (2 ms for birds' HUD): a change counter the
+     DOM bumps, or accessors on `element.style`, would skip a frame with no change.
+   - A change paints the whole overlay again, and so does each frame of an animation or a transition: paint only the
+     part that changed, and give an element whose opacity or transform moves a texture of its own that the GPU moves
+     each frame without a repaint, as a browser's compositor does.
+   - 2d canvas is drawn on the CPU (a four-segment stroke 30 times Chrome's).
+3. **The compiler: most of the gap.** Weeks, on a branch of the porffor fork (`vendor/porffor`, `endel/porffor`), one
+   fix at a time, each kept only when `npm run bench -- micro js three` against Chrome shows it gained:
+   - Types: a value read from a property has no known type, so every operation on it checks for strings and bigints
+     and boxes its result again. A field's type inferred from its class's constructor, or "number" guessed with a
+     fallback, is the lever for math-heavy code (three.js's matrices, a game's simulation).
+   - Property caches: 58% of three.js's reads miss the site's cache for the receiver's shape. More entries, or own
+     words keyed by more of the shape.
+   - The worst operations: `new` (130 times Chrome's: `prototype` looked up by hash each time, constructors in
+     another C unit), spread calls (71), `Math.floor`/`min`/`max` (21), getters (19), method calls (13).
+   - Profile-guided builds: a training run records the shapes and types each site sees (`PORTH_PROFILE` already
+     samples), and the next build specializes the hot functions for them. What an ahead-of-time compiler can do that
+     a JIT warming up cannot.
+   - Targets: three.js meshes within 2 times Chrome, then birds' flight at 60 fps.
+4. **What a browser cannot do,** once parity is near: shared memory between workers without cross-origin isolation,
+   WebAssembly compiled ahead of time (already there), WebGPU and GL called with no process between, instant startup,
+   and native versions of a library's hottest paths (three.js's matrices, pixi's batcher) where step 1 shows them.
 
 Ordered by how much a game is held back, then by how little the fix takes.
 
