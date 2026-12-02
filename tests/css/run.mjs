@@ -240,7 +240,10 @@ const openBrowser = async () => {
     close: async () => {
       try { await send('Browser.close'); } catch {}
       socket.close();
-      setTimeout(() => child.kill(), 2000).unref();
+      setTimeout(() => {
+        if (process.platform === 'win32') spawnSync('taskkill', [ '/PID', String(child.pid), '/T', '/F' ], { stdio: 'ignore' });
+        else child.kill();
+      }, 2000).unref();
     },
   };
 };

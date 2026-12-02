@@ -4,7 +4,8 @@
 //   node scripts/bench.js pages [name ...]   whole pages: script time per frame, uncapped frame time, first frame
 //   node scripts/bench.js micro [suite ...]  examples/bench/micro/<suite>.js: nanoseconds per operation
 //
-//   --browser "Google Chrome"   the app to compare with (a Chromium: it is given Chromium's flags)
+//   --browser "Google Chrome"   the app to compare with (a Chromium: it is given Chromium's flags), or its executable;
+//                               on Windows and Linux Chrome, else Edge (whose V8 is Chrome's)
 //   --frames 600                frames measured per page, after --warmup 180
 //   --only native|browser       run one side; the other comes from the last run's results
 //
@@ -89,7 +90,18 @@ const server = http.createServer((request, response) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
-const browserBinary = path.join('/Applications', `${options.browser}.app`, 'Contents/MacOS', options.browser);
+// the browser's executable: a path given, a macOS app by its name, or Chrome (else Edge) where it is installed
+const browserBinary = (() => {
+  if (fs.existsSync(options.browser)) return options.browser;
+  if (process.platform === 'darwin') return path.join('/Applications', `${options.browser}.app`, 'Contents/MacOS', options.browser);
+  const candidates = process.platform === 'win32'
+    ? [ path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'), path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', 'Google/Chrome/Application/chrome.exe'),
+      path.join(process.env.LOCALAPPDATA ?? '', 'Google/Chrome/Application/chrome.exe'), path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe'),
+      path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Microsoft/Edge/Application/msedge.exe') ]
+    : [ '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge' ];
+  return candidates.find(x => fs.existsSync(x)) ?? candidates[0];
+})();
+if (process.platform !== 'darwin' && fs.existsSync(browserBinary)) options.browser = path.basename(browserBinary, '.exe');
 const inBrowser = (pathAndQuery, uncapped, seconds = 180) => new Promise(resolve => {
   if (!fs.existsSync(browserBinary)) throw new Error(`no browser at ${browserBinary}`);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'porth-bench-'));
@@ -103,8 +115,15 @@ const inBrowser = (pathAndQuery, uncapped, seconds = 180) => new Promise(resolve
   const finish = value => {
     clearTimeout(timer);
     posted = null;
-    child.kill('SIGKILL');
-    setTimeout(() => { fs.rmSync(profile, { recursive: true, force: true }); resolve(value); }, 500);
+    // its helper processes too: on Windows they outlive the one started, and an uncapped page left drawing in one
+    // takes the CPU from every run after it
+    if (process.platform === 'win32') spawnSync('taskkill', [ '/PID', String(child.pid), '/T', '/F' ], { stdio: 'ignore' });
+    else child.kill('SIGKILL');
+    // on Windows the browser's helper processes hold its profile a little after it is killed
+    setTimeout(() => {
+      try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch {}
+      resolve(value);
+    }, 500);
   };
   const timer = setTimeout(() => finish(null), seconds * 1000);
   posted = finish;
@@ -120,7 +139,7 @@ const build = (entry, name) => {
     console.error((built.stdout + built.stderr).replace(/\x1b\[[0-9;]*m/g, '').split('\n').filter(x => /error|porth:/.test(x)).slice(0, 12).join('\n'));
     return null;
   }
-  return path.join(out, 'bin', name);
+  return path.join(out, 'bin', process.platform === 'win32' ? `${name}.exe` : name);
 };
 
 const native = (exe, cwd, env, seconds = 300) => {

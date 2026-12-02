@@ -19,6 +19,14 @@ own script. In that order:
    from an input event to the frame that shows it. birds is served by its own dev server, not from `examples/`: the
    frame probe (`examples/bench/probe.js`) goes in over the DevTools protocol (`Page.addScriptToEvaluateOnNewDocument`)
    rather than into its page. A baseline goes in this section before any fix.
+
+   **Baseline, 2026-12-02,** an i7-11800H laptop (RTX 3070), Edge 1xx (Chrome's V8), `--release`, nothing else
+   running (helper processes a killed browser left drawing had made porth's figures 2.3 times worse; `bench.js` now
+   ends the browser's whole process tree): 4000 three.js meshes, 65.6 ms of script a frame against 7.9 (8.3 times).
+   `micro js`, porth against V8 in ns: `new` of a class 255 against 1.0, spread call 93 against 0.46, a method one
+   or two classes up 31 to 39 against 0.8 to 1.1, array and object literals 38 and 29 against 1.0, getter 59 against
+   2.4, method call 46 against 2.3, `instanceof` 59 against 3.2, property reads 14 to 28 against 0.8 to 2.3, a plain
+   function call 7.3 times, `Math.sqrt`/`sin` and `for...of` at parity. Kept in `dist/bench/baseline-2026-12-02.json`.
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").
