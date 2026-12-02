@@ -64,6 +64,21 @@ struct html_font {
   const html_font *base = nullptr;
 };
 
+// object-fit and object-position, which litehtml does not know: for each image element that has them, by its url and
+// content box as laid out (draw_image is told no more), the fit and where it sits (0 to 1 across, and down)
+struct object_fit {
+  std::string fit;
+  float x = 0.5f, y = 0.5f;
+  // or a length from the left or the top
+  bool x_length = false, y_length = false;
+};
+std::unordered_map<std::string, object_fit> object_fits;
+std::string fit_key(const std::string &url, const litehtml::position &box) {
+  char text[96];
+  std::snprintf(text, sizeof text, "|%.1f,%.1f,%.1f,%.1f", (float)box.x, (float)box.y, (float)box.width, (float)box.height);
+  return url + text;
+}
+
 struct html_image;
 // the page's inline SVGs by their number (data-porth): the image svg_load made of each, which restyle_svgs draws again
 // with the page's CSS (litehtml never frees one)
@@ -855,8 +870,27 @@ class container : public litehtml::document_container {
   void draw_image(litehtml::uint_ptr, const litehtml::background_layer &layer, const std::string &url, const std::string &, const litehtml::clipping *clip) override {
     if (url.empty() || layer.origin_box.width.value() <= 0 || layer.origin_box.height.value() <= 0) return;
     html_image *img = image(url);
-    const int dw = (int)std::ceil(layer.origin_box.width.value() * scale), dh = (int)std::ceil(layer.origin_box.height.value() * scale);
-    plutovg_surface_t *px = pixels(img, dw, dh);
+    // where in its box the picture goes: all of it, or as object-fit puts it there (an SVG is drawn at that size)
+    float bx = layer.origin_box.x, by = layer.origin_box.y, bw = layer.origin_box.width, bh = layer.origin_box.height;
+    if (!object_fits.empty()) {
+      const auto found = object_fits.find(fit_key(url, layer.origin_box));
+      plutovg_surface_t *natural = img->canvas ? porth_canvas_surface(img->canvas) : img->surface;
+      const float nw = img->w > 0 ? img->w : natural ? (float)plutovg_surface_get_width(natural) : 0;
+      const float nh = img->h > 0 ? img->h : natural ? (float)plutovg_surface_get_height(natural) : 0;
+      if (found != object_fits.end() && nw > 0 && nh > 0) {
+        const std::string &fit = found->second.fit;
+        float s = 1;
+        if (fit == "contain" || fit == "scale-down") s = std::min(bw / nw, bh / nh);
+        else if (fit == "cover") s = std::max(bw / nw, bh / nh);
+        if (fit == "scale-down") s = std::min(s, 1.f);
+        const float dw = nw * s, dh = nh * s;
+        bx += found->second.x_length ? found->second.x : (bw - dw) * found->second.x;
+        by += found->second.y_length ? found->second.y : (bh - dh) * found->second.y;
+        bw = dw;
+        bh = dh;
+      }
+    }
+    plutovg_surface_t *px = pixels(img, (int)std::ceil(bw * scale), (int)std::ceil(bh * scale));
     if (img->canvas && recording) canvas_rects.push_back(transformed(layer.origin_box));
     if (!px) return;
     plutovg_canvas_t *c = cv();
@@ -866,13 +900,15 @@ class container : public litehtml::document_container {
     clip_layer(c, layer);
     const float iw = (float)plutovg_surface_get_width(px), ih = (float)plutovg_surface_get_height(px);
     plutovg_matrix_t m;
-    plutovg_matrix_init_translate(&m, layer.origin_box.x, layer.origin_box.y);
-    plutovg_matrix_scale(&m, layer.origin_box.width / iw, layer.origin_box.height / ih);
+    plutovg_matrix_init_translate(&m, bx, by);
+    plutovg_matrix_scale(&m, bw / iw, bh / ih);
     const bool tiled = layer.repeat != litehtml::background_repeat_no_repeat;
     plutovg_canvas_set_texture(c, px, tiled ? PLUTOVG_TEXTURE_TYPE_TILED : PLUTOVG_TEXTURE_TYPE_PLAIN, alpha, &m);
     plutovg_canvas_new_path(c);
     if (tiled) plutovg_canvas_rect(c, layer.clip_box.x, layer.clip_box.y, layer.clip_box.width, layer.clip_box.height);
-      else plutovg_canvas_rect(c, layer.origin_box.x, layer.origin_box.y, layer.origin_box.width, layer.origin_box.height);
+      else plutovg_canvas_rect(c, std::max<float>(bx, layer.origin_box.x), std::max<float>(by, layer.origin_box.y),
+        std::min<float>(bx + bw, layer.origin_box.x + layer.origin_box.width) - std::max<float>(bx, layer.origin_box.x),
+        std::min<float>(by + bh, layer.origin_box.y + layer.origin_box.height) - std::max<float>(by, layer.origin_box.y));
     plutovg_canvas_fill(c);
     plutovg_canvas_restore(c);
   }
@@ -1298,7 +1334,7 @@ const char *const renamed[] = { "aspect-ratio", "transform-origin", "transform",
   "animation", "animation-name", "animation-duration", "animation-delay", "animation-timing-function", "animation-iteration-count",
   "animation-direction", "animation-fill-mode", "animation-play-state", "transition", "transition-property", "transition-duration",
   "transition-delay", "transition-timing-function", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap",
-  "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "stroke-miterlimit", "stop-color", "stop-opacity" };
+  "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "stroke-miterlimit", "stop-color", "stop-opacity", "object-fit", "object-position" };
 const char *const ratio_property = "--porth-aspect-ratio";
 const char *const transform_property = "--porth-transform";
 const char *const origin_property = "--porth-transform-origin";
@@ -1441,7 +1477,8 @@ const std::string page_master_css = std::string(litehtml::master_css) + "\n* { "
   "button, input[type=\"button\"], input[type=\"submit\"], input[type=\"reset\"] { padding: 2px 7px; border-radius: 2px; background-color: #efefef; }\n"
   "input, input[type=\"text\"], input[type=\"password\"], input[type=\"search\"], input[type=\"number\"] { padding: 2px 3px; border-radius: 2px; width: 12.675em; }\n"
   "input[type=\"checkbox\"], input[type=\"radio\"] { margin: 3px 3px 3px 4px; }\n"
-  "small { font-size: smaller; }\nbig { font-size: larger; }\nhr { color: gray; }\n";
+  "small { font-size: smaller; }\nbig { font-size: larger; }\nhr { color: gray; }\n"
+  "img, canvas { --porth-object-fit: fill; --porth-object-position: 50% 50%; }\n";
 
 // a custom property's text with the var()s in it replaced: the element's values (custom properties inherit), or the
 // fallbacks
@@ -1896,11 +1933,51 @@ void place_transforms() {
 
 // the page laid out at the window's width: then the boxes with a ratio sized by it and laid out again, a few passes
 // at most (one can size those in it), and the transformed ones placed
+// an image element's object-fit and object-position, for draw_image to find by its url and content box
+void collect_fits(const litehtml::element::ptr &el) {
+  static const litehtml::string_id fit_id = litehtml::_id("--porth-object-fit"), position_id = litehtml::_id("--porth-object-position");
+  if (std::dynamic_pointer_cast<litehtml::el_image>(el)) {
+    auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
+    litehtml::css_token_vector tokens;
+    const std::string fit = tag->get_custom_property(fit_id, tokens) ? lower(trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)))) : "fill";
+    const char *src = el->get_attr("src");
+    const auto ri = first_renderer(el);
+    if (fit != "fill" && !fit.empty() && src && ri) {
+      object_fit f;
+      f.fit = fit;
+      const std::string position = tag->get_custom_property(position_id, tokens) ? lower(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true))) : "";
+      int axis = 0;
+      std::vector<std::string> words;
+      for (size_t k = 0; k < position.size();) {
+        while (k < position.size() && std::isspace((unsigned char)position[k])) k++;
+        size_t e = k;
+        while (e < position.size() && !std::isspace((unsigned char)position[e])) e++;
+        if (e > k) words.push_back(position.substr(k, e - k));
+        k = e;
+      }
+      for (const auto &word : words) {
+        if (word == "left" || word == "right") f.x = word == "left" ? 0.f : 1.f;
+        else if (word == "top" || word == "bottom") f.y = word == "top" ? 0.f : 1.f;
+        else if (!word.empty() && word.back() == '%') (axis == 0 ? f.x : f.y) = std::strtof(word.c_str(), nullptr) / 100;
+        else if (!word.empty() && (std::isdigit((unsigned char)word[0]) || word[0] == '-' || word[0] == '.')) {
+          (axis == 0 ? f.x : f.y) = transform_length(word, 0, el->css().get_font_size());
+          (axis == 0 ? f.x_length : f.y_length) = true;
+        }
+        axis++;
+      }
+      object_fits[fit_key(src, ri->get_placement())] = f;
+    }
+  }
+  for (const auto &child : el->children()) collect_fits(child);
+}
+
 void layout() {
   reset_ratios();
   doc->render(page->width);
   for (int pass = 0; pass < 3 && fit_ratios(); pass++) doc->render(page->width);
   place_transforms();
+  object_fits.clear();
+  if (doc->root()) collect_fits(doc->root());
 }
 
 // the ratios and transforms collected again from the styles as they are now
