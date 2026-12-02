@@ -98,6 +98,12 @@ Not looked at: whether a call site whose receiver class is known could call the 
 
 Each read outside `this.x` is a call to `p_builtins___Porffor_object_get_ic` in `porf_builtins.c`. `this.x` is already inlined (`icGet`'s `inline` argument in `compiler/codegen.js`).
 
+**Tried and dropped, 2026-12-02 (Windows):** the four own words two-way associative (a shape whose word another holds
+cached in its neighbour, both checked on a read): 4000 three.js meshes 35.5 ms to 36.2, no gain. Conflicts are not
+where the reads' time goes. Who reads, in that scene's profile: three.js's `setProgram` 17% of `get_ic`'s time,
+`painterSortStable` 13%, `renderObject` 8%, `projectObject` 6.5%; `setProgram`'s reads are mostly `isXxx` flags a
+mesh or material lacks.
+
 **Tried and dropped:** inlining the cache hit for every read and write. The microbenchmark moved from 12.2 to 10.1 ns, and a three.js scene not at all (29.4 to 29.1 ms), for a binary 15% larger. The call is not where the time goes.
 
 What the loop around the reads does, which is the rest of the cost:
