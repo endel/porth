@@ -220,13 +220,7 @@ static void table(FILE *out, const char *title, int (*order)(const void *, const
   }
 }
 
-static void report(void) {
-  stopping = 1;
-  WaitForSingleObject(sampler, 2000);
-  const int count = taken;
-  FILE *out = strcmp(destination, "1") ? fopen(destination, "w") : stderr;
-  if (!out) out = stderr;
-
+static void load_symbols(FILE *out) {
   HMODULE dbghelp = LoadLibraryA("dbghelp.dll");
   if (dbghelp) {
     DWORD (WINAPI *options)(DWORD) = (void *)GetProcAddress(dbghelp, "SymSetOptions");
@@ -249,10 +243,26 @@ static void report(void) {
     probe.info.SizeOfStruct = sizeof(SYMBOL_INFO);
     probe.info.MaxNameLen = 255;
     DWORD64 offset;
-    if (sym_from_addr) sym_from_addr(GetCurrentProcess(), (DWORD64)(void *)report, &offset, &probe.info);
+    if (sym_from_addr) sym_from_addr(GetCurrentProcess(), (DWORD64)(void *)load_symbols, &offset, &probe.info);
     if (!sym_from_addr || !module_info || !module_info(GetCurrentProcess(), exe_lo, &info) || info.SymType != SymPdb)
       fprintf(out, "porth: no symbols for the program's own functions (dbghelp kind %d, %s): build with --debug\n", (int)info.SymType, info.LoadedPdbName);
   }
+}
+
+static void program_bounds(void) {
+  const HMODULE exe = GetModuleHandleA(NULL);
+  const IMAGE_NT_HEADERS *headers = (const void *)((const char *)exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew);
+  exe_lo = (DWORD64)exe;
+  exe_hi = exe_lo + headers->OptionalHeader.SizeOfImage;
+}
+
+static void report(void) {
+  stopping = 1;
+  WaitForSingleObject(sampler, 2000);
+  const int count = taken;
+  FILE *out = strcmp(destination, "1") ? fopen(destination, "w") : stderr;
+  if (!out) out = stderr;
+  load_symbols(out);
 
   names = calloc(MAX_NAMES, sizeof(entry));
   slots = calloc(SLOTS, sizeof(*slots));
@@ -302,16 +312,71 @@ static void report(void) {
   if (out != stderr) fclose(out);
 }
 
+// A crash says what and where before the program goes: the exception, the address it touched, and the faulting
+// thread's stack, its frames named from the .pdb of a --debug build (whose code has the unwind tables to walk; an
+// optimized build's walk stops early or strays, but its first frame is right)
+static DWORD main_id;
+
+// a fault inside the loader (a library loading, which the desktop's window hooks do as a window is made) leaves its
+// lock held by this thread: loading dbghelp then faults again, and the system's dispatch of that spins forever
+static int loader_locked_here(void) {
+  const char *peb = *(const char *const *)((const char *)NtCurrentTeb() + 0x60);
+  const RTL_CRITICAL_SECTION *lock = peb ? *(RTL_CRITICAL_SECTION *const *)(peb + 0x110) : NULL;
+  return lock && (DWORD)(ULONG_PTR)lock->OwningThread == GetCurrentThreadId();
+}
+
+static LONG WINAPI crashed(EXCEPTION_POINTERS *info) {
+  static volatile LONG once;
+  if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;
+  const EXCEPTION_RECORD *r = info->ExceptionRecord;
+  fprintf(stderr, "porth: crashed (exception 0x%08lx", (unsigned long)r->ExceptionCode);
+  if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2)
+    fprintf(stderr, ", %s 0x%llx", r->ExceptionInformation[0] == 8 ? "executing" : r->ExceptionInformation[0] ? "writing" : "reading", (unsigned long long)r->ExceptionInformation[1]);
+  fprintf(stderr, ") on %s thread%s:\n", GetCurrentThreadId() == main_id ? "the main" : "another", getenv("PORTH_WORKER") ? " of a worker's process" : "");
+  fflush(stderr);
+  program_bounds();
+  if (loader_locked_here()) fprintf(stderr, "  (in the loader: frames as offsets in their modules, walked without unwind tables)\n");
+  else {
+    list_modules();
+    load_symbols(stderr);
+  }
+  names = calloc(MAX_NAMES, sizeof(entry));
+  slots = calloc(SLOTS, sizeof(*slots));
+  const NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+  const DWORD64 low = (DWORD64)tib->StackLimit, high = (DWORD64)tib->StackBase;
+  CONTEXT ctx = *info->ContextRecord;
+  for (int depth = 0; depth < 48 && ctx.Rip && names && slots; depth++) {
+    const DWORD64 at = depth ? ctx.Rip - 1 : ctx.Rip;
+    // a walk without unwind tables reads every word up the stack: only those that point into a module
+    const char *name = names[name_of(at)].name;
+    if (depth == 0 || name[0] != '?') fprintf(stderr, "  %2d  %s\n", depth, name);
+    DWORD64 base, establisher, before = ctx.Rsp;
+    void *handler;
+    const RUNTIME_FUNCTION *fn = function_at(ctx.Rip, &base);
+    if (fn) RtlVirtualUnwind(0, base, ctx.Rip, (PRUNTIME_FUNCTION)fn, &ctx, &handler, &establisher, NULL);
+    else {
+      if (ctx.Rsp < low || ctx.Rsp + 8 > high) break;
+      ctx.Rip = *(DWORD64 *)ctx.Rsp;
+      ctx.Rsp += 8;
+    }
+    if (ctx.Rsp <= before || ctx.Rsp < low || ctx.Rsp >= high) break;
+  }
+  fflush(stderr);
+  // gone now, with the exception as its exit code: error reporting would hold the process for seconds (a worker's
+  // page waits on it to learn how it ended). A debugger, when there is one, sees the fault before this runs
+  TerminateProcess(GetCurrentProcess(), r->ExceptionCode);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
 __attribute__((constructor)) static void start(void) {
+  main_id = GetCurrentThreadId();
+  SetUnhandledExceptionFilter(crashed);
   destination = getenv("PORTH_PROFILE");
   if (!destination || !*destination) return;
   samples = malloc(sizeof(sample) * MAX_SAMPLES);
   if (!samples || !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &main_thread, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
   stack_top = (DWORD64)((NT_TIB *)NtCurrentTeb())->StackBase;
-  const HMODULE exe = GetModuleHandleA(NULL);
-  const IMAGE_NT_HEADERS *headers = (const void *)((const char *)exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew);
-  exe_lo = (DWORD64)exe;
-  exe_hi = exe_lo + headers->OptionalHeader.SizeOfImage;
+  program_bounds();
   sampler = CreateThread(NULL, 0, sampling, NULL, 0, NULL);
   if (sampler) atexit(report);
 }

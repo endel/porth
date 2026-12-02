@@ -71,6 +71,13 @@ static void stay_awake(void) {}
 static int init(void) {
   static int done;
   if (done) return done > 0;
+  // a worker's process (platform/porth_workers.c) has no window, and starting the video subsystem makes one: on
+  // Windows a hidden window whose creation loads the desktop's hook libraries, which now and then fault in a
+  // process the page started a moment before (the worker never ran). Its screen is the page's: devicePixelRatio 1
+  if (getenv("PORTH_WORKER")) {
+    done = -1;
+    return 0;
+  }
   SDL_SetMainReady();
   // iOS draws GLES itself; elsewhere it is ANGLE's or the system's EGL
   if (!PORTH_MOBILE) SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");

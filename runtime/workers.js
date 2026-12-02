@@ -185,133 +185,141 @@ export const encodeMessage = (kind, value) => {
   return out;
 };
 
-/** The value of a message's bytes, after its kind. */
-export const decodeMessage = bytes => {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const refs = [];
-  let at = 1;
-  const u32 = () => {
-    const x = view.getUint32(at, true);
-    at += 4;
+// a class, not closures over the decoder's locals: porffor (at 2026-12-02) lets a collection during a decode free
+// the closures' shared environment, and a later allocation's values land where `read` was (a crash calling 1.0)
+class Reader {
+  constructor(bytes) {
+    this.bytes = bytes;
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    this.refs = [];
+    this.at = 1;
+  }
+  u32() {
+    const x = this.view.getUint32(this.at, true);
+    this.at += 4;
     return x;
-  };
-  const text = tag => {
-    const n = u32();
+  }
+  text(tag) {
+    const n = this.u32(), bytes = this.bytes, at = this.at;
     let s = '';
     if (tag === STRING8) {
       for (let i = 0; i < n; i++) s += String.fromCharCode(bytes[at + i]);
-      at += n;
+      this.at = at + n;
     } else {
       for (let i = 0; i < n; i++) s += String.fromCharCode(bytes[at + i * 2] | (bytes[at + i * 2 + 1] << 8));
-      at += n * 2;
+      this.at = at + n * 2;
     }
     return s;
-  };
-  const string = () => text(bytes[at++]);
-  const read = () => {
-    const tag = bytes[at++];
+  }
+  string() {
+    return this.text(this.bytes[this.at++]);
+  }
+  read() {
+    const tag = this.bytes[this.at++];
     switch (tag) {
       case UNDEFINED: return undefined;
       case NULL: return null;
       case TRUE: return true;
       case FALSE: return false;
       case NUMBER: {
-        const x = view.getFloat64(at, true);
-        at += 8;
+        const x = this.view.getFloat64(this.at, true);
+        this.at += 8;
         return x;
       }
       case STRING8:
-      case STRING16: return text(tag);
-      case BIGINT: return BigInt(string());
-      case REF: return refs[u32()];
+      case STRING16: return this.text(tag);
+      case BIGINT: return BigInt(this.string());
+      case REF: return this.refs[this.u32()];
       case BUFFER: {
-        const n = u32();
+        const n = this.u32();
         const buffer = new ArrayBuffer(n);
-        new Uint8Array(buffer).set(bytes.subarray(at, at + n));
-        at += n;
-        refs.push(buffer);
+        new Uint8Array(buffer).set(this.bytes.subarray(this.at, this.at + n));
+        this.at += n;
+        this.refs.push(buffer);
         return buffer;
       }
       case VIEW: {
-        const kind = bytes[at++];
-        const slot = refs.length;
-        refs.push(null);
-        const buffer = read(), offset = u32(), length = u32();
+        const kind = this.bytes[this.at++];
+        const slot = this.refs.length;
+        this.refs.push(null);
+        const buffer = this.read(), offset = this.u32(), length = this.u32();
         const made = new views[kind](buffer, offset, length);
-        refs[slot] = made;
+        this.refs[slot] = made;
         return made;
       }
       case ARRAY: {
-        const n = u32();
+        const n = this.u32();
         const array = new Array(n);
-        refs.push(array);
+        this.refs.push(array);
         for (let i = 0; i < n; i++) {
-          if (bytes[at] === HOLE) at++;
-            else array[i] = read();
+          if (this.bytes[this.at] === HOLE) this.at++;
+            else array[i] = this.read();
         }
         return array;
       }
       case MAP: {
         const map = new Map();
-        refs.push(map);
-        for (let n = u32(); n > 0; n--) {
-          const key = read();
-          map.set(key, read());
+        this.refs.push(map);
+        for (let n = this.u32(); n > 0; n--) {
+          const key = this.read();
+          map.set(key, this.read());
         }
         return map;
       }
       case SET: {
         const set = new Set();
-        refs.push(set);
-        for (let n = u32(); n > 0; n--) set.add(read());
+        this.refs.push(set);
+        for (let n = this.u32(); n > 0; n--) set.add(this.read());
         return set;
       }
       case DATE: {
-        const date = new Date(view.getFloat64(at, true));
-        at += 8;
-        refs.push(date);
+        const date = new Date(this.view.getFloat64(this.at, true));
+        this.at += 8;
+        this.refs.push(date);
         return date;
       }
       case REGEXP: {
-        const slot = refs.length;
-        refs.push(null);
-        const source = string();
-        const made = new RegExp(source, string());
-        refs[slot] = made;
+        const slot = this.refs.length;
+        this.refs.push(null);
+        const source = this.string();
+        const made = new RegExp(source, this.string());
+        this.refs[slot] = made;
         return made;
       }
       case ERROR: {
-        const slot = refs.length;
-        refs.push(null);
-        const name = string(), message = string(), stack = string();
+        const slot = this.refs.length;
+        this.refs.push(null);
+        const name = this.string(), message = this.string(), stack = this.string();
         const error = new Error(message);
         error.name = name;
         if (stack) error.stack = stack;
-        refs[slot] = error;
+        this.refs[slot] = error;
         return error;
       }
       case IMAGEDATA: {
-        const slot = refs.length;
-        refs.push(null);
-        const width = u32(), height = u32();
-        const made = new ImageData(read(), width, height);
-        refs[slot] = made;
+        const slot = this.refs.length;
+        this.refs.push(null);
+        const width = this.u32(), height = this.u32();
+        const made = new ImageData(this.read(), width, height);
+        this.refs[slot] = made;
         return made;
       }
       case OBJECT: {
         const object = {};
-        refs.push(object);
-        for (let n = u32(); n > 0; n--) {
-          const key = string();
-          object[key] = read();
+        this.refs.push(object);
+        for (let n = this.u32(); n > 0; n--) {
+          const key = this.string();
+          object[key] = this.read();
         }
         return object;
       }
       default: throw new Error(`porth: a worker's message has a value of kind ${tag}, which no version of porth writes`);
     }
-  };
-  return read();
-};
+  }
+}
+
+/** The value of a message's bytes, after its kind. */
+export const decodeMessage = bytes => new Reader(bytes).read();
 
 const transferList = options => Array.isArray(options) ? options : options?.transfer ?? [];
 
