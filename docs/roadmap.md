@@ -37,9 +37,15 @@ own script. In that order:
    95 KB stack frame that Windows probed page by page (`___chkstk_ms`, 9 to 10% of the frame); one call after the
    switch now. 4000 three.js meshes 42.3 ms to 35.5 (V8 7.9, 4.5 times). Then every property read's cache hit inline
    (35.5 to 34.3), `===` and an array element store always inline, which a split build had called (34.3 to 31.6).
-   **31.6 ms against V8's 7.9, 4 times, from 5.5.** Next: what is left of property reads (`get_ic`'s misses,
-   `setProgram`'s absent `isXxx` reads), arithmetic on values of unknown type (`multiplyMatrices` 5.5%), and dynamic
-   calls (`porf_thk`, `porf_call1`).
+   Then `o[k]` on an array inline outside loops (a matrix product's 48 element reads and stores had each called the
+   shared dispatch; 31.6 to 28.3), integer keys' strings kept by `ToPropertyKey` (`enabledCapabilities[glConstant]`;
+   28.3 to 27.7), and `<`, `>` on two numbers inline (27.7 to 26.6). **26.6 ms against V8's 7.9, 3.4 times, from
+   5.5.** Profile with `porth build --symbols`: `--debug` passes porffor `-d`, which changes the code (no shared
+   dispatch, names checked on nullish reads). What is left is spread thin: `multiplyMatrices` 8% (the value
+   representation: a type check and NaN-box unpack per element, a type switch per store), property reads about 20%
+   in all (`get_ic` 13% inclusive, the generic `get` 7.5%), `setProgram` 5%, the sort's comparator 4%. Making cache
+   hits cheaper no longer moves the frame (two tries below in `porffor-performance.md`); fewer reads would, which means
+   knowing types: the next step is type feedback or inference that removes checks, not faster checks.
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").

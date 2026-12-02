@@ -104,6 +104,14 @@ where the reads' time goes. Who reads, in that scene's profile: three.js's `setP
 `painterSortStable` 13%, `renderObject` 8%, `projectObject` 6.5%; `setProgram`'s reads are mostly `isXxx` flags a
 mesh or material lacks.
 
+**Tried and dropped, 2026-12-02 (Windows), at 26.6 ms:** a prototype entry whose holder is further up the chain (a
+base class's method, its entry carrying the epoch) served in `get_ic` instead of `get_icSlow`, shaped and dictionary
+holders both: `get_icSlow` 5.6% to 4.3% of the frame, `get_ic` 6.3% to 7.7%, the frame unchanged. Then the first
+prototype entry checked inline at every read site (direct prototype data, data further up while the epoch holds,
+absent keys), `get_ic` called only past it: 26.6 ms to 26.9, a program 20% larger (17.3 MB to 20.8). Most misses in
+that scene are `mesh.updateMatrix`, `mesh.onBeforeRender` (Object3D.prototype, two up), `gl.TRIANGLES`,
+`gl.drawElements` and the like.
+
 **Tried and dropped:** inlining the cache hit for every read and write. The microbenchmark moved from 12.2 to 10.1 ns, and a three.js scene not at all (29.4 to 29.1 ms), for a binary 15% larger. The call is not where the time goes.
 
 What the loop around the reads does, which is the rest of the cost:
