@@ -109,6 +109,50 @@ if (!entry) die('no entry file given');
 if (!fs.existsSync(entry)) die(`cannot find ${entry}`);
 entry = fs.realpathSync(entry);
 
+// an index.html entry: its scripts are the program, in order, and what its markup gives a page (a title, the head's
+// stylesheets, the body's elements) is set by a module that runs before them. The scripts' own imports resolve from
+// where they are, as a bundler resolves them
+const readPage = file => {
+  const html = fs.readFileSync(file, 'utf8').replace(/<!--[\s\S]*?-->/g, ''), dir = path.dirname(file);
+  const attribute = (attrs, name) => new RegExp(`\\b${name}\\s*=\\s*(["'])([^"']*)\\1`, 'i').exec(attrs)?.[2] ?? null;
+  const local = ref => path.resolve(dir, ref.replace(/^\//, '').replace(/[?#].*$/, ''));
+  const scripts = [];
+  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const src = attribute(m[1], 'src'), type = attribute(m[1], 'type');
+    if (type && !/module|javascript|text\/babel/i.test(type)) continue;
+    if (src) {
+      if (!/^[a-z]+:/i.test(src) && fs.existsSync(local(src))) scripts.push({ file: local(src) });
+    } else if (m[2].trim() !== '') scripts.push({ inline: m[2] });
+  }
+  const head = /<head\b[^>]*>([\s\S]*?)<\/head\s*>/i.exec(html)?.[1] ?? '';
+  const sheets = [];
+  for (const m of head.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>|<link\b([^>]*)>/gi)) {
+    if (m[1] !== undefined) sheets.push({ css: m[1], from: file });
+    else if (/\brel\s*=\s*["']?stylesheet/i.test(m[2])) {
+      const href = attribute(m[2], 'href');
+      if (href && !/^[a-z]+:/i.test(href) && fs.existsSync(local(href))) sheets.push({ css: fs.readFileSync(local(href), 'utf8'), from: local(href) });
+    }
+  }
+  const body = /<body\b([^>]*)>([\s\S]*?)(?:<\/body\s*>|$)/i.exec(html);
+  const bodyAttributes = {};
+  for (const m of (body?.[1] ?? '').matchAll(/([\w-]+)\s*=\s*(["'])([^"']*)\2/g)) bodyAttributes[m[1]] = m[3];
+  return {
+    file,
+    title: /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(head)?.[1].trim() ?? null,
+    sheets,
+    body: (body?.[2] ?? '').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ''),
+    bodyAttributes,
+    scripts,
+  };
+};
+const page = /\.html?$/i.test(entry) ? readPage(entry) : null;
+const pageFile = entry;
+if (page) {
+  if (page.scripts.length === 0) die(`${entry} names no script to run`);
+  // the first script's file stands for the entry where one is needed (where packages resolve from, where it runs)
+  entry = page.scripts.find(x => x.file)?.file ?? entry;
+}
+
 const triples = { macos: `${hostArch}-macos`, linux: 'x86_64-linux-gnu', windows: 'x86_64-windows-gnu', ios: 'aarch64-ios.15.0' };
 const triple = triples[options.target] ?? options.target;
 const targetOs = [ 'macos', 'linux', 'windows', 'ios' ].find(x => triple.includes(x)) ?? die(`unsupported target '${options.target}'`);
@@ -125,9 +169,10 @@ if (options.webgpu && !dawnAvailable) die(`no WebGPU for ${dawnTarget} yet`);
 const xrAvailable = targetOs === 'macos' || targetOs === 'windows';
 if (options.xr && !xrAvailable) die(`no WebXR for ${targetOs} yet`);
 
-const name = options.name ?? path.basename(entry).replace(/\.[^.]+$/, '');
+// a page is named after its directory: index.html says nothing
+const name = options.name ?? (page ? path.basename(path.dirname(pageFile)) : path.basename(entry).replace(/\.[^.]+$/, ''));
 const outDir = path.resolve(options.out ?? path.join('dist', options.target));
-const work = path.join(cache, 'build', crypto.createHash('sha1').update(`${entry}\0${triple}`).digest('hex').slice(0, 16));
+const work = path.join(cache, 'build', crypto.createHash('sha1').update(`${pageFile}\0${triple}`).digest('hex').slice(0, 16));
 
 const step = (label, fn) => {
   const start = performance.now();
@@ -145,6 +190,18 @@ const scriptLoaders = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', 
 const importedAssets = path.join(work, 'assets');
 // esbuild names the graph's files relative to this: '/', or the entry's drive on Windows
 const fsRoot = path.parse(entry).root;
+
+// a stylesheet's url()s of files beside it, served from the page's root like imported assets
+const rootUrls = (css, from) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (whole, quote, ref) => {
+  if (/^(data:|[a-z]+:|#|\/)/i.test(ref)) return whole;
+  const asset = path.resolve(path.dirname(from), ref.replace(/[?#].*$/, ''));
+  if (!fs.existsSync(asset)) return whole;
+  const bytes = fs.readFileSync(asset), ext = path.extname(asset);
+  const name = `${path.basename(asset, ext)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${ext}`;
+  fs.mkdirSync(importedAssets, { recursive: true });
+  fs.writeFileSync(path.join(importedAssets, name), bytes);
+  return `url("/assets/${name}")`;
+});
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
 const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'ReadableStreamDefaultReader', 'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream', 'WebAssembly', 'navigator' ];
@@ -167,6 +224,25 @@ const prepare = () => {
 
   // library settings a native build needs, in a module of their own: imports run before any statement beside them
   let start = `import ${JSON.stringify(entry)};\n`;
+  if (page) {
+    // what the markup gave the page, then its scripts in order: an inline one is a module beside the build
+    const prelude = path.join(work, 'page.js');
+    let code = page.title !== null ? `document.title = ${JSON.stringify(page.title)};\n` : '';
+    for (const sheet of page.sheets) code += `{ const style = document.createElement('style'); style.textContent = ${JSON.stringify(rootUrls(sheet.css, sheet.from))}; document.head.appendChild(style); }\n`;
+    for (const [ key, value ] of Object.entries(page.bodyAttributes)) code += `document.body.setAttribute(${JSON.stringify(key)}, ${JSON.stringify(value)});\n`;
+    if (page.body.trim() !== '') code += `document.body.innerHTML = ${JSON.stringify(page.body)};\n`;
+    fs.mkdirSync(work, { recursive: true });
+    fs.writeFileSync(prelude, code);
+    start = `import ${JSON.stringify(prelude)};\n`;
+    page.scripts.forEach((script, i) => {
+      let file = script.file;
+      if (!file) {
+        file = path.join(work, `page-script-${i}.js`);
+        fs.writeFileSync(file, script.inline);
+      }
+      start += `import ${JSON.stringify(file)};\n`;
+    });
+  }
   const nodePaths = [];
   try {
     // pixi: its no-eval build, main-thread image decoding, and functions for uniform parsers given as code
@@ -283,19 +359,9 @@ const prepare = () => {
       if (file.includes('?raw')) code = `export default ${JSON.stringify(css)};\n`;
       else {
         // a stylesheet the page imports is a <style> in its head, as a bundler's dev server makes it, which the overlay
-        // (runtime/overlay.js) lays the page out with. Its url()s of files beside it are served from the page's root,
-        // like imported assets
-        const rooted = css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (whole, quote, ref) => {
-          if (/^(data:|[a-z]+:|#|\/)/i.test(ref)) return whole;
-          const asset = path.resolve(path.dirname(source), ref.replace(/[?#].*$/, ''));
-          if (!fs.existsSync(asset)) return whole;
-          const bytes = fs.readFileSync(asset), ext = path.extname(asset);
-          const name = `${path.basename(asset, ext)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${ext}`;
-          fs.mkdirSync(importedAssets, { recursive: true });
-          fs.writeFileSync(path.join(importedAssets, name), bytes);
-          return `url("/assets/${name}")`;
-        });
-        code = `const style = document.createElement('style');\nstyle.textContent = ${JSON.stringify(rooted)};\ndocument.head.appendChild(style);\n`;
+        // (runtime/overlay.js) lays the page out with
+        const rooted = rootUrls(css, source);
+        code =`const style = document.createElement('style');\nstyle.textContent = ${JSON.stringify(rooted)};\ndocument.head.appendChild(style);\n`;
       }
     } else {
       const loader = scriptLoaders[extension] ?? 'js';

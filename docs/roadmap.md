@@ -69,7 +69,6 @@ The page's elements are drawn over the canvas since 2026-12-01 (litehtml, see th
 - macOS: `--app` builds a signed `.app`, but with no hardened runtime or notarization, and its minimum macOS is the building Mac's version.
 - Windows: the executable is unsigned. An `--icon` built on macOS holds seven sizes, and how sharp the small ones look on Windows is unchecked.
 - Linux builds link and have never been run. iOS ran on one phone: rendering, multi-touch and rotation; audio, networking, storage and backgrounding are unchecked there.
-- No `index.html` entry: what the page's markup provides has to be set by a script imported first.
 - Nothing for a store's requirements: Steam's overlay and input, iOS's launch screen and orientation beyond the defaults, controller glyphs.
 
 ## 9. Device

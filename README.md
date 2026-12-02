@@ -13,6 +13,8 @@ porth run game.ts
 
 The entry is the page's script, unchanged: no porth import, no shims. three.js works (`examples/minecraft`), and so does a pixi.js v8 + `@pixi/3d` + Colyseus game: rendering, HUD text, input, sound, and a live match against a local server.
 
+The entry can be the page itself, `porth build index.html`: its title, its head's stylesheets (`<style>` and local `<link rel=stylesheet>`, their `url()`s served from the page's root) and its body's elements are set by a module that runs first, then its scripts run in order, inline ones too, and the executable is named after its directory.
+
 A Vite-style project builds as it is: TypeScript and JSX, imported images and CSS, `import.meta.env` (`VITE_*` from the environment). Files the page fetches by URL go in with `--assets`:
 
 ```sh
@@ -202,7 +204,6 @@ Where it differs from a browser in ways a page can trip on:
 - Linux builds link but have not been run. On iOS a WebGL2 page, three.js and a pixi.js game with on-screen touch pads run on a phone (rendering, bundled assets and fonts, multi-touch, rotation, safe-area insets through `env()` in `getComputedStyle`); audio, networking and storage were not tried there. On Windows the three.js examples run (rendering, input, the 2d canvas); networking, TLS, audio and bundling were tried on macOS only, and what went in since is listed in [docs/windows-checks.md](docs/windows-checks.md).
 - WebGPU outside macOS: see [WebGPU](#webgpu).
 - A macOS app's hardened runtime and notarization; signing a Windows executable.
-- An `index.html` entry: for now, set what the page's markup provides (`document.title`, ...) in a script imported first, as `examples/minecraft/page.js` does.
 
 ## Writing inline C in `runtime/`
 
