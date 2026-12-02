@@ -56,6 +56,17 @@ own script. In that order:
    against 2.7; `applyMatrix4` 60 against 3.7; `compose` 94 against 5.5): V8 inlines those calls and keeps the
    numbers in registers. Benchmarks on Windows now opt out of power throttling (`PORTH_BENCH`): a covered window ran
    1.6 times slower.
+   Then: a method named like a builtin's (`v.set()`, `v.add()`: Map's, Set's) called at its site on a plain object
+   with the site's own cache, not the shared dispatch's (24.1 to 23.8); `TypedArray.prototype.set` from an array of
+   numbers stored directly (`mat4array.set(elements)`; 23.8 to 23.4); `x.y op= z` reading through a cache
+   (`Vector3` add, multiplyScalar, length 106 ns to 77); `F.prototype` kept per `new` site when it cannot change
+   (`new` of a class 50 ns to 38); four prototype entries a site and a second own word (four layouts 20 ns to 15,
+   `typeof` checks over them 26 to 19); a class's getters called from `get_ic` (29 ns to 22). **The scene: 23.5 to
+   24 ms against V8's 7.9, about 3 times.** Tried and dropped: inlining every `.length` read on a plain object with
+   its site's cache (the scene 3.5% slower), an own hit inline before `+=`'s append path (3% slower), own words
+   mapped by `(shape ^ shape >> 2) & 3` alone (`updateMatrixWorld` 10% slower: kept as the second word).
+   Microbenchmarks move 5 to 10% between runs: a change is kept on the scene measured back to back with the commit
+   before it, two runs each.
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").
