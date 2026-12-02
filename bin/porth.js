@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { buildSync, transformSync } from 'esbuild';
+import { fetchStylesheet } from './remote-sheets.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cache = path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache'), 'porth');
@@ -130,7 +131,8 @@ const readPage = file => {
     if (m[1] !== undefined) sheets.push({ css: m[1], from: file });
     else if (/\brel\s*=\s*["']?stylesheet/i.test(m[2])) {
       const href = attribute(m[2], 'href');
-      if (href && !/^[a-z]+:/i.test(href) && fs.existsSync(local(href))) sheets.push({ css: fs.readFileSync(local(href), 'utf8'), from: local(href) });
+      if (href && /^(https?:)?\/\//i.test(href)) sheets.push({ remote: href });
+      else if (href && !/^[a-z]+:/i.test(href) && fs.existsSync(local(href))) sheets.push({ css: fs.readFileSync(local(href), 'utf8'), from: local(href) });
     }
   }
   const body = /<body\b([^>]*)>([\s\S]*?)(?:<\/body\s*>|$)/i.exec(html);
@@ -146,6 +148,17 @@ const readPage = file => {
   };
 };
 const page = /\.html?$/i.test(entry) ? readPage(entry) : null;
+// the stylesheets it links from elsewhere (a web font's, as fonts.googleapis.com's), fetched with their files into the
+// cache: the build has them as its own. Without a network the page's text falls back to the fonts installed
+for (const sheet of page?.sheets ?? []) {
+  if (!sheet.remote) continue;
+  try {
+    Object.assign(sheet, await fetchStylesheet(sheet.remote, path.join(cache, 'remote')));
+  } catch (err) {
+    console.warn(`porth: ${sheet.remote} not fetched (${err.message}): its fonts fall back to the ones installed`);
+    Object.assign(sheet, { css: '', from: entry });
+  }
+}
 const pageFile = entry;
 if (page) {
   if (page.scripts.length === 0) die(`${entry} names no script to run`);

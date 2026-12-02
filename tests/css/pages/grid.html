@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { margin: 10px; font-family: Arial; font-size: 13px; background: #fff; }
+  .g1 { display: grid; grid-template-columns: 100px 1fr 2fr; gap: 8px; width: 380px; background: #eef; margin-bottom: 10px; }
+  .g1 > * { background: #7ab; color: #fff; padding: 6px; }
+  .g2 { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 40px; gap: 4px; width: 380px; background: #efe; margin-bottom: 10px; }
+  .g2 > * { background: #6a6; color: #fff; }
+  .g2 .span2 { grid-column: span 2; } .g2 .row2 { grid-row: span 2; background: #484; }
+  .center { display: grid; place-items: center; width: 200px; height: 100px; background: #fee; margin-bottom: 10px; }
+  .center span { background: #c66; color: #fff; padding: 4px 10px; }
+  .stack { display: grid; width: 200px; height: 100px; margin-bottom: 10px; }
+  .stack > * { grid-area: 1 / 1; }
+  .stack .back { background: #ccd; } .stack .front { align-self: end; justify-self: end; background: #557; color: #fff; padding: 4px; margin: 6px; }
+  .minmax { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(0, 200px) auto; gap: 6px; width: 380px; background: #ffe; margin-bottom: 10px; }
+  .minmax > * { background: #cc6; padding: 4px; }
+  .areas { display: grid; grid-template-columns: 80px 1fr; grid-template-rows: 30px 1fr 30px; grid-template-areas: "head head" "side main" "foot foot"; width: 360px; height: 200px; gap: 4px; position: absolute; left: 420px; top: 10px; }
+  .areas > * { background: #a6c; color: #fff; padding: 4px; }
+  .areas .h { grid-area: head; } .areas .s { grid-area: side; } .areas .m { grid-area: main; background: #84a; } .areas .f { grid-area: foot; }
+  .cols { display: grid; grid-template-columns: 1fr; gap: 6px; width: 200px; position: absolute; left: 420px; top: 230px; background: #def; padding: 6px; }
+  .cols > * { background: #579; color: #fff; padding: 4px; }
+  .cols .c2 { grid-column: 1; }
+  .auto { display: grid; grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); gap: 4px; width: 360px; position: absolute; left: 420px; top: 380px; }
+  .auto > * { background: #e94; height: 30px; }
+</style>
+</head>
+<body>
+  <div class="g1"><span>100px</span><span>1fr</span><span>2fr</span><span>next row</span><span>b</span><span>c</span></div>
+  <div class="g2"><i class="span2">span 2</i><i class="row2">row 2</i><i>c</i><i>d</i><i>e</i><i>f</i><i>g</i></div>
+  <div class="center"><span>centered</span></div>
+  <div class="stack"><div class="back">back layer</div><div class="front">front</div></div>
+  <div class="minmax"><span>minmax</span><span>second</span><span>auto</span></div>
+  <div class="areas"><div class="h">head</div><div class="s">side</div><div class="m">main</div><div class="f">foot</div></div>
+  <div class="cols"><div>one</div><div class="c2">two</div><div>three</div></div>
+  <div class="auto"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+</body>
+</html>

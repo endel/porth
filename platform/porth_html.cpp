@@ -3,8 +3,10 @@
 // out, paints it, and says which element is under a point. Each element carries data-porth="<id>", the DOM node
 // the runtime knows it by.
 #include <litehtml.h>
+#include <litehtml/css_parser.h>
 #include <litehtml/render_item.h>
 #include <litehtml/el_image.h>
+#include <litehtml/el_text.h>
 #include <plutovg.h>
 #include <SDL3/SDL_timer.h>
 #include <algorithm>
@@ -14,6 +16,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <map>
+#include <tuple>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -39,11 +43,23 @@ namespace {
 
 using litehtml::pixel_t;
 
+// one of text-shadow's shadows: currentColor is the text's
+struct text_shadow {
+  float x = 0, y = 0, blur = 0;
+  litehtml::web_color color;
+  bool current = true;
+};
+
 struct html_font {
   plutovg_font_face_t *face = nullptr;
   float size = 16, ascent = 0, descent = 0, x_height = 0;
   int decoration = 0;
   litehtml::web_color decoration_color;
+  // letter-spacing and text-shadow, which litehtml does not know: an element with either has a copy of the font
+  // litehtml made it with these set (apply_text_styles), and base is that font
+  float spacing = 0;
+  std::vector<text_shadow> shadows;
+  const html_font *base = nullptr;
 };
 
 struct html_image {
@@ -162,6 +178,141 @@ void premultiply_rgba(unsigned char *p, int w, int h) {
   }
 }
 
+// --- @font-face: the page's own fonts, by family, weight and style, each read when text first asks for it
+
+struct font_source {
+  std::string family;  // lower case
+  int weight_low = 400, weight_high = 400;
+  bool italic = false;
+  std::vector<std::string> urls;
+  plutovg_font_face_t *face = nullptr;
+  bool tried = false;
+};
+std::vector<font_source> font_sources;
+
+// a font-weight: a number, normal or bold
+int weight_value(const std::string &value) {
+  const std::string v = lower(trim(value));
+  if (v == "bold" || v == "bolder") return 700;
+  if (v == "normal" || v.empty() || v == "lighter") return 400;
+  const int n = std::atoi(v.c_str());
+  return n > 0 ? n : 400;
+}
+
+// CSS text's declarations, name and value, split where no parentheses or quotes hold the ; (a data: url has one)
+std::vector<std::pair<std::string, std::string>> declarations(const std::string &body) {
+  std::vector<std::pair<std::string, std::string>> out;
+  size_t at = 0;
+  while (at < body.size()) {
+    size_t end = at;
+    int nesting = 0;
+    char quote = 0;
+    for (; end < body.size(); end++) {
+      const char ch = body[end];
+      if (quote) {
+        if (ch == quote) quote = 0;
+      } else if (ch == '"' || ch == '\'') quote = ch;
+      else if (ch == '(') nesting++;
+      else if (ch == ')') nesting--;
+      else if (ch == ';' && nesting <= 0) break;
+    }
+    const std::string part = body.substr(at, end - at);
+    const size_t colon = part.find(':');
+    if (colon != std::string::npos) out.emplace_back(lower(trim(part.substr(0, colon))), trim(part.substr(colon + 1)));
+    at = end + 1;
+  }
+  return out;
+}
+
+std::string unquote(std::string s) {
+  s = trim(s);
+  if (s.size() >= 2 && (s[0] == '"' || s[0] == '\'') && s.back() == s[0]) s = s.substr(1, s.size() - 2);
+  return s;
+}
+
+// the @font-face rules in CSS text, each one registered once. Their urls are read as the page's other files are
+// (a remote one, as fonts.googleapis.com's, is fetched into the build by bin/porth.js); a WOFF or WOFF2 file is
+// passed over for the rule's next source, a TrueType or OpenType one
+void register_font_faces(const std::string &css) {
+  const std::string text = lower(css);
+  for (size_t at = 0; (at = text.find("@font-face", at)) != std::string::npos;) {
+    const size_t open = css.find('{', at), close = open == std::string::npos ? open : css.find('}', open);
+    if (close == std::string::npos) break;
+    at = close + 1;
+    font_source f;
+    for (const auto &[name, value] : declarations(css.substr(open + 1, close - open - 1))) {
+      if (name == "font-family") f.family = lower(unquote(value));
+      else if (name == "font-style") f.italic = lower(value).find("italic") != std::string::npos || lower(value).find("oblique") != std::string::npos;
+      else if (name == "font-weight") {
+        const std::string v = trim(value);
+        const size_t space = v.find_first_of(" \t");
+        f.weight_low = weight_value(v.substr(0, space));
+        f.weight_high = space == std::string::npos ? f.weight_low : weight_value(v.substr(space));
+      } else if (name == "src") {
+        const std::string low = lower(value);
+        for (size_t u = 0; (u = low.find("url(", u)) != std::string::npos;) {
+          const size_t end = value.find(')', u);
+          if (end == std::string::npos) break;
+          std::string url = unquote(value.substr(u + 4, end - u - 4));
+          const size_t next = low.find("url(", end);
+          const std::string rest = low.substr(end, next == std::string::npos ? std::string::npos : next - end);
+          if (rest.find("woff") == std::string::npos && !url.empty()) f.urls.push_back(url);
+          u = end;
+        }
+      }
+    }
+    if (f.family.empty() || f.urls.empty()) continue;
+    const bool known = std::any_of(font_sources.begin(), font_sources.end(), [&](const font_source &o) {
+      return o.family == f.family && o.weight_low == f.weight_low && o.weight_high == f.weight_high && o.italic == f.italic && o.urls == f.urls;
+    });
+    if (!known) font_sources.push_back(f);
+  }
+}
+
+plutovg_font_face_t *load_font_source(font_source &f) {
+  if (f.tried) return f.face;
+  f.tried = true;
+  for (const auto &url : f.urls) {
+    std::string bytes;
+    if (!read_url(url, bytes) || bytes.size() < 12) continue;
+    if (bytes.compare(0, 4, "wOFF") == 0 || bytes.compare(0, 4, "wOF2") == 0) continue;
+    void *copy = std::malloc(bytes.size());
+    if (!copy) continue;
+    std::memcpy(copy, bytes.data(), bytes.size());
+    // plutovg frees the copy with the face, or at once when it cannot read it
+    f.face = plutovg_font_face_load_from_data(copy, (unsigned)bytes.size(), 0, std::free, copy);
+    if (f.face) break;
+  }
+  if (!f.face && getenv("PORTH_DEBUG")) fprintf(stderr, "porth: no font read for @font-face %s\n", f.family.c_str());
+  return f.face;
+}
+
+// how far a face of weights low to high is from the weight asked for, the way CSS chooses: heavier first above 500,
+// lighter first below 400, and from 400 to 500 up to 500, then lighter, then heavier
+int weight_distance(int want, int low, int high) {
+  if (want >= low && want <= high) return 0;
+  const int near = want < low ? low : high;
+  if (want > 500) return near > want ? near - want : 1000 + want - near;
+  if (want < 400) return near < want ? want - near : 1000 + near - want;
+  if (near > want && near <= 500) return near - want;
+  return near < want ? 500 + want - near : 1000 + near - want;
+}
+
+// the page's face for a family (lower case) nearest the weight and style, or null when it has none that reads
+plutovg_font_face_t *page_font(const std::string &family, int weight, bool italic) {
+  for (;;) {
+    font_source *best = nullptr;
+    int best_score = 0;
+    for (auto &f : font_sources) {
+      if (f.family != family || (f.tried && !f.face)) continue;
+      const int score = (f.italic != italic ? 10000 : 0) + weight_distance(weight, f.weight_low, f.weight_high);
+      if (!best || score < best_score) best = &f, best_score = score;
+    }
+    if (!best) return nullptr;
+    if (auto *face = load_font_source(*best)) return face;
+  }
+}
+
 // CSS litehtml does not know, rewritten before it reads a page or a stylesheet (below)
 std::string prepare_css(const std::string &text);
 
@@ -240,6 +391,94 @@ class container : public litehtml::document_container {
     plutovg_canvas_set_rgba(c, col.red / 255.f, col.green / 255.f, col.blue / 255.f, col.alpha / 255.f * a * alpha);
   }
 
+  // three box blurs of a w x h coverage map in place, as near a Gaussian of deviation sigma as box blurs come (the
+  // widths of "boxes for Gauss")
+  static void blur_coverage(std::vector<uint8_t> &map, int w, int h, float sigma) {
+    const int n = 3;
+    const float ideal = std::sqrt(12 * sigma * sigma / n + 1);
+    int low = (int)ideal;
+    if (low % 2 == 0) low--;
+    const int high = low + 2;
+    const int lows = (int)std::round((12 * sigma * sigma - n * low * low - 4 * n * low - 3 * n) / (-4.f * low - 4));
+    std::vector<uint8_t> line(std::max(w, h));
+    for (int pass = 0; pass < n; pass++) {
+      const int r = ((pass < lows ? low : high) - 1) / 2, width = 2 * r + 1;
+      if (r <= 0) continue;
+      // across each row, then down each column: a running sum, nothing outside
+      for (int dir = 0; dir < 2; dir++) {
+        const int lines = dir == 0 ? h : w, length = dir == 0 ? w : h, step = dir == 0 ? 1 : w;
+        for (int l = 0; l < lines; l++) {
+          uint8_t *p = map.data() + (dir == 0 ? (size_t)l * w : (size_t)l);
+          for (int i = 0; i < length; i++) line[i] = p[(size_t)i * step];
+          int sum = 0;
+          for (int i = 0; i < r && i < length; i++) sum += line[i];
+          for (int i = 0; i < length; i++) {
+            if (i + r < length) sum += line[i + r];
+            if (i - r - 1 >= 0) sum -= line[i - r - 1];
+            p[(size_t)i * step] = (uint8_t)((sum + width / 2) / width);
+          }
+        }
+      }
+    }
+  }
+
+  // a shape blurred as a browser blurs a shadow (blur is the CSS blur radius: a Gaussian of half that), painted in col.
+  // add_shape adds the shape, in page coordinates, to a canvas's path; bounds is around it. The blur is made at the
+  // canvas's own scale, in a surface of its own, and drawn as an image
+  template <typename Shape>
+  void paint_blurred(plutovg_canvas_t *c, const litehtml::position &bounds, float blur, const litehtml::web_color &col, plutovg_fill_rule_t rule, Shape add_shape) {
+    plutovg_matrix_t m;
+    plutovg_canvas_get_matrix(c, &m);
+    const float k = std::max(0.01f, std::sqrt(std::fabs(m.a * m.d - m.b * m.c))), sigma = blur / 2 * k;
+    if (sigma < 0.5f) {
+      plutovg_canvas_new_path(c);
+      add_shape(c);
+      plutovg_canvas_set_fill_rule(c, rule);
+      color(c, col);
+      plutovg_canvas_fill(c);
+      plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_NON_ZERO);
+      return;
+    }
+    const int pad = (int)std::ceil(sigma * 3) + 1;
+    const int w = (int)std::ceil((float)bounds.width * k) + 2 * pad, h = (int)std::ceil((float)bounds.height * k) + 2 * pad;
+    if (w <= 0 || h <= 0 || (int64_t)w * h > 16 * 1024 * 1024) return;
+    plutovg_surface_t *s = plutovg_surface_create(w, h);
+    if (!s) return;
+    plutovg_canvas_t *t = plutovg_canvas_create(s);
+    plutovg_canvas_translate(t, (float)pad, (float)pad);
+    plutovg_canvas_scale(t, k, k);
+    plutovg_canvas_translate(t, -(float)bounds.x, -(float)bounds.y);
+    plutovg_canvas_set_rgba(t, 0, 0, 0, 1);
+    plutovg_canvas_new_path(t);
+    add_shape(t);
+    plutovg_canvas_set_fill_rule(t, rule);
+    plutovg_canvas_fill(t);
+    plutovg_canvas_destroy(t);
+    // the coverage (alpha, the top byte of each premultiplied ARGB pixel), blurred, then tinted
+    unsigned char *data = plutovg_surface_get_data(s);
+    const int stride = plutovg_surface_get_stride(s);
+    std::vector<uint8_t> map((size_t)w * h);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) map[(size_t)y * w + x] = (uint8_t)(*(uint32_t *)(data + (size_t)y * stride + x * 4) >> 24);
+    blur_coverage(map, w, h, sigma);
+    const float a = col.alpha / 255.f * alpha;
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        const float cover = map[(size_t)y * w + x] * a;
+        const uint32_t pa = (uint32_t)(cover + 0.5f), pr = (uint32_t)(col.red * cover / 255 + 0.5f), pg = (uint32_t)(col.green * cover / 255 + 0.5f), pb = (uint32_t)(col.blue * cover / 255 + 0.5f);
+        *(uint32_t *)(data + (size_t)y * stride + x * 4) = (pa << 24) | (pr << 16) | (pg << 8) | pb;
+      }
+    }
+    plutovg_matrix_t tm;
+    plutovg_matrix_init_translate(&tm, (float)bounds.x, (float)bounds.y);
+    plutovg_matrix_scale(&tm, 1 / k, 1 / k);
+    plutovg_matrix_translate(&tm, -(float)pad, -(float)pad);
+    plutovg_canvas_set_texture(c, s, PLUTOVG_TEXTURE_TYPE_PLAIN, 1, &tm);
+    plutovg_canvas_new_path(c);
+    plutovg_canvas_rect(c, (float)bounds.x - pad / k, (float)bounds.y - pad / k, w / k, h / k);
+    plutovg_canvas_fill(c);
+    plutovg_surface_destroy(s);
+  }
+
   // a rounded rectangle added to the current path
   static void add_rounded(plutovg_canvas_t *c, float x, float y, float w, float h, const litehtml::border_radiuses &r) {
     if (w <= 0 || h <= 0) return;
@@ -283,37 +522,72 @@ class container : public litehtml::document_container {
 
   // --- fonts
 
-  plutovg_font_face_t *pick_face(const std::string &families, bool bold, bool italic) {
+  // a system font's face nearest a weight: its regular or bold face, or one its name gives the weight of ("Segoe UI
+  // Black" is 900, "Segoe UI Semibold" 600: Windows names a family's other weights so), tried as CSS picks weights
+  static plutovg_font_face_t *system_face(plutovg_font_face_cache_t *cache, const std::string &name, int weight, bool italic) {
+    struct named { int weight; const char *suffix; };
+    static const named weights[] = { { 400, nullptr }, { 700, nullptr }, { 900, "Black" }, { 900, "Heavy" }, { 800, "ExtraBold" }, { 800, "Extra Bold" },
+      { 600, "Semibold" }, { 600, "SemiBold" }, { 600, "DemiBold" }, { 500, "Medium" }, { 350, "Semilight" }, { 300, "Light" }, { 200, "ExtraLight" },
+      { 200, "Extra Light" }, { 100, "Thin" } };
+    if (weight == 400 || weight == 700) return plutovg_font_face_cache_get(cache, name.c_str(), weight == 700, italic);
+    std::vector<named> order(std::begin(weights), std::end(weights));
+    std::stable_sort(order.begin(), order.end(), [&](const named &a, const named &b) {
+      return weight_distance(weight, a.weight, a.weight) < weight_distance(weight, b.weight, b.weight);
+    });
+    for (const auto &w : order) {
+      plutovg_font_face_t *face = w.suffix ? plutovg_font_face_cache_get(cache, (name + " " + w.suffix).c_str(), false, italic)
+                                           : plutovg_font_face_cache_get(cache, name.c_str(), w.weight == 700, italic);
+      if (face) return face;
+    }
+    return nullptr;
+  }
+
+  // the face for a font-family list at a weight and style: the page's own (@font-face) before an installed font of
+  // the name, and the generic families as a browser has them on Windows (system-ui is Segoe UI, cursive Comic Sans)
+  plutovg_font_face_t *pick_face(const std::string &families, int weight, bool italic) {
     plutovg_font_face_cache_t *cache = porth_canvas_fonts();
     auto try_list = [&](const char *const *names, size_t n) -> plutovg_font_face_t * {
-      for (size_t i = 0; i < n; i++) if (auto *f = plutovg_font_face_cache_get(cache, names[i], bold, italic)) return f;
+      for (size_t i = 0; i < n; i++) if (auto *f = system_face(cache, names[i], weight, italic)) return f;
       return nullptr;
     };
+    static const char *const system_ui[] = { "Segoe UI", "Helvetica Neue", "Roboto", "Ubuntu", "Cantarell", "Noto Sans", "Arial" };
+    static const char *const cursive[] = { "Comic Sans MS", "Comic Neue", "Chalkboard", "URW Chancery L" };
+    static const char *const fantasy[] = { "Impact", "Papyrus", "Luminari" };
     size_t start = 0;
     while (start <= families.size()) {
       size_t comma = families.find(',', start);
       if (comma == std::string::npos) comma = families.size();
-      const std::string name = trim(families.substr(start, comma - start)), key = lower(name);
+      const std::string name = unquote(families.substr(start, comma - start)), key = lower(name);
       plutovg_font_face_t *face = nullptr;
       if (key == "serif") face = try_list(serif, std::size(serif));
-      else if (key == "monospace") face = try_list(mono, std::size(mono));
-      else if (key == "sans-serif" || key == "system-ui" || key == "ui-sans-serif" || key == "-apple-system") face = try_list(porth_canvas_fallbacks, porth_canvas_fallback_count);
-      else if (!name.empty()) face = plutovg_font_face_cache_get(cache, name.c_str(), bold, italic);
+      else if (key == "monospace" || key == "ui-monospace") face = try_list(mono, std::size(mono));
+      else if (key == "sans-serif" || key == "ui-sans-serif") face = try_list(porth_canvas_fallbacks, porth_canvas_fallback_count);
+      else if (key == "system-ui" || key == "-apple-system" || key == "blinkmacsystemfont") face = try_list(system_ui, std::size(system_ui));
+      else if (key == "cursive") face = try_list(cursive, std::size(cursive));
+      else if (key == "fantasy") face = try_list(fantasy, std::size(fantasy));
+      else if (!name.empty()) {
+        face = page_font(key, weight, italic);
+        if (!face) face = system_face(cache, name, weight, italic);
+      }
       if (face) return face;
       start = comma + 1;
     }
     if (auto *f = try_list(porth_canvas_fallbacks, porth_canvas_fallback_count)) return f;
-    return bold || italic ? pick_face(families, false, false) : nullptr;
+    return weight != 400 || italic ? pick_face(families, 400, false) : nullptr;
   }
 
   litehtml::uint_ptr create_font(const litehtml::font_description &d, const litehtml::document *, litehtml::font_metrics *fm) override {
     auto *f = new html_font;
     f->size = d.size;
-    f->face = pick_face(d.family, d.weight >= 600, d.style == litehtml::font_style_italic);
+    f->face = pick_face(d.family, d.weight, d.style == litehtml::font_style_italic);
     f->decoration = d.decoration_line;
     f->decoration_color = d.decoration_color;
     float ascent = f->size * 0.8f, descent = -f->size * 0.2f, gap = 0;
     if (f->face) plutovg_font_face_get_metrics(f->face, f->size, &ascent, &descent, &gap, nullptr);
+    // whole pixels each, as a browser rounds them: a line of 16px Arial is 14 + 3 + 1 = 18px high, not 18.4
+    ascent = std::round(ascent);
+    descent = std::round(descent);
+    gap = std::round(gap);
     f->ascent = ascent;
     f->descent = -descent;
     float x_height = f->size * 0.5f, zero = f->size * 0.5f;
@@ -342,10 +616,37 @@ class container : public litehtml::document_container {
 
   void delete_font(litehtml::uint_ptr font) override { delete (html_font *)font; }
 
+  // the text's characters, one at a time (UTF-8), for letter-spacing
+  static size_t next_char(const char *text, size_t at) {
+    at++;
+    while (text[at] && ((unsigned char)text[at] & 0xc0) == 0x80) at++;
+    return at;
+  }
+  static size_t char_count(const char *text) {
+    size_t n = 0;
+    for (size_t at = 0; text[at]; at = next_char(text, at)) n++;
+    return n;
+  }
+
   pixel_t text_width(const char *text, litehtml::uint_ptr font) override {
     auto *f = (html_font *)font;
     if (!f || !f->face) return std::strlen(text) * (f ? f->size * 0.5f : 8);
-    return plutovg_font_face_text_extents(f->face, f->size, text, -1, PLUTOVG_TEXT_ENCODING_UTF8, nullptr);
+    const float width = plutovg_font_face_text_extents(f->face, f->size, text, -1, PLUTOVG_TEXT_ENCODING_UTF8, nullptr);
+    return f->spacing != 0 ? width + f->spacing * char_count(text) : width;
+  }
+
+  // the text's glyphs added to a canvas's path, with the font's letter-spacing after each character: its advance
+  static float add_text(plutovg_canvas_t *c, const html_font *f, const char *text, float x, float baseline) {
+    plutovg_canvas_set_font_face(c, f->face);
+    plutovg_canvas_set_font_size(c, f->size);
+    if (f->spacing == 0) return plutovg_canvas_add_text(c, text, -1, PLUTOVG_TEXT_ENCODING_UTF8, x, baseline);
+    float at = x;
+    for (size_t i = 0; text[i];) {
+      const size_t next = next_char(text, i);
+      at += plutovg_canvas_add_text(c, text + i, (int)(next - i), PLUTOVG_TEXT_ENCODING_UTF8, at, baseline) + f->spacing;
+      i = next;
+    }
+    return at - x;
   }
 
   void draw_text(litehtml::uint_ptr, const char *text, litehtml::uint_ptr font, litehtml::web_color col, const litehtml::position &pos, const litehtml::clipping *clip) override {
@@ -355,12 +656,19 @@ class container : public litehtml::document_container {
     if (!c) return;
     plutovg_canvas_save(c);
     apply_clip(c, clip);
-    plutovg_canvas_set_font_face(c, f->face);
-    plutovg_canvas_set_font_size(c, f->size);
-    color(c, col);
     const float baseline = pos.y + f->ascent;
+    // the shadows under the text, the first one on top
+    for (auto shadow = f->shadows.rbegin(); shadow != f->shadows.rend(); ++shadow) {
+      const litehtml::web_color tint = shadow->current ? col : shadow->color;
+      if (tint.alpha == 0) continue;
+      const float x = pos.x + shadow->x, y = baseline + shadow->y, reach = f->size;
+      const litehtml::position bounds(x - reach, pos.y + shadow->y - reach, pos.width + 2 * reach, f->ascent + f->descent + 2 * reach);
+      paint_blurred(c, bounds, shadow->blur, tint, PLUTOVG_FILL_RULE_NON_ZERO, [&](plutovg_canvas_t *t) { add_text(t, f, text, x, y); });
+    }
+    color(c, col);
     plutovg_canvas_new_path(c);
-    const float advance = plutovg_canvas_fill_text(c, text, -1, PLUTOVG_TEXT_ENCODING_UTF8, pos.x, baseline);
+    const float advance = add_text(c, f, text, pos.x, baseline);
+    plutovg_canvas_fill(c);
     if (f->decoration) {
       const float thick = std::max(1.f, f->size / 14);
       if (!f->decoration_color.is_current_color) color(c, f->decoration_color);
@@ -373,7 +681,8 @@ class container : public litehtml::document_container {
 
   pixel_t pt_to_px(float pt) const override { return pt * 96 / 72; }
   pixel_t get_default_font_size() const override { return 16; }
-  const char *get_default_font_name() const override { return "sans-serif"; }
+  // a browser's standard font, for a page that names none
+  const char *get_default_font_name() const override { return "serif"; }
 
   // --- images
 
@@ -547,6 +856,9 @@ class container : public litehtml::document_container {
     for (const auto &p : g.color_points) {
       plutovg_gradient_stop_t s;
       s.offset = p.offset;
+      // a stop at the offset of the one before it (a hard edge, red 25%, blue 25%) a hair after it: plutovg skips the
+      // pair and goes on from the first one's colour, not the second's
+      if (!out.empty() && s.offset <= out.back().offset) s.offset = out.back().offset + 1e-5f;
       s.color = { p.color.red / 255.f, p.color.green / 255.f, p.color.blue / 255.f, p.color.alpha / 255.f * alpha };
       out.push_back(s);
     }
@@ -561,9 +873,8 @@ class container : public litehtml::document_container {
     plutovg_canvas_save(c);
     apply_clip(c, clip);
     clip_layer(c, layer);
-    // the points are relative to the layer's origin box
-    const float ox = layer.origin_box.x, oy = layer.origin_box.y;
-    plutovg_canvas_set_linear_gradient(c, ox + g.start.x, oy + g.start.y, ox + g.end.x, oy + g.end.y, PLUTOVG_SPREAD_METHOD_PAD, s.data(), (int)s.size(), nullptr);
+    // the points are in the page, as litehtml placed the layer's origin box
+    plutovg_canvas_set_linear_gradient(c, g.start.x, g.start.y, g.end.x, g.end.y, PLUTOVG_SPREAD_METHOD_PAD, s.data(), (int)s.size(), nullptr);
     plutovg_canvas_paint(c);
     plutovg_canvas_restore(c);
   }
@@ -576,7 +887,7 @@ class container : public litehtml::document_container {
     plutovg_canvas_save(c);
     apply_clip(c, clip);
     clip_layer(c, layer);
-    const float cx = layer.origin_box.x + g.position.x, cy = layer.origin_box.y + g.position.y;
+    const float cx = g.position.x, cy = g.position.y;
     // an ellipse: a circle of the x radius, its y scaled about the centre
     plutovg_matrix_t m;
     plutovg_matrix_init_translate(&m, cx, cy);
@@ -661,7 +972,7 @@ class container : public litehtml::document_container {
     plutovg_canvas_restore(c);
   }
 
-  // a blurred shadow, as rings of the shape at falling alpha: no blur filter in plutovg
+  // a shadow, blurred as a browser blurs one (paint_blurred): outside the box for an outer one, inside for inset
   void draw_box_shadow(litehtml::uint_ptr, const litehtml::position &box, const litehtml::border_radiuses &radius, const litehtml::shadow_paint &s, const litehtml::clipping *clip) override {
     if (s.color.alpha == 0) return;
     plutovg_canvas_t *c = cv();
@@ -669,38 +980,36 @@ class container : public litehtml::document_container {
     plutovg_canvas_save(c);
     apply_clip(c, clip);
     const float blur = std::max(0.f, (float)s.blur), spread = s.spread;
-    const int steps = blur > 0 ? std::min(12, std::max(3, (int)(blur / 2))) : 1;
-    auto grown = [&](float by) {
+    // the box grown (or, below 0, shrunk) by d, its corners with it
+    auto grown = [&](float d) {
       litehtml::border_radiuses r = radius;
-      r += litehtml::margins{ by, by, by, by };
+      r += litehtml::margins{ d, d, d, d };
       return r;
     };
     if (!s.inset) {
-      // only outside the box
       plutovg_canvas_new_path(c);
       plutovg_canvas_rect(c, -1e5f, -1e5f, 2e5f, 2e5f);
       add_rounded(c, box.x, box.y, box.width, box.height, radius);
       plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_EVEN_ODD);
       plutovg_canvas_clip(c);
       plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_NON_ZERO);
-      for (int i = 0; i < steps; i++) {
-        const float by = spread + blur * (1 - (float)i / steps) - blur / 2;
-        rounded(c, box.x + s.x - by, box.y + s.y - by, box.width + 2 * by, box.height + 2 * by, grown(by));
-        color(c, s.color, 1.f / steps);
-        plutovg_canvas_fill(c);
+      const litehtml::position shape(box.x + s.x - spread, box.y + s.y - spread, box.width + 2 * spread, box.height + 2 * spread);
+      if ((float)shape.width > 0 && (float)shape.height > 0) {
+        const auto corners = grown(spread);
+        paint_blurred(c, shape, blur, s.color, PLUTOVG_FILL_RULE_NON_ZERO, [&](plutovg_canvas_t *t) { add_rounded(t, shape.x, shape.y, shape.width, shape.height, corners); });
       }
     } else {
       rounded(c, box, radius);
       plutovg_canvas_clip(c);
-      for (int i = 0; i < steps; i++) {
-        const float by = spread + blur * (float)i / steps;
-        plutovg_canvas_new_path(c);
-        plutovg_canvas_rect(c, box.x - 1e4f, box.y - 1e4f, box.width + 2e4f, box.height + 2e4f);
-        add_rounded(c, box.x + s.x + by, box.y + s.y + by, box.width - 2 * by, box.height - 2 * by, grown(-by));
-        plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_EVEN_ODD);
-        color(c, s.color, 1.f / steps);
-        plutovg_canvas_fill(c);
-      }
+      // everything outside the box shrunk by the spread (and moved by the offset), as far out as the blur reaches in
+      const float reach = blur * 1.5f + std::fabs((float)s.x) + std::fabs((float)s.y) + 2;
+      const litehtml::position outer(box.x - reach, box.y - reach, box.width + 2 * reach, box.height + 2 * reach);
+      const float hole_w = box.width - 2 * spread, hole_h = box.height - 2 * spread;
+      const auto corners = grown(-spread);
+      paint_blurred(c, outer, blur, s.color, PLUTOVG_FILL_RULE_EVEN_ODD, [&](plutovg_canvas_t *t) {
+        plutovg_canvas_rect(t, outer.x, outer.y, outer.width, outer.height);
+        if (hole_w > 0 && hole_h > 0) add_rounded(t, box.x + s.x + spread, box.y + s.y + spread, hole_w, hole_h, corners);
+      });
     }
     plutovg_canvas_restore(c);
   }
@@ -883,10 +1192,56 @@ std::string resolve_env(const std::string &text) {
 // More CSS litehtml does not know, whose declarations are renamed to custom properties (--porth-<name>), which litehtml
 // keeps, var() and all, for porth to apply: aspect-ratio after layout (fit_ratios), transform and transform-origin as
 // the page is painted (push_mask)
-const char *const renamed[] = { "aspect-ratio", "transform-origin", "transform" };
+const char *const renamed[] = { "aspect-ratio", "transform-origin", "transform", "translate", "rotate", "scale", "letter-spacing", "text-shadow" };
 const char *const ratio_property = "--porth-aspect-ratio";
 const char *const transform_property = "--porth-transform";
 const char *const origin_property = "--porth-transform-origin";
+// inherited, as custom properties are: the text of an element with either is drawn with a copy of its font that has
+// them (apply_text_styles)
+const char *const spacing_property = "--porth-letter-spacing";
+const char *const shadow_property = "--porth-text-shadow";
+// the transform properties of their own, applied before transform, in this order
+const char *const own_transforms[] = { "--porth-translate", "--porth-rotate", "--porth-scale" };
+
+// shorthands litehtml does not expand, written as their two properties: place-items: center is align-items: center;
+// justify-items: center
+const char *const place_shorthands[] = { "place-items", "place-self", "place-content" };
+
+// a declaration's value from at, to the ; or } that ends it (not one in parentheses or quotes)
+size_t value_end(const std::string &css, size_t at) {
+  int nesting = 0;
+  char quote = 0;
+  for (; at < css.size(); at++) {
+    const char ch = css[at];
+    if (quote) {
+      if (ch == quote) quote = 0;
+    } else if (ch == '"' || ch == '\'') quote = ch;
+    else if (ch == '(') nesting++;
+    else if (ch == ')') nesting--;
+    else if (nesting <= 0 && (ch == ';' || ch == '}')) break;
+  }
+  return at;
+}
+
+// place-items: a b as align-items: a; justify-items: b (b is a when there is one value, or a var() names them both)
+std::string expand_place(const std::string &name, const std::string &value) {
+  std::string v = trim(value), important;
+  const size_t bang = v.find("!important");
+  if (bang != std::string::npos) {
+    important = " !important";
+    v = trim(v.substr(0, bang));
+  }
+  std::string first = v, second = v;
+  if (v.find('(') == std::string::npos) {
+    const size_t space = v.find_first_of(" \t\n");
+    if (space != std::string::npos) {
+      first = trim(v.substr(0, space));
+      second = trim(v.substr(space));
+    }
+  }
+  const std::string kind = name.substr(6);
+  return "align-" + kind + ": " + first + important + "; justify-" + kind + ": " + second + important;
+}
 
 // in CSS text, only a name that starts a declaration (after {, ; or the start) and is followed by a colon: a media
 // query's (aspect-ratio: 16/9), text-transform or a selector are left alone
@@ -902,12 +1257,15 @@ std::string rename_properties(const std::string &css) {
       size_t colon = end;
       while (colon < css.size() && std::isspace((unsigned char)css[colon])) colon++;
       if (colon < css.size() && css[colon] == ':') {
-        for (const char *name : renamed) {
-          if (css.compare(i, end - i, name) == 0 && std::strlen(name) == end - i) {
-            out += "--porth-";
-            break;
-          }
+        const std::string name = css.substr(i, end - i);
+        if (std::find(std::begin(place_shorthands), std::end(place_shorthands), name) != std::end(place_shorthands)) {
+          const size_t stop = value_end(css, colon + 1);
+          out += expand_place(name, css.substr(colon + 1, stop - colon - 1));
+          i = stop;
+          start = false;
+          continue;
         }
+        if (std::find(std::begin(renamed), std::end(renamed), name) != std::end(renamed)) out += "--porth-";
       }
       out.append(css, i, end - i);
       i = end;
@@ -927,6 +1285,7 @@ std::string rename_properties(const std::string &css) {
 std::string rename_in_page(const std::string &html) {
   bool any = false;
   for (const char *name : renamed) any = any || html.find(name) != std::string::npos;
+  any = any || html.find("place-") != std::string::npos;
   if (!any) return html;
   std::string out;
   out.reserve(html.size() + 256);
@@ -953,12 +1312,26 @@ std::string rename_in_page(const std::string &html) {
   return out;
 }
 
-std::string prepare_css(const std::string &text) { return rename_properties(resolve_env(text)); }
-std::string prepare_page(const std::string &html) { return rename_in_page(resolve_env(html)); }
+// a stylesheet or a page, ready for litehtml: its @font-face rules registered first, for the fonts it makes as it
+// reads them
+std::string prepare_css(const std::string &text) {
+  register_font_faces(text);
+  return rename_properties(resolve_env(text));
+}
+std::string prepare_page(const std::string &html) {
+  if (html.find("@font-face") != std::string::npos) register_font_faces(html);
+  return rename_in_page(resolve_env(html));
+}
 
-// every element's own values, so that they are not inherited, as the properties are not
+// every element's own values, so that they are not inherited, as the properties are not; and where litehtml's
+// defaults are not a browser's: form controls in the small control font (Chrome's 13.33px Arial), small and big text
 const std::string page_master_css = std::string(litehtml::master_css) + "\n* { " + ratio_property + ": none; " + transform_property +
-  ": none; " + origin_property + ": 50% 50%; }\n";
+  ": none; " + origin_property + ": 50% 50%; " + own_transforms[0] + ": none; " + own_transforms[1] + ": none; " + own_transforms[2] + ": none; }\n" +
+  "input, textarea, select, button { font: 13.3333px Arial, sans-serif; --porth-letter-spacing: normal; --porth-text-shadow: none; }\n"
+  "button, input[type=\"button\"], input[type=\"submit\"], input[type=\"reset\"] { padding: 1px 6px; border-radius: 2px; background-color: #efefef; }\n"
+  "input, input[type=\"text\"], input[type=\"password\"], input[type=\"search\"], input[type=\"number\"] { padding: 1px 2px; border-radius: 2px; }\n"
+  "input[type=\"checkbox\"], input[type=\"radio\"] { margin: 3px 3px 3px 4px; }\n"
+  "small { font-size: smaller; }\nbig { font-size: larger; }\nhr { color: gray; }\n";
 
 // a custom property's text with the var()s in it replaced: the element's values (custom properties inherit), or the
 // fallbacks
@@ -1204,9 +1577,25 @@ void collect_boxes(const litehtml::element::ptr &el) {
       if (ratio > 0) ratio_boxes.push_back({ el, ratio, el->css().get_width(), el->css().get_height() });
     }
     int index = -1;
+    // translate, rotate and scale, then transform: one transform list
+    std::string value;
+    static const litehtml::string_id own_keys[] = { litehtml::_id(own_transforms[0]), litehtml::_id(own_transforms[1]), litehtml::_id(own_transforms[2]) };
+    static const char *const own_names[] = { "translate", "rotate", "scale" };
+    for (int k = 0; k < 3; k++) {
+      if (!tag->get_custom_property(own_keys[k], tokens)) continue;
+      const std::string own = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
+      if (own.empty() || lower(own) == "none") continue;
+      // rotate: an angle (an axis before it, x y z or a vector, is a rotation out of the plane, left out but for z)
+      if (k == 1 && (std::isalpha((unsigned char)own[0]) && lower(own.substr(0, 1)) != "z")) continue;
+      value += std::string(own_names[k]) + "(" + (k == 1 && std::isalpha((unsigned char)own[0]) ? trim(own.substr(1)) : own) + ") ";
+    }
     if (tag->get_custom_property(transform_key, tokens)) {
-      const std::string value = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
-      if (!value.empty() && lower(value) != "none") {
+      const std::string own = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
+      if (!own.empty() && lower(own) != "none") value += own;
+    }
+    value = trim(value);
+    {
+      if (!value.empty()) {
         std::string origin = "50% 50%";
         if (tag->get_custom_property(origin_key, tokens)) origin = resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true));
         index = (int)transform_boxes.size();
@@ -1345,12 +1734,104 @@ void layout() {
 }
 
 // the ratios and transforms collected again from the styles as they are now
+// text-shadow's shadows: each one's offsets, blur and colour (currentColor when it names none)
+std::vector<text_shadow> parse_text_shadows(const std::string &value, float font) {
+  std::vector<text_shadow> out;
+  if (value.empty() || lower(value) == "none") return out;
+  text_shadow shadow;
+  int lengths = 0;
+  const auto finish = [&] {
+    if (lengths >= 2) out.push_back(shadow);
+    shadow = text_shadow();
+    lengths = 0;
+  };
+  for (const auto &t : litehtml::normalize(value, litehtml::f_componentize | litehtml::f_remove_whitespace)) {
+    if (t.type == litehtml::COMMA) {
+      finish();
+      continue;
+    }
+    if (t.type == litehtml::NUMBER || t.type == litehtml::DIMENSION) {
+      const float v = t.type == litehtml::NUMBER ? t.n.number : transform_length(std::to_string(t.n.number) + t.unit(), 0, font);
+      if (lengths == 0) shadow.x = v;
+      else if (lengths == 1) shadow.y = v;
+      else if (lengths == 2) shadow.blur = v;
+      lengths++;
+      continue;
+    }
+    litehtml::web_color col;
+    if (litehtml::parse_color(t, col, page)) {
+      shadow.color = col;
+      shadow.current = col.is_current_color;
+    }
+  }
+  finish();
+  return out;
+}
+
+// what an element's text inherits: letter-spacing and text-shadow as written, and worked out where they were (an em
+// is the font size of the element that set it, as a browser computes it there)
+struct text_style {
+  std::string spacing_text, shadow_text;
+  float spacing = 0;
+  std::vector<text_shadow> shadows;
+};
+
+// the copies of litehtml's fonts with a letter-spacing or text-shadow, by the font and the two, for as long as the
+// document that made the fonts
+std::map<std::tuple<const html_font *, float, std::string>, std::unique_ptr<html_font>> styled_fonts;
+
+// every element's font, the one litehtml made for it or a copy with the letter-spacing and text-shadow it inherits or
+// sets: litehtml lays text out and has it drawn with the element's font
+void apply_text_styles(const litehtml::element::ptr &el, const text_style &inherited) {
+  static const litehtml::string_id spacing_key = litehtml::_id(spacing_property), shadow_key = litehtml::_id(shadow_property);
+  auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
+  if (!tag) return;
+  text_style own = inherited;
+  litehtml::css_token_vector tokens;
+  const float font_size = el->css().get_font_size();
+  const std::string spacing = tag->get_custom_property(spacing_key, tokens) ? trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true))) : "";
+  if (spacing != inherited.spacing_text) {
+    own.spacing_text = spacing;
+    own.spacing = spacing.empty() || lower(spacing) == "normal" ? 0 : transform_length(spacing, 0, font_size);
+  }
+  const std::string shadow = tag->get_custom_property(shadow_key, tokens) ? trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true))) : "";
+  if (shadow != inherited.shadow_text) {
+    own.shadow_text = shadow;
+    own.shadows = parse_text_shadows(shadow, font_size);
+  }
+  if (auto *now = (html_font *)el->css().get_font()) {
+    const html_font *base = now->base ? now->base : now;
+    const html_font *want = base;
+    if (own.spacing != 0 || !own.shadows.empty()) {
+      auto &styled = styled_fonts[{ base, own.spacing, own.shadow_text }];
+      if (!styled) {
+        styled = std::make_unique<html_font>(*base);
+        styled->spacing = own.spacing;
+        styled->shadows = own.shadows;
+        styled->base = base;
+      }
+      want = styled.get();
+    }
+    if (want != now) {
+      el->css().set_font((litehtml::uint_ptr)want);
+      // its text measured again with it: litehtml measured each piece when it computed the styles
+      for (const auto &child : el->children()) {
+        if (std::dynamic_pointer_cast<litehtml::el_text>(child)) child->compute_styles(false);
+      }
+    }
+  }
+  for (const auto &child : el->children()) apply_text_styles(child, own);
+}
+
 void recollect() {
   reset_ratios();
   ratio_boxes.clear();
   transform_boxes.clear();
   transform_index.clear();
-  if (doc && doc->root()) collect_boxes(doc->root());
+  if (doc && doc->root()) {
+    collect_boxes(doc->root());
+    apply_text_styles(doc->root(), text_style());
+  }
 }
 
 // after litehtml computed some elements' styles again (:hover), which drops what porth set on them: the boxes collected
@@ -1544,14 +2025,37 @@ bool paint() {
 
 bool visible = false;
 
-// PORTH_PAGE_DUMP=<file>: the page as last laid out, its HTML in <file> and every element's box in <file>.boxes, to
-// see what litehtml made of a page's CSS
+// an element's border box in the page, untransformed, as a browser's getBoundingClientRect gives it: an inline
+// element's is around the pieces it was broken into on its lines (litehtml places those in its parent's box)
+litehtml::position page_box(const litehtml::element::ptr &el) {
+  litehtml::position out;
+  bool any = false;
+  const auto add = [&](const litehtml::position &box) {
+    if (any) out.add_bounds(box);
+    else out = box;
+    any = true;
+  };
+  el->run_on_renderers([&](const std::shared_ptr<litehtml::render_item> &ri) {
+    const auto parent = ri->parent();
+    const litehtml::position base = parent ? parent->get_placement() : litehtml::position();
+    const bool pieces = ri->for_inline_boxes([&](const litehtml::position &box, bool, bool) {
+      add(litehtml::position(base.x + box.x, base.y + box.y, box.width, box.height));
+      return true;
+    });
+    if (!pieces) add(border_box(ri));
+    return true;
+  });
+  return out;
+}
+
+// PORTH_PAGE_DUMP=<file>: the page as last laid out, its HTML in <file> and every element's border box in
+// <file>.boxes, to see what litehtml made of a page's CSS (tests/css/run.mjs compares them with a browser's)
 void dump_boxes(FILE *out, const litehtml::element::ptr &el, int depth) {
   const char *tag = el->get_tagName();
   if (tag && *tag) {
     const char *cls = el->get_attr("class");
     const char *id = el->get_attr("id");
-    const litehtml::position p = el->get_placement();
+    const litehtml::position p = page_box(el);
     fprintf(out, "%*s<%s%s%s%s%s> %.1f %.1f %.1f x %.1f%s\n", depth * 2, "", tag, id ? "#" : "", id ? id : "", cls ? "." : "", cls ? cls : "",
       (float)p.x, (float)p.y, (float)p.width, (float)p.height, el->css().get_display() == litehtml::display_none ? " (none)" : "");
   }
@@ -1590,6 +2094,8 @@ int porth_html_render(const char *html, double width, double height, double scal
     if (!(doc && patch(last_html, html))) {
       ratio_boxes.clear();
       doc = litehtml::document::createFromString(prepare_page(html), page, page_master_css);
+      // the old document's fonts are gone, and the copies made of them
+      styled_fonts.clear();
       numbered.clear();
       if (doc->root()) number_elements(doc->root());
     }

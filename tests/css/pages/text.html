@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { margin: 12px; color: #222; background: #fff; }
+  div { margin: 0 0 6px; }
+  .serif { font-size: 16px; }
+  .sans { font-family: sans-serif; font-size: 16px; }
+  .arial { font-family: Arial; font-size: 20px; }
+  .segoe { font-family: 'Segoe UI', sans-serif; font-size: 20px; }
+  .georgia { font-family: Georgia, serif; font-size: 20px; font-style: italic; }
+  .mono { font-family: monospace; font-size: 14px; }
+  .w { font-family: 'Segoe UI', sans-serif; font-size: 18px; }
+  .w b { font-weight: 700; } .w .x { font-weight: 800; } .w .l { font-weight: 300; }
+  .big { font-family: 'Segoe UI', sans-serif; font-size: 40px; line-height: 1; font-weight: 700; }
+  .lh { font-family: Arial; font-size: 14px; line-height: 24px; width: 360px; background: #eef; }
+  .ls { font-family: 'Segoe UI'; font-size: 18px; letter-spacing: 0.2em; text-transform: uppercase; }
+  .center { font-family: Arial; text-align: center; background: #efe; width: 360px; }
+  .right { font-family: Arial; text-align: right; background: #fee; width: 360px; }
+  .nowrap { font-family: Arial; white-space: nowrap; width: 160px; overflow: hidden; text-overflow: ellipsis; background: #ffe; }
+  .pre { font-family: monospace; white-space: pre; background: #f4f4f4; }
+  .deco { font-family: Arial; font-size: 18px; } .deco u { text-decoration: underline; } .deco s { text-decoration: line-through; }
+  .shadow { font-family: 'Segoe UI'; font-size: 26px; font-weight: 700; color: #fff; text-shadow: 0 2px 4px rgba(0,0,0,.6); background: #8ac; padding: 4px 10px; }
+  .outline { font-family: 'Segoe UI'; font-size: 26px; font-weight: 700; color: #fbf6ea; --outline: -1px -1px 0 #3a2f45, 1px -1px 0 #3a2f45, -1px 1px 0 #3a2f45, 1px 1px 0 #3a2f45; text-shadow: var(--outline); }
+  .para { position: absolute; left: 420px; top: 12px; width: 360px; font-family: Arial; font-size: 15px; line-height: 1.5; text-align: justify; }
+  .sizes { position: absolute; left: 420px; top: 260px; font-family: 'Segoe UI'; }
+  .sizes span { margin-right: 6px; }
+  .va { position: absolute; left: 420px; top: 330px; font-family: Arial; font-size: 16px; background: #eee; }
+  .va sub, .va sup { font-size: 11px; }
+  .va .m { display: inline-block; width: 20px; height: 20px; background: #c66; vertical-align: middle; }
+  .va .t { display: inline-block; width: 20px; height: 30px; background: #66c; vertical-align: top; }
+  .va .big2 { font-size: 30px; }
+</style>
+</head>
+<body>
+  <div class="serif">Default serif text, Hamburgefonstiv 0123</div>
+  <div class="sans">sans-serif text, Hamburgefonstiv 0123</div>
+  <div class="arial">Arial 20px, Hamburgefonstiv</div>
+  <div class="segoe">Segoe UI 20px, Hamburgefonstiv</div>
+  <div class="georgia">Georgia italic 20px</div>
+  <div class="mono">monospace 14px: let x = 42;</div>
+  <div class="w">regular <b>bold 700</b> <span class="x">heavy 800</span> <span class="l">light 300</span> <i>italic</i></div>
+  <div class="big">Big 40px Title</div>
+  <div class="lh">Line height 24px wraps over several lines in a box that is 360 pixels wide, with more words.</div>
+  <div class="ls">Letter spacing</div>
+  <div class="center">centered text</div>
+  <div class="right">right aligned</div>
+  <div class="nowrap">this line is far too long to fit in its box</div>
+  <div class="pre">  pre   keeps   spaces
+and newlines</div>
+  <div class="deco"><u>underline</u> <s>strike</s> plain</div>
+  <div class="shadow">Text shadow</div>
+  <div class="outline">Outlined title</div>
+  <div class="para">Justified paragraph text that runs over a number of lines, so that the spaces between words are stretched to fill each line except the last one. It also shows where the lines break, which depends on the widths of the words and of the spaces between them.</div>
+  <div class="sizes"><span style="font-size:10px">10px</span><span style="font-size:12px">12px</span><span style="font-size:14px">14px</span><span style="font-size:18px">18px</span><span style="font-size:24px">24px</span><span style="font-size:32px">32px</span></div>
+  <div class="va">x<sub>sub</sub> y<sup>sup</sup> <span class="m"></span> mid <span class="t"></span> top <span class="big2">Big</span> base</div>
+</body>
+</html>

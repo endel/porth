@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  :root { --gap: 12px; --w: 150px; --c: #7ab; font-size: 18px; }
+  body { margin: 0; font-family: Arial; font-size: 14px; background: #fff; }
+  div { height: 24px; margin: 6px 10px; background: var(--c); color: #fff; font-size: 12px; }
+  .rem { width: 10rem; } .em { width: 10em; font-size: 16px; } .vw { width: 30vw; } .vh { height: 10vh; width: 40px; }
+  .pct { width: 50%; } .calc { width: calc(100% - 600px); } .calc2 { width: calc(var(--w) * 2 + var(--gap)); }
+  .min { width: min(560px, 40vw, 100vh); } .max { width: max(100px, 20vw); } .clamp { width: clamp(260px, 33.333vw, 820px); }
+  .fallback { width: var(--missing, 220px); background: var(--nope, #c66); }
+  .nestvar { --inner: calc(var(--w) + 50px); width: var(--inner); }
+  .ex { width: 20ex; } .ch { width: 20ch; }
+  .neg { margin-left: calc(var(--w) * -0.1 + 40px); width: 100px; }
+  .vmin { width: 40vmin; } .vmax { width: 40vmax; }
+  .env { width: calc(env(safe-area-inset-left, 0px) + 300px); }
+  .pt { width: 150pt; } .in { width: 2in; }
+  .minmax { width: 50%; min-width: 450px; max-width: 500px; }
+</style>
+</head>
+<body>
+  <div class="rem">10rem</div><div class="em">10em</div><div class="vw">30vw</div><div class="vh"></div>
+  <div class="pct">50%</div><div class="calc">calc(100% - 600px)</div><div class="calc2">calc(var * 2 + var)</div>
+  <div class="min">min()</div><div class="max">max()</div><div class="clamp">clamp()</div>
+  <div class="fallback">var fallback</div><div class="nestvar">nested var</div>
+  <div class="ex">20ex</div><div class="ch">20ch</div><div class="neg">negative calc</div>
+  <div class="vmin">40vmin</div><div class="vmax">40vmax</div><div class="env">env()</div>
+  <div class="pt">150pt</div><div class="in">2in</div><div class="minmax">min/max width</div>
+</body>
+</html>

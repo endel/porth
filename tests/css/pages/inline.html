@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { margin: 10px; font-family: Arial; font-size: 16px; background: #fff; width: 400px; }
+  p { margin: 0 0 10px; background: #f4f4f4; }
+  .pad { background: #fd9; padding: 2px 6px; border: 1px solid #c90; border-radius: 4px; }
+  .ib { display: inline-block; padding: 4px 8px; background: #7ab; color: #fff; border-radius: 6px; }
+  .ib2 { display: inline-block; width: 60px; height: 40px; background: #c66; }
+  .lh { line-height: 2; }
+  .mix span.b { font-size: 28px; } .mix span.s { font-size: 11px; }
+  img { vertical-align: middle; }
+  .icon { width: 1.2em; height: 1.2em; vertical-align: -0.2em; }
+  .br { background: #efe; }
+  .kbd { font-family: monospace; font-size: 13px; background: #333; color: #fff; padding: 1px 5px; border-radius: 3px; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: #e94; color: #fff; font-size: 12px; font-weight: bold; }
+  .badge i { width: 8px; height: 8px; border-radius: 50%; background: #fff; }
+  .ws { white-space: nowrap; }
+  .side { position: absolute; left: 440px; top: 10px; width: 340px; }
+  .side div { margin-bottom: 8px; }
+  .button { font: inherit; background: #2b2733; color: #fbf6ea; border: none; padding: 8px 16px; border-radius: 8px; }
+  .plain { }
+  .tight { line-height: 1; background: #eef; }
+</style>
+</head>
+<body>
+  <p>Inline <span class="pad">padded span that wraps across the line break here</span> and text after it.</p>
+  <p>Inline blocks: <span class="ib">one</span> <span class="ib">two</span> <span class="ib2"></span> after</p>
+  <p class="lh">Line height two with text that wraps onto a second line to show the leading.</p>
+  <p class="mix">Mixed <span class="b">large</span> and <span class="s">small</span> sizes on a line</p>
+  <p>Image <img width="24" height="24" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Crect width='24' height='24' rx='4' fill='%23369'/%3E%3C/svg%3E"> middle, icon <img class="icon" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Ccircle cx='5' cy='5' r='5' fill='%23c33'/%3E%3C/svg%3E"> after</p>
+  <p class="br">Line one<br>Line two<br><br>after an empty line</p>
+  <p>Press <span class="kbd">Ctrl</span> + <span class="kbd">K</span> and <span class="badge"><i></i>LIVE</span></p>
+  <p class="ws">nowrap keeps this whole line together even past the edge of its box</p>
+  <p class="tight">Line height one, text that wraps over two lines in this box.</p>
+  <div class="side">
+    <div><button class="button">Styled button</button> <button>Default button</button></div>
+    <div><input type="text" value="text input"> <input type="checkbox" checked></div>
+    <div><a href="#">a link</a> and <b>bold</b>, <i>italic</i>, <code>code</code>, <small>small</small>, <em>em</em>, <strong>strong</strong></div>
+    <div><h1 style="margin:0">Heading 1</h1><h2 style="margin:0">Heading 2</h2><h3 style="margin:0">Heading 3</h3></div>
+    <ul style="margin:0"><li>bullet one</li><li>bullet two</li></ul>
+    <ol style="margin:0"><li>number one</li><li>number two</li></ol>
+    <hr>
+  </div>
+</body>
+</html>

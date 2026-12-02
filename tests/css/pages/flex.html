@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { margin: 10px; font-family: Arial; font-size: 13px; background: #fff; }
+  .row { display: flex; background: #eef; margin-bottom: 8px; width: 380px; height: 40px; }
+  .row > * { background: #7ab; border: 1px solid #357; color: #fff; padding: 2px 6px; }
+  .sb { justify-content: space-between; align-items: center; }
+  .sa { justify-content: space-around; align-items: flex-end; }
+  .se { justify-content: space-evenly; }
+  .c { justify-content: center; align-items: center; gap: 10px; }
+  .end { justify-content: flex-end; align-items: stretch; }
+  .grow > :nth-child(1) { flex: 1; } .grow > :nth-child(2) { flex: 2; } .grow > :nth-child(3) { flex: 0 0 60px; }
+  .shrink > * { width: 200px; } .shrink > :nth-child(2) { flex-shrink: 3; }
+  .auto > :last-child { margin-left: auto; }
+  .col { display: flex; flex-direction: column; width: 160px; height: 200px; background: #efe; gap: 6px; justify-content: center; align-items: center; position: absolute; left: 420px; top: 10px; }
+  .col > * { background: #6a6; color: #fff; padding: 4px 8px; }
+  .wrap { display: flex; flex-wrap: wrap; width: 380px; gap: 6px 10px; background: #fee; margin-bottom: 8px; }
+  .wrap > * { width: 80px; height: 24px; background: #c66; }
+  .colrev { display: flex; flex-direction: row-reverse; width: 380px; background: #ffe; margin-bottom: 8px; }
+  .colrev > * { padding: 4px 10px; background: #cc6; }
+  .self { display: flex; height: 60px; width: 380px; background: #eee; align-items: flex-start; margin-bottom: 8px; }
+  .self > * { width: 50px; background: #a6c; }
+  .self > :nth-child(2) { align-self: center; height: 20px; } .self > :nth-child(3) { align-self: flex-end; height: 20px; } .self > :nth-child(4) { align-self: stretch; }
+  .order > :first-child { order: 2; }
+  .inline { display: inline-flex; gap: 4px; background: #ddd; padding: 4px; vertical-align: middle; }
+  .inline i { width: 16px; height: 16px; background: #555; display: block; }
+  .base { display: flex; align-items: baseline; gap: 8px; width: 380px; background: #def; margin-bottom: 8px; }
+  .nested { display: flex; gap: 8px; position: absolute; left: 420px; top: 230px; width: 360px; height: 120px; background: #f4f4f4; padding: 8px; }
+  .nested > div { flex: 1; display: flex; flex-direction: column; justify-content: space-between; background: #bcd; padding: 6px; }
+  .nested span { background: #579; color: #fff; padding: 2px; }
+  .text { display: flex; gap: 8px; width: 380px; background: #fdf; align-items: center; }
+  .text p { margin: 0; flex: 1; }
+</style>
+</head>
+<body>
+  <div class="row sb"><span>one</span><span>two</span><span>three</span></div>
+  <div class="row sa"><span>one</span><span>two</span><span>three</span></div>
+  <div class="row se"><span>one</span><span>two</span><span>three</span></div>
+  <div class="row c"><span>one</span><span>two</span><span>three</span></div>
+  <div class="row end"><span>one</span><span>two</span></div>
+  <div class="row grow"><span>1</span><span>2</span><span>fixed</span></div>
+  <div class="row shrink"><span>a</span><span>shrinks more</span><span>c</span></div>
+  <div class="row auto"><span>left</span><span>pushed right</span></div>
+  <div class="wrap"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="colrev"><span>first</span><span>second</span><span>third</span></div>
+  <div class="self"><i></i><i></i><i></i><i></i></div>
+  <div class="row order"><span>first (order 2)</span><span>second</span><span>third</span></div>
+  <div class="base"><span style="font-size:24px">Big</span><span>small</span><span style="font-size:16px">mid</span></div>
+  <div class="text"><b>Label</b><p>A paragraph in a flex item that wraps to the next line when it is long enough</p><span class="inline"><i></i><i></i></span></div>
+  <div class="col"><span>a</span><span>bb</span><span>ccc</span></div>
+  <div class="nested"><div><span>top</span><span>bottom</span></div><div><span>top</span><span>bottom</span></div><div><span>only</span></div></div>
+</body>
+</html>
