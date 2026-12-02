@@ -40,17 +40,19 @@ const styleText = style => {
   return out;
 };
 
-// a canvas is an image of its pixels, at the size CSS gives it: the 2d ones (WebGL's other than the window's are not drawn)
+// a canvas is an image of its pixels (porth_html.cpp makes it an image element that keeps its tag, so rules for canvas
+// apply), at the size CSS gives it: the 2d ones (WebGL's other than the window's are not drawn)
 const canvasImage = canvas => {
   const context = canvas._context;
   if (canvas._surface || !context || canvas._contextType !== '2d' || !context._id) return '';
   const id = nodes.push(canvas);
   canvasStamp += `${context._id}:${context._version ?? 0},`;
   const style = styleText(canvas.style);
-  const size = /(^|;)\s*width\s*:/.test(style) ? '' : `width:${canvas.width}px;height:${canvas.height}px;`;
-  let attributes = '';
+  // its pixel size is its natural size, given as attributes so that a stylesheet's rule sizing it wins, as for a
+  // canvas in a browser (an inline size would override the rule)
+  let attributes = ` width="${canvas.width}" height="${canvas.height}"`;
   for (const name of canvas.getAttributeNames()) if (name !== 'style' && name !== 'width' && name !== 'height') attributes += ` ${name}="${escapeAttribute(String(canvas.getAttribute(name)))}"`;
-  return `<img data-porth="${id}" src="porth-canvas:${context._id}"${attributes} style="${escapeAttribute(size + style)}">`;
+  return `<canvas data-porth="${id}" src="porth-canvas:${context._id}"${attributes}${style ? ` style="${escapeAttribute(style)}"` : ''}></canvas>`;
 };
 
 const write = node => {
@@ -102,6 +104,15 @@ const drawable = node => {
 };
 
 let lastText = '', lastWidth = 0, lastHeight = 0, lastScale = 0, lastStamp = '';
+
+// PORTH_DEBUG: how long writing the page out takes, and where its text last changed, once a second
+const debug = !!process.env.PORTH_DEBUG;
+let debugSince = 0, debugWrites = 0, debugWriting = 0, debugChange = '';
+const changedAt = (a, b) => {
+  let i = 0;
+  while (i < a.length && i < b.length && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+  return `...${b.slice(Math.max(0, i - 80), i + 60)}...`;
+};
 let shown = false, hasCanvas = false, repaint = false;
 
 /** Lays out and paints the page's elements again where they changed: the frame loop calls it before each frame is
@@ -115,7 +126,21 @@ export const overlayFrame = () => {
   }
   nodes = [];
   canvasStamp = '';
+  const writeAt = debug ? performance.now() : 0;
   const text = '<!DOCTYPE html>' + write(document.documentElement);
+  if (debug) {
+    const now = performance.now();
+    debugWriting += now - writeAt;
+    debugWrites++;
+    if (text !== lastText && lastText !== '') debugChange = changedAt(lastText, text);
+    if (now - debugSince > 1000) {
+      console.error(`porth: page written ${debugWrites} times, ${text.length} characters, ${(debugWriting / debugWrites).toFixed(2)} ms each${debugChange ? `; it last changed at ${JSON.stringify(debugChange)}` : ''}`);
+      debugSince = now;
+      debugWrites = 0;
+      debugWriting = 0;
+      debugChange = '';
+    }
+  }
   const stamp = canvasStamp, canvasesChanged = stamp !== lastStamp;
   lastStamp = stamp;
   const width = globalThis.innerWidth, height = globalThis.innerHeight, scale = globalThis.devicePixelRatio;

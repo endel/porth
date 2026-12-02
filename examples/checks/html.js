@@ -1,10 +1,12 @@
 // The page's own elements over the canvas (runtime/overlay.js): a HUD of HTML and CSS a browser game would have, over
 // a WebGL canvas that fills the window. Layout (flex, absolute positions), text, gradients, rounded corners, shadows,
-// opacity, an SVG image, a 2d canvas in the page, :hover, and a button that takes clicks while the canvas takes the rest.
+// opacity, an SVG image, a 2d canvas in the page, :hover, transforms, aspect-ratio, and a button that takes clicks while
+// the canvas takes the rest.
 //
 //   porth build examples/checks/html.js -o out
-//   PORTH_INPUT="30 move 640 560; 40 press 0; 42 release 0" PORTH_DUMP=html.ppm PORTH_DUMP_AT=60 ./out/html
-// prints what was clicked; html.ppm shows the HUD over the blue canvas, the button pressed once.
+//   PORTH_INPUT="30 move 560 560; 40 press 0; 42 release 0; 50 move 800 560; 52 press 0; 54 release 0" PORTH_DUMP=html.ppm PORTH_DUMP_AT=70 ./out/html
+// prints the button pressed, then the canvas clicked: the button is centred by a transform, so x 560 is on it and x 800,
+// where it would be without, is not. html.ppm shows the HUD over the blue canvas, the button pressed once.
 document.title = 'HTML over the canvas';
 
 const style = document.createElement('style');
@@ -14,7 +16,7 @@ style.textContent = `
   .hud { position: fixed; left: 0; top: 0; right: 0; bottom: 0; }
   .bar { position: absolute; left: 24px; right: 24px; top: 20px; display: flex; justify-content: space-between; align-items: center; }
   .title { font-size: 34px; font-weight: bold; color: white; }
-  .chip { padding: 6px 14px; border-radius: 999px; background: rgba(43, 39, 51, 0.7); color: var(--gold); font-size: 16px; }
+  .chip { padding: 6px 14px; border-radius: 999px; background: rgba(43, 39, 51, 0.7); color: var(--gold); font-size: 16px; transform: rotate(-4deg); }
   .panel { position: absolute; left: 24px; top: 90px; width: 300px; padding: 16px; border-radius: 14px;
     background: linear-gradient(180deg, #fbf6ea, #e6dccb); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); color: var(--ink); }
   .panel h2 { margin: 0 0 8px 0; font-size: 20px; }
@@ -22,10 +24,11 @@ style.textContent = `
   .meter { flex: 1; height: 10px; border-radius: 5px; background: #d8ccb6; }
   .meter i { display: block; height: 10px; border-radius: 5px; background: #6f9a4f; }
   .faded { opacity: 0.5; }
-  .go { position: absolute; left: 540px; top: 530px; width: 200px; height: 56px; border: 3px solid var(--ink); border-radius: 28px;
+  .go { position: absolute; left: 50%; top: 530px; transform: translateX(-50%); width: 200px; height: 56px; border: 3px solid var(--ink); border-radius: 28px;
     background: var(--gold); color: var(--ink); font-size: 22px; font-weight: bold; text-align: center; line-height: 50px; cursor: pointer; }
   .go:hover { background: #ffe2a8; }
   .said { position: absolute; left: 24px; bottom: 24px; color: white; font-size: 18px; }
+  .wide { position: absolute; right: 24px; top: 230px; width: 120px; aspect-ratio: 2 / 1; border-radius: 10px; background: rgba(251, 246, 234, 0.85); }
 `;
 document.head.appendChild(style);
 
@@ -52,7 +55,8 @@ hud.innerHTML = `
     <div class="row faded"><img src="${icon}" width="24" height="24"><span>Water</span><div class="meter"><i style="width: 35%"></i></div></div>
   </div>
   <div class="go" id="go">Fly</div>
-  <div class="said" id="said">not pressed yet</div>`;
+  <div class="said" id="said">not pressed yet</div>
+  <div class="wide"></div>`;
 document.body.appendChild(hud);
 
 // a 2d canvas in the page: a minimap
