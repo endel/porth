@@ -614,3 +614,54 @@ export const audioCollect = out => {
   Porffor.c`count = porth_audio_collect((double *)PW_VIEW(out), (int)NUM(capacity));`;
   return count;
 };
+
+// --- workers as processes (platform/porth_workers.c)
+
+export const workerSupported = () => {
+  let out = 0;
+  Porffor.c`out = porth_worker_supported();`;
+  return out === 1;
+};
+
+export const workerSpawn = name => {
+  let out = -1;
+  Porffor.c`{ char *n = pw_cstr(name); out = porth_worker_spawn(n); free(n); }`;
+  return out;
+};
+
+export const workerSend = (handle, bytes, length) => {
+  let out = 0;
+  Porffor.c`out = porth_worker_send((int)NUM(handle), PW_VIEW(bytes), (uint32_t)NUM(length));`;
+  return out === 1;
+};
+
+export const workerNext = handle => {
+  let out = -2;
+  Porffor.c`out = porth_worker_next((int)NUM(handle));`;
+  return out;
+};
+
+export const workerTake = (handle, bytes) => {
+  const capacity = bytes.length;
+  Porffor.c`porth_worker_take((int)NUM(handle), PW_VIEW(bytes), (uint32_t)NUM(capacity));`;
+};
+
+export const workerKill = handle => {
+  Porffor.c`porth_worker_kill((int)NUM(handle));`;
+};
+
+export const workerExit = code => {
+  Porffor.c`porth_worker_exit((int)NUM(code));`;
+};
+
+export const workerStatus = handle => {
+  let out = -1;
+  Porffor.c`out = porth_worker_status((int)NUM(handle));`;
+  return out;
+};
+
+export const workerCores = () => {
+  let out = 4;
+  Porffor.c`out = porth_worker_cores();`;
+  return out;
+};

@@ -110,7 +110,7 @@ What to ask for: a mangling outside the names C reserves for its implementation 
 A Worker cannot be compiled from its URL at run time (no code is), and cannot run on a thread of its own either: the program has one heap arena, one collector and one set of inline caches, all global, so two threads would share them unguarded.
 birds starts four kinds of worker: the chunk painter (two to five of them, by core count), the minimap's tiles, the world map's regions, and the map wash's pieces. Without them it stopped at its first `new Worker` with a grey screen.
 
-Status: worked around in porth, on the main thread.
+Status: worked around in porth, since 2026-12-02 with a process per worker. The main-thread version below is what iOS, which starts no processes, and `PORTH_WORKERS=thread` still run.
 
 - `bin/porth.js` finds `new Worker(new URL('./x.ts', import.meta.url))`, which esbuild does not follow, resolves the script, joins its imports to the program's graph, and replaces the URL with the compiled script.
 - A module's top level runs once in a compiled program, and each worker needs its own globals. So the worker's entry is rewritten into a function of its scope: imports stay at the top, the rest becomes the body of `export default function porth_worker_chunkWorker(self, postMessage, addEventListener, removeEventListener, close)`.
@@ -123,7 +123,7 @@ What this does not give:
 - **Separate modules.** What a worker imports is the page's own copy of the module. birds' chunk worker calls `setPainterRevival` on the same `world/dead.ts` the page sets it on. Both pass a `Revival` of the same island, so nothing has shown, but in a browser each worker would have had its own.
 - **A separate global object.** `globalThis` inside a worker is the page's, and a worker that assigns `onmessage = ...` bare, instead of `self.onmessage`, sets the page's.
 
-What would give parallelism: the same executable started again as a worker process, with messages over pipes (each process has its own heap), or runtime state held per thread.
+What gives parallelism now: the same executable started again as a worker process (`runtime/workers.js`, `platform/porth_workers.c`). The start module imports a module of every worker's script ahead of the page's imports; in a worker's process (`PORTH_WORKER` names the script) it runs that script, turns porffor's event loop itself (`globalThis.__porffor_node_loop`) and ends the process there, so the page's modules never run. Messages cross the child's stdin and a copy of its stdout as a binary structured clone; its stdout itself goes to stderr. Each process has its own heap, collector and module instances, so the separate-modules and separate-globals points above hold for it as in a browser. What it cannot do: share memory (`SharedArrayBuffer`), and a worker's process costs its startup (about 100 ms) and its own memory.
 What to ask for: runtime state held per thread, or failing that, the constraint written down where people compile programs that use workers.
 
 ### 9. Static data addresses are written into every unit

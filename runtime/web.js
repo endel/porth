@@ -2,7 +2,7 @@
 // bin/porth.js renames the page's free uses of the fetch and crypto globals to the __porth_ names set here,
 // which keeps porffor's node versions (and the network stack behind them) out of the program
 import { DOMParser } from './xml.js';
-import { decodeImageBytes, randomFill, touchPoints } from './native.js';
+import { decodeImageBytes, randomFill, touchPoints, workerCores } from './native.js';
 import { createObjectURL, revokeObjectURL, readUrl, isRemote } from './resources.js';
 import { ReadableStream as ByteStream, collectBytes } from './streams.js';
 
@@ -16,6 +16,7 @@ import { getGamepads } from './gamepads.js';
 import './storage.js';
 import { DOMEvent, DOMEventTarget, DOMNode, HTMLElement, HTMLCanvasElement } from './dom.js';
 import { stats } from './stats.js';
+import { ProcessWorker, processWorkers } from './workers.js';
 
 // --- fetch
 
@@ -242,7 +243,8 @@ globalThis.__porth_navigator = {
   language: 'en-US',
   languages: [ 'en-US', 'en' ],
   onLine: true,
-  hardwareConcurrency: 4,
+  // the machine's cores when each worker is a process; 4 when they share the main thread, where more do not help
+  hardwareConcurrency: processWorkers ? Math.max(1, workerCores()) : 4,
   maxTouchPoints: touchPoints(),
   deviceMemory: 8,
   getGamepads,
@@ -463,7 +465,8 @@ class PageWorker extends DOMEventTarget {
     this.dispatchEvent(new globalThis.ErrorEvent('error', { message: String(err?.message ?? err), error: err, filename: '', lineno: 0, colno: 0 }));
   }
 }
-globalThis.Worker = PageWorker;
+// a process per worker where processes can be started (runtime/workers.js), else turns on the main thread
+globalThis.Worker = processWorkers ? ProcessWorker : PageWorker;
 
 // --- interfaces pages name without using: `x instanceof VideoFrame` must find a class to say no to
 

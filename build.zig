@@ -128,7 +128,7 @@ pub fn build(b: *std.Build) void {
     const platform_flags: []const []const u8 = &.{ "-O2", "-ffunction-sections", "-fdata-sections" };
     mod.addCSourceFiles(.{
         .root = b.path("platform"),
-        .files = &.{ "porth_gl.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c" },
+        .files = &.{ "porth_gl.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c", "porth_workers.c" },
         .flags = platform_flags,
     });
     // the name is which directory the program's saved data goes in

@@ -142,4 +142,16 @@ const uint8_t *porth_image_pixels(void);
 int porth_image_width(void);
 int porth_image_height(void);
 
+// workers as processes (porth_workers.c): a child of the program's own executable per Worker, messages framed over
+// pipes. Handle 0 is the parent, in a worker's process
+int porth_worker_spawn(const char *name);
+int porth_worker_send(int handle, const void *bytes, uint32_t length);
+int porth_worker_next(int handle);
+int porth_worker_take(int handle, void *bytes, uint32_t capacity);
+void porth_worker_kill(int handle);
+int porth_worker_status(int handle);
+int porth_worker_supported(void);
+void porth_worker_exit(int code);
+int porth_worker_cores(void);
+
 #endif

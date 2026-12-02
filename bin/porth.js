@@ -222,6 +222,7 @@ const prepare = () => {
     ...Object.fromEntries(browserGlobals.flatMap(x => [ [ x, `__porth_${x}` ], [ `globalThis.${x}`, `globalThis.__porth_${x}` ], [ `window.${x}`, `globalThis.__porth_${x}` ] ])),
   };
 
+  const workersMark = '/* porth: workers */';
   // library settings a native build needs, in a module of their own: imports run before any statement beside them
   let start = `import ${JSON.stringify(entry)};\n`;
   if (page) {
@@ -243,6 +244,8 @@ const prepare = () => {
       start += `import ${JSON.stringify(file)};\n`;
     });
   }
+  // where the workers' module goes (see below), after the libraries' settings and before the page's first import
+  start = `${workersMark}\n${start}`;
   const nodePaths = [];
   try {
     // pixi: its no-eval build, main-thread image decoding, and functions for uniform parsers given as code
@@ -347,6 +350,17 @@ const prepare = () => {
     let code;
     if (file === '<stdin>') {
       code = start;
+      // every worker's script, in a module the page's imports come after: in a worker's process (runtime/workers.js)
+      // it runs that worker and ends the process before the page's modules would run
+      if (workers.size > 0) {
+        const boot = path.join(out, 'porth-workers.mjs');
+        const scripts = [ ...workers ];
+        fs.mkdirSync(out, { recursive: true });
+        const imports = scripts.map((script, i) => `import __porth_worker_${i} from ${JSON.stringify(workerModule(script))};\n`).join('');
+        const run = `import { workerChild } from ${JSON.stringify(path.join(root, 'runtime/workers.js'))};\n`;
+        fs.writeFileSync(boot, `${imports}${run}workerChild([ ${scripts.map((_, i) => `__porth_worker_${i}`).join(', ')} ]);\n`);
+        code = code.replace(workersMark, `import ${JSON.stringify(boot)};`);
+      }
     } else if (assetExtensions.includes(extension.slice(1))) {
       // served from the page's root, like a bundler's asset url
       const bytes = fs.readFileSync(source);
