@@ -115,10 +115,12 @@ const inBrowser = (pathAndQuery, uncapped, seconds = 180) => new Promise(resolve
   const finish = value => {
     clearTimeout(timer);
     posted = null;
-    // its helper processes too: on Windows they outlive the one started, and an uncapped page left drawing in one
-    // takes the CPU from every run after it
-    if (process.platform === 'win32') spawnSync('taskkill', [ '/PID', String(child.pid), '/T', '/F' ], { stdio: 'ignore' });
-    else child.kill('SIGKILL');
+    // its helper processes too: on Windows they outlive the one started (which hands off to them, so its tree is
+    // empty), and an uncapped page left drawing in one takes the CPU from every run after it. Each names its profile
+    if (process.platform === 'win32') {
+      child.kill('SIGKILL');
+      spawnSync('powershell', [ '-NoProfile', '-Command', `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${path.basename(profile)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }` ], { stdio: 'ignore' });
+    } else child.kill('SIGKILL');
     // on Windows the browser's helper processes hold its profile a little after it is killed
     setTimeout(() => {
       try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch {}

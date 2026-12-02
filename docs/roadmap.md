@@ -20,13 +20,20 @@ own script. In that order:
    frame probe (`examples/bench/probe.js`) goes in over the DevTools protocol (`Page.addScriptToEvaluateOnNewDocument`)
    rather than into its page. A baseline goes in this section before any fix.
 
-   **Baseline, 2026-12-02,** an i7-11800H laptop (RTX 3070), Edge 1xx (Chrome's V8), `--release`, nothing else
-   running (helper processes a killed browser left drawing had made porth's figures 2.3 times worse; `bench.js` now
-   ends the browser's whole process tree): 4000 three.js meshes, 65.6 ms of script a frame against 7.9 (8.3 times).
-   `micro js`, porth against V8 in ns: `new` of a class 255 against 1.0, spread call 93 against 0.46, a method one
-   or two classes up 31 to 39 against 0.8 to 1.1, array and object literals 38 and 29 against 1.0, getter 59 against
-   2.4, method call 46 against 2.3, `instanceof` 59 against 3.2, property reads 14 to 28 against 0.8 to 2.3, a plain
-   function call 7.3 times, `Math.sqrt`/`sin` and `for...of` at parity. Kept in `dist/bench/baseline-2026-12-02.json`.
+   **Baseline, 2026-12-02,** an i7-11800H laptop (RTX 3070), Edge 158 (Chrome's V8), `--release`, nothing else
+   running. A killed browser's helper processes outlive it on Windows, an uncapped page still drawing in them: they had
+   made porth's figures up to twice as bad, and `bench.js` now stops every process that names its profile. 4000
+   three.js meshes: 43.2 ms of script a frame against 7.9 (5.5 times); first frame 408 ms against 557, already faster.
+   `micro js`, porth against V8 in ns: `new` of a class 156 against 1.0, spread call 65 against 0.46, a method two
+   classes up 28 against 1.1, array and object literals 22 and 15 against 1.0, getter 38 against 2.4, method call 32
+   against 2.3, string concatenation 55 against 3.2, `instanceof` 41 against 3.2, a property read 16.5 against 1.6,
+   `Map.get` 37 against 6.7, a plain function call 3.1 against 1.0, `Math.sqrt`/`sin` and `for...of` at parity.
+
+   **Compiler fixes so far** (porffor fork, branch `perf/new-instance`; each measured against that base with nothing
+   else running): a store that adds a property caches its shape transition again (with `Proxy` in the program,
+   which node's `process.env` puts in every one, and for a key some accessor elsewhere shares), and `new` makes its
+   object with the prototype's root shape at once. `new` of a class 156 ns to 56; 4000 three.js meshes 43.2 ms to
+   42.3.
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").

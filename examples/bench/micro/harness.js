@@ -7,7 +7,11 @@ const results = [];
  * Times fn(n), which does its operation n times and returns a number that depends on the work (so none of it
  * can be thrown away). n grows until a run takes 60 ms; the fastest of five more runs is kept.
  */
+// PORTH_BENCH_ONLY=new: only the benchmarks whose name has that in it, in a porth build (to profile one)
+const only = inPorth ? process.env.PORTH_BENCH_ONLY ?? '' : '';
+
 export const bench = (name, fn) => {
+  if (only !== '' && !name.includes(only)) return;
   try {
     // the first calls pay for what is made on first use (a pipeline, a glyph, a compiled function)
     let n = 1, elapsed = 0, sink = fn(1) + fn(16);
