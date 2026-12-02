@@ -10,7 +10,7 @@ What it took to bring birds up, in the order it came up:
 |---|---|---|---|
 | 1 | a JS local `daylight` read as MinGW's `_daylight` macro: six errors in three units | porth (`platform/win32/porth_win32.h`) | 7 |
 | 2 | its chunk painting, generated maps and region search run in Workers: one heap, no second thread | porth (`bin/porth.js`, `runtime/web.js`) | 8 |
-| 3 | each link took about 5 minutes: almost every unit changes whatever changed | not worked around | 9 |
+| 3 | each link took about 5 minutes: almost every unit changes whatever changed | porffor (fork branch) and porth (`--layout`) | 9 |
 | 4 | the chunk painter ran 6 to 12 times slower than V8 (by ring and build), nearly half of it in `Math.imul`, `floor` and `trunc` | porffor (`vendor/porffor`, not committed) | `porffor-performance.md`, items 3 and 14 |
 
 The other faults it met were porth's own and are fixed there: a CommonJS module mirrored as ES (esbuild reports a define as an import of every file), `file:` URLs from `document.baseURI` on Windows, `canPlayType` saying yes to Opus, and no `ConvolverNode`, `DynamicsCompressorNode` or `OfflineAudioContext` constructors.
@@ -62,7 +62,7 @@ Porffor writes all units on each compile, even when their bytes are unchanged.
 Build systems that key on modification time, zig's among them, then recompile everything: a rebuild with no source change took 45 to 165 seconds.
 
 Status: worked around in porth. `emitUnits` in `bin/porth.js` has porffor emit into a scratch directory and copies over only the files that differ, which brings a no-change rebuild to 1 or 2 seconds.
-It does nothing for a rebuild after a change, though small: see item 9.
+It did nothing for a rebuild after a change, however small, until the layout stopped moving: see item 9.
 
 What to ask for: write a unit only when its content changed.
 
@@ -136,6 +136,16 @@ _2361 = p_builtins___Porffor_object_get_ic(params, (i32)154976u, 4353720u + 168)
 Anything that adds data moves what comes after it. A few lines changed in porth's runtime (`dom.js`, `resources.js`, `web.js`) rewrote 1312 of birds' 1391 units, compared byte for byte, the unit of the untouched `gamepads.js` among them, so item 4's copy-only-what-changed saves nothing.
 Each build of birds took 283 to 344 seconds on the Windows laptop, most of it zig compiling units that differ only in these numbers. The page's modules come after porth's runtime in the program, so a change to the runtime moves all of them.
 
-Status: open.
+Status: fixed on the fork's `imul-floor-at-the-call` branch on 2026-12-01 (`d89ee7a5`), and used by porth (`--layout`). It took more than the layout:
 
-What to ask for: addresses fixed by the linker instead of the compiler, such as a symbol for each unit's data and offsets from it, or a layout that does not move what did not change (data placed by a hash of its content, or appended).
+- **Blocks per unit.** In split mode each unit's data, zeroed data and function records have blocks of their own with room to grow, ahead of main's.
+- **A layout kept from build to build.** With `--layout=<file>` porffor reads the last build's layout and writes this one's. Each item (a segment by its key or its content, a static array by its strings' keys, a record by its function's symbol) keeps its offset, new items go after the block's last, and a block moves only when it outgrows its room. Stateless placements were tried first (blocks of a power of two in order, then hashed by unit, items hashed by content): each still moved shared strings now and then, and a moved string rewrites every unit that names it.
+- **Strings in one place.** A string shared with builtins was owned by whichever unit was compiled first, which depended on the rest of the program. Strings are all builtins' now.
+- **Names that counted every function in the program.** Computed class keys' globals and function value caches were named by a program-wide function index, and shared dispatch functions were `#anonymous_1`, `#anonymous_1_`, ... in the order made: one function more renamed them in other units. They are named by unit and source offset, and by their source.
+- **Main.** It held every module's class constructor and a dynamic-call thunk for every function (17 000, as `porf_thk_<index>`). Constructors are their module's now, and each thunk is in its function's unit, named after it. main went from 22 MB to 13 MB.
+
+Measured on birds after these changes: a string, a global, a class, a function in a small early module, a new module, or a builtin used for the first time rewrites 2 or 3 units (the edited one, main, and builtins when it changed). An edit to one of porth's runtime modules rebuilds in 55 seconds (porffor 21, zig 30) where it took six minutes, and a rebuild with no change takes 27 seconds, nearly all of it porffor compiling the whole program again.
+
+The cost: the static region has room in it (67 MB of address space below the heap for birds, where it was 14), and a build's output depends on the builds before it, so two checkouts of the same source can lay out their data differently.
+
+What to ask for: the layout file or something like it upstream, or addresses fixed by the linker, such as a symbol for each unit's data and offsets from it.

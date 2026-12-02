@@ -348,11 +348,14 @@ const emitUnits = script => {
   const xr = options.xr ? `import ${JSON.stringify(path.join(root, 'runtime/xr.js'))};\n` : '';
   fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${webgpu}${webtransport}${xr}import ${JSON.stringify(script)};\n`);
 
-  // emitted aside: only what changed replaces the last build's units
+  // emitted aside: only what changed replaces the last build's units. The static data's layout is kept from build to
+  // build (--layout): data that did not change keeps its address, and units nobody edited keep their text, so zig
+  // compiles only what an edit touched
   const units = path.join(work, 'units'), fresh = path.join(work, 'units.new');
   fs.rmSync(fresh, { recursive: true, force: true });
   const porf = spawnSync(process.execPath, [
-    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', fresh + '/', '--quiet', ...(options.debug ? [ '-d' ] : []), ...(options.noGc ? [ '--no-gc' ] : []), ...options.porffor,
+    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', fresh + '/', '--quiet', `--layout=${path.join(work, 'layout.json')}`,
+    ...(options.debug ? [ '-d' ] : []), ...(options.noGc ? [ '--no-gc' ] : []), ...options.porffor,
   ], { stdio: 'inherit', cwd: path.dirname(entry) });
   if (porf.status === 9) die(`node ${process.version} lacks --experimental-import-text, which porffor needs: use a newer node`);
   if (porf.status !== 0) die('porffor could not compile the program');
