@@ -31,7 +31,7 @@ Gain, both panners, biquad filter, delay, wave shaper, analyser, the sources and
 ## 4. Things a page runs code in
 
 - **Workers** are processes since 2026-12-02 (`runtime/workers.js`): the same executable started for one worker's script, messages over pipes. Left: `SharedArrayBuffer` and `Atomics` across them (shared memory mapped into both heaps), transferring an `OffscreenCanvas` or `ImageBitmap`, and module workers started from anything but a bundler's `new URL(..., import.meta.url)`.
-- **WebAssembly is interpreted.** Fine for a decoder at load time, costly per frame: a wasm physics engine (Rapier, Ammo, Jolt) stepping every frame is the case to measure. See the README for what crosses the boundary and what does not.
+- **WebAssembly** the build can see is compiled ahead of time since 2026-12-02 (wasm2c, `runtime/wasm-aot.js`). Left: calling a module's table from the page (emscripten's `dynCall` and `invoke_*` go through `wasmTable.get`), imported tables, `v128` and reference types at the boundary, i64 as BigInt, and a module the page downloads at run time, which stays interpreted. A wasm physics engine (Rapier, Ammo, Jolt) stepping every frame is the case to measure next.
 - **No code at run time.** `eval` and `new Function` refuse, by design: a library that needs them needs its interpreted path or a prelude (`runtime/preludes/`).
 
 ## 5. Interface

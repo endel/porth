@@ -185,7 +185,7 @@ const step = (label, fn) => {
 // imports made modules, import.meta.env filled in. One output module per source module, so porffor emits one
 // C unit each: units compile in parallel, and only changed ones again.
 
-const assetExtensions = [ 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'glb', 'gltf', 'bin', 'ktx2', 'mp3', 'ogg', 'wav', 'woff', 'woff2', 'ttf' ];
+const assetExtensions = [ 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'glb', 'gltf', 'bin', 'ktx2', 'mp3', 'ogg', 'wav', 'woff', 'woff2', 'ttf', 'wasm' ];
 const scriptLoaders = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.json': 'json' };
 const importedAssets = path.join(work, 'assets');
 // esbuild names the graph's files relative to this: '/', or the entry's drive on Windows
@@ -443,7 +443,8 @@ const emitUnits = script => {
   const webgpu = options.webgpu ? `import ${JSON.stringify(path.join(root, 'runtime/webgpu.js'))};\n` : '';
   const webtransport = options.webtransport ? `import ${JSON.stringify(path.join(root, 'runtime/webtransport.js'))};\n` : '';
   const xr = options.xr ? `import ${JSON.stringify(path.join(root, 'runtime/xr.js'))};\n` : '';
-  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${webgpu}${webtransport}${xr}import ${JSON.stringify(script)};\n`);
+  const compiledWasm = aot ? `import ${JSON.stringify(aot.glue)};\n` : '';
+  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${compiledWasm}${webgpu}${webtransport}${xr}import ${JSON.stringify(script)};\n`);
 
   // emitted aside: only what changed replaces the last build's units. The static data's layout is kept from build to
   // build (--layout): data that did not change keeps its address, and units nobody edited keep their text, so zig
@@ -559,6 +560,348 @@ const fetchOpenxr = () => {
   return dir;
 };
 
+// --- WebAssembly ahead of time: wasm2c (wabt) turns each module the program can load (the assets', and what it
+// imports as a URL) into C built into the executable, and runtime/wasm-aot.js runs that when the page instantiates
+// those bytes: compiled code, its memory an ArrayBuffer the page reads in place. Any other module stays interpreted
+// (wasmz, runtime/wasm.js). PORTH_WASM_AOT=0 compiles none
+
+const wabtRelease = '1.0.42';
+const wabtAssets = { 'windows-x64': 'windows-x64', 'linux-x64': 'linux-x64', 'linux-arm64': 'linux-arm64', 'macos-arm64': 'macos-arm64' };
+
+const fetchWabt = () => {
+  const asset = wabtAssets[`${hostOs}-${process.arch}`];
+  if (!asset) return null;
+  const dir = path.join(cache, `wabt-${wabtRelease}-${asset}`);
+  if (fs.existsSync(path.join(dir, 'bin', hostOs === 'windows' ? 'wasm2c.exe' : 'wasm2c'))) return dir;
+  const url = `https://github.com/WebAssembly/wabt/releases/download/${wabtRelease}/wabt-${wabtRelease}-${asset}.tar.gz`;
+  const temp = `${dir}.part`;
+  fs.rmSync(temp, { recursive: true, force: true });
+  fs.mkdirSync(temp, { recursive: true });
+  const archive = path.join(temp, 'wabt.tar.gz');
+  const ran = (tool, ...args) => spawnSync(tool, args, { stdio: 'inherit' }).status === 0;
+  const got = ran('curl', '-fsSL', url, '-o', archive) && ran(tar, '-xf', archive, '-C', temp, '--strip-components', '1');
+  fs.rmSync(archive, { force: true });
+  if (!got) {
+    fs.rmSync(temp, { recursive: true, force: true });
+    console.error(`porth: could not download wabt from ${url}: WebAssembly stays interpreted`);
+    return null;
+  }
+  fs.renameSync(temp, dir);
+  return dir;
+};
+
+// the key a module is found by at run time, from its bytes (runtime/wasm-aot.js computes the same in C)
+const wasmKey = bytes => {
+  let a = 0x811c9dc5, b = (0x01000193 ^ bytes.length) >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    a = Math.imul(a ^ bytes[i], 0x01000193);
+    b = (Math.imul(b ^ bytes[i], 0x5bd1e995) ^ (b >>> 15)) >>> 0;
+  }
+  return (a >>> 0).toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+};
+
+// the .wasm files the program can load: its assets' and what it imports as a URL
+const wasmFiles = () => {
+  const found = new Set();
+  const walk = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && !entry.name.startsWith('.')) walk(file);
+      } else if (entry.name.toLowerCase().endsWith('.wasm')) found.add(file);
+    }
+  };
+  if (options.assets && fs.existsSync(options.assets)) walk(path.resolve(options.assets));
+  if (fs.existsSync(importedAssets)) walk(importedAssets);
+  return [ ...found ];
+};
+
+// what wasm2c's header says a module imports and exports: each declaration follows a comment naming it
+const readWasmHeader = (text, module) => {
+  const lines = text.split('\n').map(line => line.trim());
+  const imports = [], exports = [];
+  let instantiate = null;
+  const types = /^(void|u32|u64|f32|f64)$/;
+  // an imported memory or global is declared once with the context it is asked of, before the instance's struct
+  const contexts = new Map();
+  for (const line of lines) {
+    const declared = line.match(/^extern \w+\* (w2c_\w+)\(struct (w2c_\w+)\*\);$/);
+    if (declared) contexts.set(declared[1], declared[2]);
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const given = line.match(/^void (wasm2c_\w+_instantiate)\((\w+)\*((?:, struct w2c_\w+\*)*)\);$/);
+    if (given) instantiate = { name: given[1], modules: [ ...given[3].matchAll(/struct (w2c_\w+)\*/g) ].map(x => x[1]) };
+    const imported = line.match(/^\/\* import: '((?:[^'\\]|\\.)*)' '((?:[^'\\]|\\.)*)' \*\/$/);
+    const exported = line.match(/^\/\* export: '((?:[^'\\]|\\.)*)' \*\/$/);
+    if (!imported && !exported) continue;
+    const next = lines[i + 1] ?? '';
+    if (imported) {
+      const [ , moduleName, fieldName ] = imported;
+      const fn = next.match(/^(\w+) (w2c_\w+)\(struct (w2c_\w+)\*((?:, \w+)*)\);$/);
+      const field = next.match(/^(wasm_rt_memory_t|wasm_rt_funcref_table_t|wasm_rt_externref_table_t|u32|u64|f32|f64) \*(w2c_\w+);$/);
+      if (fn) {
+        const params = fn[4] ? fn[4].slice(2).split(', ') : [];
+        if (!types.test(fn[1]) || params.some(x => !types.test(x) || x === 'void')) return { unsupported: `the import ${moduleName}.${fieldName} takes or gives a ${[ fn[1], ...params ].find(x => !types.test(x))}` };
+        imports.push({ module: moduleName, name: fieldName, kind: 'function', c: fn[2], context: fn[3], result: fn[1], params });
+      } else if (field) {
+        const kind = field[1] === 'wasm_rt_memory_t' ? 'memory' : field[1].endsWith('table_t') ? 'table' : 'global';
+        if (kind === 'table') return { unsupported: `the import ${moduleName}.${fieldName} is a table` };
+        imports.push({ module: moduleName, name: fieldName, kind, c: field[2], type: field[1], context: contexts.get(field[2]) ?? 'w2c_env' });
+      }
+      continue;
+    }
+    const name = exported[1];
+    const fn = next.match(/^(\w+) (w2c_\w+)\(w2c_\w+\*((?:, \w+)*)\);$/);
+    const ref = next.match(/^(wasm_rt_memory_t|wasm_rt_funcref_table_t|wasm_rt_externref_table_t|u32|u64|f32|f64)\* (w2c_\w+)\(w2c_\w+\* instance\);$/);
+    if (ref) {
+      const kind = ref[1] === 'wasm_rt_memory_t' ? 'memory' : ref[1].endsWith('table_t') ? 'table' : 'global';
+      exports.push({ name, kind, c: ref[2], type: ref[1] });
+    } else if (fn) {
+      const params = fn[3] ? fn[3].slice(2).split(', ') : [];
+      // a function with another type (v128, a reference) is not exported to the page
+      if (types.test(fn[1]) && params.every(x => types.test(x) && x !== 'void')) exports.push({ name, kind: 'function', c: fn[2], result: fn[1], params });
+    }
+  }
+  if (!instantiate) return { unsupported: 'wasm2c named no instantiate function' };
+  return { module, imports, exports, instantiate };
+};
+
+// what a value of a C type is as a double, and back
+const toDouble = (type, value) => type === 'u32' ? `(f64)(int32_t)${value}` : type === 'u64' ? `(f64)(int64_t)${value}` : `(f64)${value}`;
+const fromDouble = (type, value) => type === 'u32' ? `(u32)(int32_t)(int64_t)${value}` : type === 'u64' ? `(u64)(int64_t)${value}` : `(${type})${value}`;
+
+const compileWasm = () => {
+  if (process.env.PORTH_WASM_AOT === '0') return null;
+  const files = wasmFiles();
+  if (files.length === 0) return null;
+  const wabt = fetchWabt();
+  if (!wabt) return null;
+  const dir = path.join(work, 'aot');
+  fs.mkdirSync(dir, { recursive: true });
+  const wasm2c = path.join(wabt, 'bin', hostOs === 'windows' ? 'wasm2c.exe' : 'wasm2c');
+  const modules = [], seen = new Set(), keep = new Set([ 'porth_aot.c', 'files.txt' ]);
+  for (const file of files) {
+    const bytes = fs.readFileSync(file);
+    const key = wasmKey(bytes);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = `m${key}`;
+    // big modules in several C files, which zig compiles side by side
+    const outputs = Math.max(1, Math.min(16, Math.ceil(bytes.length / (256 * 1024))));
+    const header = path.join(dir, `${name}.h`);
+    const sources = outputs === 1 ? [ `${name}.c` ] : Array.from({ length: outputs }, (_, i) => `${name}_${i}.c`);
+    if (!fs.existsSync(header) || sources.some(x => !fs.existsSync(path.join(dir, x)))) {
+      const made = spawnSync(wasm2c, [ file, '-n', name, '-o', path.join(dir, `${name}.c`), ...(outputs > 1 ? [ `--num-outputs=${outputs}` ] : []) ], { encoding: 'utf8' });
+      if (made.status !== 0) {
+        console.error(`porth: wasm2c could not compile ${path.relative(process.cwd(), file)}, which stays interpreted: ${(made.stderr || made.error?.message || '').trim().split('\n')[0]}`);
+        continue;
+      }
+    }
+    const read = readWasmHeader(fs.readFileSync(header, 'utf8'), name);
+    if (read.unsupported) {
+      console.error(`porth: ${path.relative(process.cwd(), file)} stays interpreted: ${read.unsupported}`);
+      continue;
+    }
+    for (const source of sources) keep.add(source);
+    keep.add(`${name}.h`);
+    modules.push({ ...read, key, file, sources });
+  }
+  // what a module that is gone left behind
+  for (const entry of fs.readdirSync(dir)) if (!keep.has(entry)) fs.rmSync(path.join(dir, entry), { force: true });
+  if (modules.length === 0) return null;
+
+  // an import function is named for its module and field alone, so modules importing the same one share it: one
+  // definition, the instance it is called for telling them apart. Two that want it with different types cannot share
+  const importFns = new Map();
+  for (const module of [ ...modules ]) {
+    const clash = module.imports.find(x => x.kind === 'function' && importFns.has(x.c) && importFns.get(x.c).signature !== [ x.result, ...x.params ].join());
+    if (clash) {
+      console.error(`porth: ${path.relative(process.cwd(), module.file)} stays interpreted: its import ${clash.module}.${clash.name} has another type than another module's`);
+      modules.splice(modules.indexOf(module), 1);
+      continue;
+    }
+    for (const x of module.imports) if (x.kind !== 'function' || !importFns.has(x.c)) importFns.set(x.c, { ...x, signature: x.kind === 'function' ? [ x.result, ...x.params ].join() : x.kind, id: importFns.size });
+  }
+  const contexts = new Set();
+  for (const x of importFns.values()) if (x.context) contexts.add(x.context);
+  for (const module of modules) for (const context of module.instantiate.modules) contexts.add(context);
+
+  const c = [];
+  c.push('// generated by bin/porth.js: the WebAssembly modules compiled in (wasm2c), and what runtime/wasm-aot.js calls them by');
+  c.push('#include <stdlib.h>', '#include <string.h>', '#include "wasm-rt.h"', '#include "wasm-rt-exceptions.h"', '#include "wasm-rt-impl.h"');
+  for (const module of modules) c.push(`#include "${module.module}.h"`);
+  c.push('');
+  c.push('// the page\'s side, set by runtime/wasm-aot.js: an import called, a memory\'s bytes (an ArrayBuffer of its own) made or grown');
+  c.push('f64 (*porth_aot_import_hook)(void *instance, int import, int argc);');
+  c.push('void *(*porth_aot_import_ref_hook)(void *instance, int import);');
+  c.push('uint8_t *(*porth_aot_memory_hook)(wasm_rt_memory_t *memory, uint64_t bytes);');
+  c.push('void (*porth_aot_memory_free_hook)(wasm_rt_memory_t *memory);');
+  c.push('f64 porth_aot_args[64];');
+  c.push('// set by the page when an import threw: the module is left by a trap, and the page throws what was thrown');
+  c.push('int porth_aot_threw;');
+  c.push('');
+  c.push('// each import module\'s context is the instance: what an import is called for');
+  for (const context of contexts) c.push(`struct ${context} { int unused; };`);
+  c.push('');
+  c.push('void wasm_rt_allocate_memory(wasm_rt_memory_t *memory, uint64_t initial_pages, uint64_t max_pages, bool is64, uint32_t page_size) {');
+  c.push('  memory->page_size = page_size;');
+  c.push('  memory->pages = initial_pages;');
+  c.push('  memory->max_pages = max_pages;');
+  c.push('  memory->is64 = is64;');
+  c.push('  memory->size = initial_pages * page_size;');
+  c.push('  memory->data = porth_aot_memory_hook(memory, memory->size);');
+  c.push('  memory->data_end = memory->data + memory->size;');
+  c.push('}');
+  c.push('uint64_t wasm_rt_grow_memory(wasm_rt_memory_t *memory, uint64_t delta) {');
+  c.push('  const uint64_t old = memory->pages, pages = old + delta;');
+  c.push('  if (delta == 0) return old;');
+  c.push('  if (pages < old || pages > memory->max_pages || pages > (memory->is64 ? (1ull << 48) : 65536ull)) return (uint64_t)-1;');
+  c.push('  uint8_t *data = porth_aot_memory_hook(memory, pages * memory->page_size);');
+  c.push('  if (!data) return (uint64_t)-1;');
+  c.push('  memory->pages = pages;');
+  c.push('  memory->size = pages * memory->page_size;');
+  c.push('  memory->data = data;');
+  c.push('  memory->data_end = data + memory->size;');
+  c.push('  return old;');
+  c.push('}');
+  c.push('void wasm_rt_free_memory(wasm_rt_memory_t *memory) { porth_aot_memory_free_hook(memory); }');
+  c.push('bool wasm_rt_memory_is_default32(const wasm_rt_memory_t *memory) { return !memory->is64 && memory->page_size == WASM_DEFAULT_PAGE_SIZE; }');
+  c.push('');
+  c.push('// the imports');
+  for (const x of importFns.values()) {
+    if (x.kind === 'function') {
+      const params = x.params.map((type, i) => `${type} a${i}`);
+      c.push(`${x.result} ${x.c}(struct ${x.context} *instance${params.map(p => `, ${p}`).join('')}) {`);
+      x.params.forEach((type, i) => c.push(`  porth_aot_args[${i}] = ${toDouble(type, `a${i}`)};`));
+      c.push(`  const f64 result = porth_aot_import_hook(instance, ${x.id}, ${x.params.length});`);
+      c.push('  if (porth_aot_threw) wasm_rt_trap(WASM_RT_TRAP_UNREACHABLE);');
+      if (x.result !== 'void') c.push(`  return ${fromDouble(x.result, 'result')};`);
+      c.push('}');
+    } else {
+      c.push(`${x.type} *${x.c}(struct ${x.context} *instance) { return (${x.type} *)porth_aot_import_ref_hook(instance, ${x.id}); }`);
+    }
+  }
+  c.push('');
+  c.push('// a trap jumps back here: the page throws it');
+  c.push('#if defined(_WIN32)');
+  c.push('#define PORTH_AOT_TRY() (WASM_RT_SAVE_STACK_DEPTH(), wasm_rt_set_unwind_target(&g_wasm_rt_jmp_buf), g_wasm_rt_jmp_buf.initialized = true, _setjmp(g_wasm_rt_jmp_buf.buffer, NULL))');
+  c.push('#else');
+  c.push('#define PORTH_AOT_TRY() wasm_rt_impl_try()');
+  c.push('#endif');
+  c.push('');
+  c.push('static uint32_t porth_aot_key(const uint8_t *bytes, size_t n, uint32_t *second) {');
+  c.push('  uint32_t a = 0x811c9dc5u, b = 0x01000193u ^ (uint32_t)n;');
+  c.push('  for (size_t i = 0; i < n; i++) {');
+  c.push('    a = (a ^ bytes[i]) * 0x01000193u;');
+  c.push('    const uint32_t next = ((b ^ bytes[i]) * 0x5bd1e995u) ^ (b >> 15);');
+  c.push('    b = next;');
+  c.push('  }');
+  c.push('  *second = b;');
+  c.push('  return a;');
+  c.push('}');
+  c.push('');
+  c.push('// which compiled module these bytes are, or -1');
+  c.push('int porth_aot_find(const uint8_t *bytes, size_t n) {');
+  c.push('  uint32_t b, a = porth_aot_key(bytes, n, &b);');
+  modules.forEach((module, i) => c.push(`  if (a == 0x${module.key.slice(0, 8)}u && b == 0x${module.key.slice(8)}u) return ${i};`));
+  c.push('  return -1;');
+  c.push('}');
+  c.push('');
+  c.push('static int porth_aot_initialized;');
+  c.push('');
+  c.push('// an instance of a module: made, then started once the page knows it (its imports\' context is the instance)');
+  c.push('void *porth_aot_alloc(int module) {');
+  c.push('  if (!porth_aot_initialized) {');
+  c.push('    wasm_rt_init();');
+  c.push('    porth_aot_initialized = 1;');
+  c.push('  }');
+  c.push('  switch (module) {');
+  modules.forEach((module, i) => c.push(`  case ${i}: return calloc(1, sizeof(w2c_${module.module}));`));
+  c.push('  }');
+  c.push('  return NULL;');
+  c.push('}');
+  c.push('// 0, or the trap that stopped its start');
+  c.push('int porth_aot_start(int module, void *instance) {');
+  c.push('  wasm_rt_jmp_buf saved = g_wasm_rt_jmp_buf;');
+  c.push('  int trap = PORTH_AOT_TRY();');
+  c.push('  if (trap == 0) {');
+  c.push('    switch (module) {');
+  modules.forEach((module, i) => c.push(`    case ${i}: ${module.instantiate.name}((w2c_${module.module} *)instance${module.instantiate.modules.map(x => `, (struct ${x} *)instance`).join('')}); break;`));
+  c.push('    }');
+  c.push('  }');
+  c.push('  g_wasm_rt_jmp_buf = saved;');
+  c.push('  return trap;');
+  c.push('}');
+  c.push('');
+  c.push('// an exported function called, its arguments and result in porth_aot_args. 0, or the trap that stopped it');
+  c.push('int porth_aot_call(int module, int index, void *instance) {');
+  c.push('  wasm_rt_jmp_buf saved = g_wasm_rt_jmp_buf;');
+  c.push('  int trap = PORTH_AOT_TRY();');
+  c.push('  if (trap == 0) {');
+  c.push('    f64 *args = porth_aot_args;');
+  c.push('    switch (module) {');
+  modules.forEach((module, i) => {
+    c.push(`    case ${i}:`);
+    c.push('      switch (index) {');
+    module.exports.forEach((x, j) => {
+      if (x.kind !== 'function') return;
+      const call = `${x.c}((w2c_${module.module} *)instance${x.params.map((type, k) => `, ${fromDouble(type, `args[${k}]`)}`).join('')})`;
+      c.push(`      case ${j}: ${x.result === 'void' ? `${call}; break;` : `args[0] = ${toDouble(x.result, call)}; break;`}`);
+    });
+    c.push('      }');
+    c.push('      break;');
+  });
+  c.push('    }');
+  c.push('  }');
+  c.push('  g_wasm_rt_jmp_buf = saved;');
+  c.push('  return trap;');
+  c.push('}');
+  c.push('');
+  c.push('// an exported memory, table or global: where it is');
+  c.push('void *porth_aot_export(int module, int index, void *instance) {');
+  c.push('  switch (module) {');
+  modules.forEach((module, i) => {
+    c.push(`  case ${i}:`);
+    c.push('    switch (index) {');
+    module.exports.forEach((x, j) => {
+      if (x.kind !== 'function') c.push(`    case ${j}: return ${x.c}((w2c_${module.module} *)instance);`);
+    });
+    c.push('    }');
+    c.push('    break;');
+  });
+  c.push('  }');
+  c.push('  return NULL;');
+  c.push('}');
+  c.push('');
+  c.push('const char *porth_aot_trap_message(int trap) { return wasm_rt_strerror((wasm_rt_trap_t)trap); }');
+  c.push('');
+  c.push('// a memory as the page knows one: made by new WebAssembly.Memory, read and grown');
+  c.push('void *porth_aot_memory_new(uint64_t initial, uint64_t maximum) {');
+  c.push('  wasm_rt_memory_t *memory = calloc(1, sizeof(wasm_rt_memory_t));');
+  c.push('  wasm_rt_allocate_memory(memory, initial, maximum, false, WASM_DEFAULT_PAGE_SIZE);');
+  c.push('  return memory;');
+  c.push('}');
+  c.push('uint64_t porth_aot_memory_grow(void *memory, uint64_t delta) { return wasm_rt_grow_memory((wasm_rt_memory_t *)memory, delta); }');
+  c.push('uint64_t porth_aot_memory_size(void *memory) { return ((wasm_rt_memory_t *)memory)->size; }');
+  c.push('uint64_t porth_aot_memory_pages(void *memory) { return ((wasm_rt_memory_t *)memory)->pages; }');
+  c.push('uint8_t *porth_aot_memory_data(void *memory) { return ((wasm_rt_memory_t *)memory)->data; }');
+  fs.writeFileSync(path.join(dir, 'porth_aot.c'), c.join('\n') + '\n');
+  fs.writeFileSync(path.join(dir, 'files.txt'), [ 'porth_aot.c', ...modules.flatMap(x => x.sources) ].join('\n') + '\n');
+
+  // what the page needs to link an instance and wrap its exports: names, kinds and types, in import id order
+  const describe = x => ({ module: x.module, name: x.name, kind: x.kind, ...(x.kind === 'function' ? { result: x.result, params: x.params } : { type: x.type }) });
+  const imports = [ ...importFns.values() ].map(describe);
+  const table = modules.map(module => ({
+    key: module.key,
+    imports: module.imports.map(x => importFns.get(x.c).id),
+    exports: module.exports.map(x => ({ name: x.name, kind: x.kind, ...(x.kind === 'function' ? { result: x.result, params: x.params } : { type: x.type }) })),
+  }));
+  const glue = path.join(dir, 'porth-wasm-aot.mjs');
+  fs.writeFileSync(glue, `// generated by bin/porth.js: the WebAssembly modules compiled in\nimport { registerAot } from ${JSON.stringify(path.join(root, 'runtime/wasm-aot.js'))};\nregisterAot(${JSON.stringify(imports)}, ${JSON.stringify(table)});\n`);
+  return { dir, glue, wabt, count: modules.length };
+};
+
 // --- zig: PORTH_ZIG, or the one on the path when it is the pinned minor version, or a download
 
 const zigPkgs = path.join(cache, 'zig-pkg');
@@ -637,6 +980,7 @@ const link = (units, angle, dawn, openxr) => {
       ...(options.debug ? [ '-Dsymbols' ] : []),
       ...(angle ? [ `-Dangle=${angle}` ] : []),
       ...(options.wasm ? [ '-Dwasm' ] : []),
+      ...(aot ? [ `-Daot=${aot.dir}`, `-Dwabt=${aot.wabt}` ] : []),
       ...(dawn ? [ `-Ddawn=${dawn}` ] : []),
       ...(openxr ? [ `-Dopenxr=${openxr}` ] : []),
       // PORTH_UNIT_OBJECTS=<dir>: link units compiled by another C compiler, to compare
@@ -861,6 +1205,8 @@ const script = step('prepared modules', prepare);
 // the header runtime/webgpu.js compiles against comes with the library
 const dawn = options.webgpu ? fetchDawn() : null;
 const openxr = options.xr ? fetchOpenxr() : null;
+// the WebAssembly modules it can load, compiled to C
+const aot = options.wasm ? step('compiled WebAssembly to C', compileWasm) : null;
 const units = step('compiled to C', () => emitUnits(script));
 const angle = fetchAngle();
 const bin = step(`built for ${triple}`, () => link(units, angle, dawn, openxr));

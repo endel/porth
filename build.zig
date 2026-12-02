@@ -25,6 +25,8 @@ pub fn build(b: *std.Build) void {
     const sdk = b.option([]const u8, "sdk", "Apple SDK to compile against (iOS)");
     const main_unit = b.option([]const u8, "main-unit", "The unit defining main, renamed where the platform owns it (iOS)");
     const wasm = b.option(bool, "wasm", "Link wasmz, the interpreter behind the page's WebAssembly") orelse false;
+    const aot = b.option([]const u8, "aot", "Directory of the page's WebAssembly modules compiled to C by wasm2c (files.txt lists them)");
+    const wabt = b.option([]const u8, "wabt", "Directory of a wabt release: wasm2c's runtime, for -Daot");
     const resources = b.option([]const u8, "resources", "Resource script compiled into a Windows executable: its icon");
     const dawn = b.option([]const u8, "dawn", "Directory of a Dawn build (include/, lib/libwebgpu_dawn.a): links WebGPU");
     const openxr = b.option([]const u8, "openxr", "Directory of Khronos's OpenXR-SDK (include/, src/loader): links WebXR");
@@ -120,6 +122,23 @@ pub fn build(b: *std.Build) void {
         mod.addCSourceFile(.{ .file = .{ .cwd_relative = b.pathJoin(&.{ units, main_unit.? }) }, .flags = main_flags.items });
     }
     mod.addIncludePath(.{ .cwd_relative = units });
+    // WebAssembly compiled ahead of time (bin/porth.js, runtime/wasm-aot.js): the modules' C and wasm2c's runtime, its
+    // memory checked by bounds (no guard pages to reserve, no signal handlers), the call depth counted. The runtime's
+    // memory functions are porth_aot.c's: a memory is an ArrayBuffer of porffor's, which the page reads in place
+    if (aot) |dir| {
+        const rt = b.pathJoin(&.{ wabt orelse fatal("-Daot needs -Dwabt"), "share/wabt/wasm2c" });
+        const aot_flags: []const []const u8 = &.{ "-O2", "-w", "-DWASM_RT_USE_MMAP=0", "-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1", "-DWASM_RT_STACK_DEPTH_COUNT=1", "-DWASM_RT_MAX_CALL_STACK_DEPTH=20000", "-DWASM_RT_SKIP_SIGNAL_RECOVERY=1", "-fno-strict-aliasing" };
+        const listed = std.Io.Dir.cwd().readFileAlloc(b.graph.io, b.pathJoin(&.{ dir, "files.txt" }), b.allocator, .unlimited) catch
+            fatal("cannot read the compiled WebAssembly's file list");
+        var aot_files: std.ArrayList([]const u8) = .empty;
+        var lines = std.mem.tokenizeAny(u8, listed, "\r\n");
+        while (lines.next()) |file| aot_files.append(b.allocator, file) catch @panic("OOM");
+        mod.addIncludePath(.{ .cwd_relative = dir });
+        mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ wabt.?, "include" }) });
+        mod.addIncludePath(.{ .cwd_relative = rt });
+        mod.addCSourceFiles(.{ .root = .{ .cwd_relative = dir }, .files = aot_files.items, .flags = aot_flags });
+        mod.addCSourceFiles(.{ .root = .{ .cwd_relative = rt }, .files = &.{ "wasm-rt-impl.c", "wasm-rt-exceptions-impl.c" }, .flags = aot_flags });
+    }
     mod.addIncludePath(b.path("platform"));
     mod.addIncludePath(b.path("platform/include"));
     // headers only: porf.h includes these whenever the node runtime is in the program

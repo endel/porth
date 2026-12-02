@@ -142,6 +142,14 @@ class Module {
   constructor(source) {
     // a copy: the caller's buffer is theirs to change
     const bytes = bytesOf(source).slice(), size = bytes.length;
+    // a module compiled into the program (runtime/wasm-aot.js) runs as compiled code
+    const aot = globalThis.__porth_wasmAot, compiled = aot ? aot.find(bytes) : -1;
+    if (compiled >= 0) {
+      this._aot = compiled;
+      this._imports = aot.moduleImports(compiled);
+      this._exports = aot.moduleExports(compiled);
+      return;
+    }
     const sections = readSections(bytes);
     let handle = 0;
     Porffor.c`{
@@ -355,6 +363,10 @@ const callFailed = () => {
 
 class Instance {
   constructor(module, imports = {}) {
+    if (module._aot !== undefined) {
+      this.exports = globalThis.__porth_wasmAot.instantiate(module._aot, imports);
+      return;
+    }
     let linker = 0;
     Porffor.c`linker = (f64)(uintptr_t)wasmz_linker_new();`;
     for (const entry of module._imports) {
