@@ -99,6 +99,23 @@ static LONG CALLBACK walk_fault(EXCEPTION_POINTERS *info) {
   return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+// one frame up a stack whose words lie between low and high: whether it climbed and stayed between them (a walk that
+// left the stack or stopped climbing has lost its way)
+static int unwind_step(CONTEXT *ctx, DWORD64 low, DWORD64 high) {
+  DWORD64 base, establisher;
+  const DWORD64 before = ctx->Rsp;
+  void *handler;
+  const RUNTIME_FUNCTION *fn = function_at(ctx->Rip, &base);
+  if (fn) RtlVirtualUnwind(0, base, ctx->Rip, (PRUNTIME_FUNCTION)fn, ctx, &handler, &establisher, NULL);
+  else {
+    // a leaf: its return address is on top of the stack
+    if (ctx->Rsp < low || ctx->Rsp + 8 > high) return 0;
+    ctx->Rip = *(DWORD64 *)ctx->Rsp;
+    ctx->Rsp += 8;
+  }
+  return ctx->Rsp > before && ctx->Rsp >= low && ctx->Rsp < high;
+}
+
 static void walk(sample *s, CONTEXT *ctx) {
   const DWORD64 floor = ctx->Rsp;
   walk_faulted = 0;
@@ -108,17 +125,7 @@ static void walk(sample *s, CONTEXT *ctx) {
     walking = 1;
     while (s->depth < DEPTH && ctx->Rip) {
       s->frames[s->depth++] = ctx->Rip;
-      DWORD64 base, establisher, before = ctx->Rsp;
-      void *handler;
-      const RUNTIME_FUNCTION *fn = function_at(ctx->Rip, &base);
-      if (fn) RtlVirtualUnwind(0, base, ctx->Rip, (PRUNTIME_FUNCTION)fn, ctx, &handler, &establisher, NULL);
-      else {
-        // a leaf: its return address is on top of the stack
-        ctx->Rip = *(DWORD64 *)ctx->Rsp;
-        ctx->Rsp += 8;
-      }
-      // a walk that left the stack or stopped climbing has lost its way
-      if (ctx->Rsp <= before || ctx->Rsp < floor || ctx->Rsp >= stack_top - 8) break;
+      if (!unwind_step(ctx, floor, stack_top - 8)) break;
     }
   }
   walking = 0;
@@ -161,6 +168,13 @@ static DWORD WINAPI sampling(void *unused) {
 static entry *names;
 static int name_count;
 static struct { DWORD64 address; int name; } *slots;
+
+// the tables name_of fills: whether there is room for them
+static int make_names(void) {
+  if (!names) names = calloc(MAX_NAMES, sizeof(entry));
+  if (!slots) slots = calloc(SLOTS, sizeof(*slots));
+  return names && slots;
+}
 
 static int by_self(const void *a, const void *b) { return ((const entry *)b)->self > ((const entry *)a)->self ? 1 : -1; }
 static int by_inclusive(const void *a, const void *b) { return ((const entry *)b)->inclusive > ((const entry *)a)->inclusive ? 1 : -1; }
@@ -263,9 +277,7 @@ static void report(void) {
   FILE *out = strcmp(destination, "1") ? fopen(destination, "w") : stderr;
   if (!out) out = stderr;
   load_symbols(out);
-
-  names = calloc(MAX_NAMES, sizeof(entry));
-  slots = calloc(SLOTS, sizeof(*slots));
+  if (!make_names()) return;
   // PORTH_PROFILE_CALLERS=object_get: who called the functions with that in their name, and for how much of the time.
   // PORTH_PROFILE_CALLERS=icSlow,object_get: who called them through others with the second part in theirs
   static char wanted[100];
@@ -316,6 +328,7 @@ static void report(void) {
 // thread's stack, its frames named from the .pdb of a --debug build (whose code has the unwind tables to walk; an
 // optimized build's walk stops early or strays, but its first frame is right)
 static DWORD main_id;
+int porth_is_worker(void);
 
 // a fault inside the loader (a library loading, which the desktop's window hooks do as a window is made) leaves its
 // lock held by this thread: loading dbghelp then faults again, and the system's dispatch of that spins forever
@@ -332,7 +345,7 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *info) {
   fprintf(stderr, "porth: crashed (exception 0x%08lx", (unsigned long)r->ExceptionCode);
   if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2)
     fprintf(stderr, ", %s 0x%llx", r->ExceptionInformation[0] == 8 ? "executing" : r->ExceptionInformation[0] ? "writing" : "reading", (unsigned long long)r->ExceptionInformation[1]);
-  fprintf(stderr, ") on %s thread%s:\n", GetCurrentThreadId() == main_id ? "the main" : "another", getenv("PORTH_WORKER") ? " of a worker's process" : "");
+  fprintf(stderr, ") on %s thread%s:\n", GetCurrentThreadId() == main_id ? "the main" : "another", porth_is_worker() ? " of a worker's process" : "");
   fflush(stderr);
   program_bounds();
   if (loader_locked_here()) fprintf(stderr, "  (in the loader: frames as offsets in their modules, walked without unwind tables)\n");
@@ -340,26 +353,15 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *info) {
     list_modules();
     load_symbols(stderr);
   }
-  names = calloc(MAX_NAMES, sizeof(entry));
-  slots = calloc(SLOTS, sizeof(*slots));
   const NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
   const DWORD64 low = (DWORD64)tib->StackLimit, high = (DWORD64)tib->StackBase;
   CONTEXT ctx = *info->ContextRecord;
-  for (int depth = 0; depth < 48 && ctx.Rip && names && slots; depth++) {
-    const DWORD64 at = depth ? ctx.Rip - 1 : ctx.Rip;
+  for (int depth = 0; depth < 48 && ctx.Rip && make_names(); depth++) {
+    // a return address belongs to the call before it
+    const char *name = names[name_of(depth ? ctx.Rip - 1 : ctx.Rip)].name;
     // a walk without unwind tables reads every word up the stack: only those that point into a module
-    const char *name = names[name_of(at)].name;
     if (depth == 0 || name[0] != '?') fprintf(stderr, "  %2d  %s\n", depth, name);
-    DWORD64 base, establisher, before = ctx.Rsp;
-    void *handler;
-    const RUNTIME_FUNCTION *fn = function_at(ctx.Rip, &base);
-    if (fn) RtlVirtualUnwind(0, base, ctx.Rip, (PRUNTIME_FUNCTION)fn, &ctx, &handler, &establisher, NULL);
-    else {
-      if (ctx.Rsp < low || ctx.Rsp + 8 > high) break;
-      ctx.Rip = *(DWORD64 *)ctx.Rsp;
-      ctx.Rsp += 8;
-    }
-    if (ctx.Rsp <= before || ctx.Rsp < low || ctx.Rsp >= high) break;
+    if (!unwind_step(&ctx, low, high)) break;
   }
   fflush(stderr);
   // gone now, with the exception as its exit code: error reporting would hold the process for seconds (a worker's

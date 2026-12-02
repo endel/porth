@@ -22,6 +22,8 @@
 extern "C" {
 #include "porth_html.h"
 plutovg_font_face_cache_t *porth_canvas_fonts(void);
+extern const char *const porth_canvas_fallbacks[];
+extern const size_t porth_canvas_fallback_count;
 plutovg_surface_t *porth_canvas_surface(int id);
 const char *porth_base_path(void);
 const unsigned char *porth_read_file(const char *path, size_t *size);
@@ -57,7 +59,6 @@ struct html_image {
   uint32_t color = 0;
 };
 
-const char *const sans[] = { "Helvetica Neue", "Helvetica", "Arial", "Segoe UI", "DejaVu Sans", "Liberation Sans", "Noto Sans", "Verdana" };
 const char *const serif[] = { "Times New Roman", "Times", "Georgia", "DejaVu Serif", "Liberation Serif", "Noto Serif" };
 const char *const mono[] = { "Consolas", "Menlo", "Courier New", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono" };
 
@@ -178,7 +179,6 @@ class container : public litehtml::document_container {
   float scale = 1, width = 0, height = 0;
   std::string cursor;
   std::unordered_map<std::string, html_image> images;
-  bool has_canvas = false;
   // where canvases were drawn in the last whole paint, in CSS pixels: repainted alone when only they changed
   std::vector<litehtml::position> canvas_rects;
   bool recording = true;
@@ -297,12 +297,12 @@ class container : public litehtml::document_container {
       plutovg_font_face_t *face = nullptr;
       if (key == "serif") face = try_list(serif, std::size(serif));
       else if (key == "monospace") face = try_list(mono, std::size(mono));
-      else if (key == "sans-serif" || key == "system-ui" || key == "ui-sans-serif" || key == "-apple-system") face = try_list(sans, std::size(sans));
+      else if (key == "sans-serif" || key == "system-ui" || key == "ui-sans-serif" || key == "-apple-system") face = try_list(porth_canvas_fallbacks, porth_canvas_fallback_count);
       else if (!name.empty()) face = plutovg_font_face_cache_get(cache, name.c_str(), bold, italic);
       if (face) return face;
       start = comma + 1;
     }
-    if (auto *f = try_list(sans, std::size(sans))) return f;
+    if (auto *f = try_list(porth_canvas_fallbacks, porth_canvas_fallback_count)) return f;
     return bold || italic ? pick_face(families, false, false) : nullptr;
   }
 
@@ -411,10 +411,7 @@ class container : public litehtml::document_container {
 
   // the image's pixels for drawing at w x h device pixels: an SVG is rasterized at that size
   plutovg_surface_t *pixels(html_image *img, int w, int h) {
-    if (img->canvas) {
-      has_canvas = true;
-      return porth_canvas_surface(img->canvas);
-    }
+    if (img->canvas) return porth_canvas_surface(img->canvas);
     if (img->surface) return img->surface;
     if (!img->svg || w <= 0 || h <= 0 || img->w <= 0 || img->h <= 0) return nullptr;
     if (img->raster && img->raster_w == w && img->raster_h == h) return img->raster;
@@ -616,11 +613,7 @@ class container : public litehtml::document_container {
     plutovg_canvas_save(c);
     apply_clip(c, clip);
     litehtml::border_radiuses inner = bd.radius;
-    inner.top_left_x -= l; inner.top_left_y -= t;
-    inner.top_right_x -= r; inner.top_right_y -= t;
-    inner.bottom_right_x -= r; inner.bottom_right_y -= b;
-    inner.bottom_left_x -= l; inner.bottom_left_y -= b;
-    inner.fix_values();
+    inner -= litehtml::margins{ l, r, t, b };
     const float ix = p.x + l, iy = p.y + t, iw = p.width - l - r, ih = p.height - t - b;
     const bool same = bd.top.color == bd.right.color && bd.top.color == bd.bottom.color && bd.top.color == bd.left.color;
     const bool dashed = bd.top.style == litehtml::border_style_dashed || bd.top.style == litehtml::border_style_dotted;
@@ -629,9 +622,7 @@ class container : public litehtml::document_container {
       const float w = t, dash = bd.top.style == litehtml::border_style_dotted ? w : w * 3;
       const float dashes[2] = { dash, bd.top.style == litehtml::border_style_dotted ? w : w * 2 };
       litehtml::border_radiuses mid = bd.radius;
-      mid.top_left_x -= w / 2; mid.top_left_y -= w / 2; mid.top_right_x -= w / 2; mid.top_right_y -= w / 2;
-      mid.bottom_right_x -= w / 2; mid.bottom_right_y -= w / 2; mid.bottom_left_x -= w / 2; mid.bottom_left_y -= w / 2;
-      mid.fix_values();
+      mid -= litehtml::margins{ w / 2, w / 2, w / 2, w / 2 };
       rounded(c, p.x + w / 2, p.y + w / 2, p.width - w, p.height - w, mid);
       plutovg_canvas_set_line_width(c, w);
       plutovg_canvas_set_dash(c, 0, dashes, 2);
@@ -681,9 +672,7 @@ class container : public litehtml::document_container {
     const int steps = blur > 0 ? std::min(12, std::max(3, (int)(blur / 2))) : 1;
     auto grown = [&](float by) {
       litehtml::border_radiuses r = radius;
-      r.top_left_x += by; r.top_left_y += by; r.top_right_x += by; r.top_right_y += by;
-      r.bottom_right_x += by; r.bottom_right_y += by; r.bottom_left_x += by; r.bottom_left_y += by;
-      r.fix_values();
+      r += litehtml::margins{ by, by, by, by };
       return r;
     };
     if (!s.inset) {
@@ -845,6 +834,22 @@ container *page = nullptr;
 litehtml::document::ptr doc;
 std::string last_html;
 
+// a CSS function's arguments, from just past its "(": the first, and the rest after the first comma at its own depth
+// (missing without one), and where it ends, past its ")". False when its parentheses do not close
+bool css_call(const std::string &text, size_t from, size_t &end, std::string &first, std::string &rest, const char *missing) {
+  size_t comma = std::string::npos;
+  int depth = 1;
+  for (end = from; end < text.size() && depth > 0; end++) {
+    if (text[end] == '(') depth++;
+    else if (text[end] == ')') depth--;
+    else if (text[end] == ',' && depth == 1 && comma == std::string::npos) comma = end;
+  }
+  if (depth != 0) return false;
+  first = trim(text.substr(from, (comma == std::string::npos ? end - 1 : comma) - from));
+  rest = comma == std::string::npos ? missing : trim(text.substr(comma + 1, end - 1 - comma - 1));
+  return true;
+}
+
 // env() is CSS litehtml does not know, and a value using it is dropped whole: `max(20px, env(safe-area-inset-left,
 // 0px))` would leave a property unset. The safe area's insets are the window's, any other name its fallback
 std::string resolve_env(const std::string &text) {
@@ -862,16 +867,9 @@ std::string resolve_env(const std::string &text) {
       at = start + 4;
       continue;
     }
-    size_t end = start + 4, comma = std::string::npos;
-    int depth = 1;
-    for (; end < text.size() && depth > 0; end++) {
-      if (text[end] == '(') depth++;
-      else if (text[end] == ')') depth--;
-      else if (text[end] == ',' && depth == 1 && comma == std::string::npos) comma = end;
-    }
-    if (depth != 0) break;
-    const std::string name = trim(text.substr(start + 4, (comma == std::string::npos ? end - 1 : comma) - start - 4));
-    std::string value = comma == std::string::npos ? "0px" : trim(text.substr(comma + 1, end - 1 - comma - 1));
+    size_t end;
+    std::string name, value;
+    if (!css_call(text, start + 4, end, name, value, "0px")) break;
     const char *sides[] = { "safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left" };
     for (int i = 0; i < 4; i++) if (name == sides[i]) value = std::to_string(safe[i]) + "px";
     out.append(text, at, start - at);
@@ -969,16 +967,9 @@ std::string resolve_vars(const litehtml::html_tag *tag, const std::string &value
   std::string out;
   size_t at = 0;
   for (size_t start; (start = value.find("var(", at)) != std::string::npos;) {
-    size_t end = start + 4, comma = std::string::npos;
-    int nesting = 1;
-    for (; end < value.size() && nesting > 0; end++) {
-      if (value[end] == '(') nesting++;
-      else if (value[end] == ')') nesting--;
-      else if (value[end] == ',' && nesting == 1 && comma == std::string::npos) comma = end;
-    }
-    if (nesting != 0) break;
-    const std::string name = trim(value.substr(start + 4, (comma == std::string::npos ? end - 1 : comma) - start - 4));
-    std::string replacement = comma == std::string::npos ? "" : trim(value.substr(comma + 1, end - 1 - comma - 1));
+    size_t end;
+    std::string name, replacement;
+    if (!css_call(value, start + 4, end, name, replacement, "")) break;
     litehtml::css_token_vector tokens;
     if (tag->get_custom_property(litehtml::_id(name), tokens)) replacement = litehtml::get_repr(tokens);
     out.append(value, at, start - at);
@@ -990,13 +981,12 @@ std::string resolve_vars(const litehtml::html_tag *tag, const std::string &value
 }
 
 // the transformed elements of the page, their transform and transform-origin, and where they were last painted: the
-// matrix from their own coordinates (the page's, as litehtml laid it out) to the window's, and their border box
+// matrix from their own coordinates (the page's, as litehtml laid it out) to the window's, and what they hold
 struct transform_box {
   litehtml::element::ptr el;
   std::string value, origin;
   plutovg_matrix_t matrix = { 1, 0, 0, 1, 0, 0 };
-  litehtml::position box;
-  // where litehtml laid it out with all in it, which can be outside its box
+  // where litehtml laid it out with all in it, which can be outside its border box
   litehtml::position bounds;
   bool painted = false;
 };
@@ -1050,7 +1040,7 @@ float transform_number(const std::string &arg) {
 
 // the matrix of a transform for an element whose border box is box: around transform-origin, the functions applied
 // right to left as CSS does. 3D functions give their 2D part; perspective and rotations out of the plane are left out
-bool transform_matrix(const transform_box &t, const litehtml::position &box, plutovg_matrix_t &m) {
+void transform_matrix(const transform_box &t, const litehtml::position &box, plutovg_matrix_t &m) {
   const float w = box.width, h = box.height, font = t.el->css().get_font_size();
   float ox = w / 2, oy = h / 2;
   {
@@ -1137,7 +1127,6 @@ bool transform_matrix(const transform_box &t, const litehtml::position &box, plu
     }
   }
   plutovg_matrix_translate(&m, -cx, -cy);
-  return true;
 }
 
 }  // namespace
@@ -1150,16 +1139,16 @@ void container::push_mask(litehtml::uint_ptr, const std::vector<litehtml::mask_l
     if (layer.source.type == litehtml::image::type_url && marker(layer.source.url.c_str())) mark = &layer;
   }
   const int index = mark ? std::atoi(mark->source.url.c_str() + 16) : -1;
-  plutovg_matrix_t m;
-  if (index < 0 || index >= (int)transform_boxes.size() || !transform_matrix(transform_boxes[index], mark->border_box, m)) {
+  if (index < 0 || index >= (int)transform_boxes.size()) {
     mask_pushed.push_back(false);
     return;
   }
+  auto &t = transform_boxes[index];
+  plutovg_matrix_t m;
+  transform_matrix(t, mark->border_box, m);
   xf_stack.push_back(xf);
   plutovg_matrix_multiply(&xf, &m, &xf);
-  auto &t = transform_boxes[index];
   t.matrix = xf;
-  t.box = mark->border_box;
   t.painted = true;
   plutovg_canvas_save(main);
   plutovg_canvas_transform(main, &m);
@@ -1214,29 +1203,33 @@ void collect_boxes(const litehtml::element::ptr &el) {
       const float ratio = parse_ratio(resolve_vars(tag.get(), litehtml::get_repr(tokens)));
       if (ratio > 0) ratio_boxes.push_back({ el, ratio, el->css().get_width(), el->css().get_height() });
     }
-    // a marker from a collection before, on an element litehtml did not compute again
-    litehtml::mask mask = el->css().get_mask();
-    const auto stale = std::remove_if(mask.m_image.begin(), mask.m_image.end(), [](const litehtml::image &image) {
-      return image.type == litehtml::image::type_url && image.url.rfind("porth-transform:", 0) == 0;
-    });
-    if (stale != mask.m_image.end()) {
-      mask.m_image.erase(stale, mask.m_image.end());
-      el->css().set_mask(mask);
-    }
+    int index = -1;
     if (tag->get_custom_property(transform_key, tokens)) {
       const std::string value = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
       if (!value.empty() && lower(value) != "none") {
         std::string origin = "50% 50%";
         if (tag->get_custom_property(origin_key, tokens)) origin = resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true));
-        const int index = (int)transform_boxes.size();
+        index = (int)transform_boxes.size();
         transform_boxes.push_back({ el, value, origin });
         transform_index[el.get()] = index;
+      }
+    }
+    // its marker, in place of one from a collection before on an element litehtml did not compute again: the mask is
+    // copied only when one of those is there
+    const auto marker_image = [](const litehtml::image &image) {
+      return image.type == litehtml::image::type_url && container::marker(image.url.c_str());
+    };
+    const auto &now = el->css().get_mask().m_image;
+    if (index >= 0 || std::any_of(now.begin(), now.end(), marker_image)) {
+      litehtml::mask mask = el->css().get_mask();
+      mask.m_image.erase(std::remove_if(mask.m_image.begin(), mask.m_image.end(), marker_image), mask.m_image.end());
+      if (index >= 0) {
         litehtml::image mark;
         mark.type = litehtml::image::type_url;
         mark.url = "porth-transform:" + std::to_string(index);
         mask.m_image.push_back(mark);
-        el->css().set_mask(mask);
       }
+      el->css().set_mask(mask);
     }
   }
   for (const auto &child : el->children()) collect_boxes(child);
@@ -1257,6 +1250,24 @@ void reset_ratios() {
   }
 }
 
+// the first box litehtml laid out for an element, or null
+std::shared_ptr<litehtml::render_item> first_renderer(const litehtml::element::ptr &el) {
+  std::shared_ptr<litehtml::render_item> ri;
+  el->run_on_renderers([&](const std::shared_ptr<litehtml::render_item> &r) {
+    ri = r;
+    return false;
+  });
+  return ri;
+}
+
+// a laid out box with its padding and borders
+litehtml::position border_box(const std::shared_ptr<litehtml::render_item> &ri) {
+  litehtml::position box = ri->get_placement();
+  box += ri->get_paddings();
+  box += ri->get_borders();
+  return box;
+}
+
 // the auto side of each box with a ratio from the side laid out, in the box box-sizing names (the content box, or with
 // padding and borders); whether any size changed, to lay out again
 bool fit_ratios() {
@@ -1266,11 +1277,7 @@ bool fit_ratios() {
     if (css.get_display() == litehtml::display_none || css.get_display() == litehtml::display_inline) continue;
     const bool auto_width = b.width.is_predefined(), auto_height = b.height.is_predefined();
     if (!auto_width && !auto_height) continue;
-    std::shared_ptr<litehtml::render_item> ri;
-    b.el->run_on_renderers([&](const std::shared_ptr<litehtml::render_item> &r) {
-      ri = r;
-      return false;
-    });
+    const auto ri = first_renderer(b.el);
     if (!ri) continue;
     if (auto_height) {
       const float box = (float)(ri->pos().width + ri->box_sizing_width()), height = box / b.ratio;
@@ -1297,16 +1304,12 @@ bool fit_ratios() {
 // is not counted)
 void subtree_bounds(const std::shared_ptr<litehtml::render_item> &ri, float &x0, float &y0, float &x1, float &y1) {
   for (const auto &child : ri->children()) {
-    litehtml::position p = child->get_placement();
-    const auto &padding = child->get_paddings();
-    const auto &border = child->get_borders();
-    const float left = p.x - padding.left - border.left, top = p.y - padding.top - border.top;
-    const float right = p.x + p.width + padding.right + border.right, bottom = p.y + p.height + padding.bottom + border.bottom;
-    if (right > left && bottom > top) {
-      x0 = std::min(x0, left);
-      y0 = std::min(y0, top);
-      x1 = std::max(x1, right);
-      y1 = std::max(y1, bottom);
+    const litehtml::position box = border_box(child);
+    if ((float)box.width > 0 && (float)box.height > 0) {
+      x0 = std::min(x0, (float)box.x);
+      y0 = std::min(y0, (float)box.y);
+      x1 = std::max(x1, (float)(box.x + box.width));
+      y1 = std::max(y1, (float)(box.y + box.height));
     }
     subtree_bounds(child, x0, y0, x1, y1);
   }
@@ -1317,25 +1320,14 @@ void subtree_bounds(const std::shared_ptr<litehtml::render_item> &ri, float &x0,
 void place_transforms() {
   for (auto &t : transform_boxes) {
     t.painted = false;
-    std::shared_ptr<litehtml::render_item> ri;
-    t.el->run_on_renderers([&](const std::shared_ptr<litehtml::render_item> &r) {
-      ri = r;
-      return false;
-    });
+    const auto ri = first_renderer(t.el);
     if (!ri) continue;
-    litehtml::position box = ri->get_placement();
-    const auto &padding = ri->get_paddings();
-    const auto &border = ri->get_borders();
-    box.x -= padding.left + border.left;
-    box.y -= padding.top + border.top;
-    box.width += padding.left + padding.right + border.left + border.right;
-    box.height += padding.top + padding.bottom + border.top + border.bottom;
+    const litehtml::position box = border_box(ri);
     plutovg_matrix_t m;
-    if (!transform_matrix(t, box, m)) continue;
+    transform_matrix(t, box, m);
     const int outer = t.el->parent() ? transform_of(t.el->parent()) : -1;
     if (outer >= 0 && transform_boxes[outer].painted) plutovg_matrix_multiply(&m, &m, &transform_boxes[outer].matrix);
     t.matrix = m;
-    t.box = box;
     float x0 = box.x, y0 = box.y, x1 = box.x + box.width, y1 = box.y + box.height;
     subtree_bounds(ri, x0, y0, x1, y1);
     t.bounds = litehtml::position(x0, y0, x1 - x0, y1 - y0);
@@ -1541,7 +1533,6 @@ litehtml::position draw_clip(const litehtml::position &clip) {
 bool paint() {
   const int w = (int)std::ceil(page->width * page->scale), h = (int)std::ceil(page->height * page->scale);
   page->begin(w > 0 ? w : 1, h > 0 ? h : 1);
-  page->has_canvas = false;
   page->canvas_rects.clear();
   const litehtml::position clip = draw_clip(litehtml::position(0, 0, page->width, page->height));
   page->reset_opacity();
@@ -1596,19 +1587,13 @@ int porth_html_render(const char *html, double width, double height, double scal
   const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
   if (fresh) {
     // the part that changed made again, or else the page
-    if (doc && patch(last_html, html)) {
-      recollect();
-    } else {
+    if (!(doc && patch(last_html, html))) {
       ratio_boxes.clear();
-      transform_boxes.clear();
-      transform_index.clear();
       doc = litehtml::document::createFromString(prepare_page(html), page, page_master_css);
       numbered.clear();
-      if (doc->root()) {
-        number_elements(doc->root());
-        collect_boxes(doc->root());
-      }
+      if (doc->root()) number_elements(doc->root());
     }
+    recollect();
     last_html = html;
   }
   const uint64_t t1 = debug ? SDL_GetTicksNS() : 0;
@@ -1643,8 +1628,6 @@ int porth_html_repaint(void) {
   visible = paint();
   return visible ? 1 : 0;
 }
-
-int porth_html_has_canvas(void) { return page && page->has_canvas ? 1 : 0; }
 
 int porth_html_repaint_canvases(void) {
   if (!doc || !visible || page->canvas_rects.empty()) return 0;
@@ -1791,13 +1774,6 @@ int porth_html_hit(double x, double y, int *repaint) {
     fprintf(stderr, "porth: page element at %.0f,%.0f: <%s%s%s>\n", x, y, hit->get_tagName() ? hit->get_tagName() : "?", cls ? "." : "", cls ? cls : "");
   }
   return id;
-}
-
-int porth_html_leave(void) {
-  if (!doc) return 0;
-  if (!doc->on_mouse_leave([](const litehtml::position &) {})) return 0;
-  restyle();
-  return 1;
 }
 
 const char *porth_html_cursor(void) { return page ? page->cursor.c_str() : ""; }

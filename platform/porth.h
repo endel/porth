@@ -153,5 +153,6 @@ int porth_worker_status(int handle);
 int porth_worker_supported(void);
 void porth_worker_exit(int code);
 int porth_worker_cores(void);
+int porth_is_worker(void);
 
 #endif

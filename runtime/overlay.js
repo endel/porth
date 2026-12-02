@@ -6,19 +6,40 @@
 // Pointer events go to the element under the pointer when one paints there or is there to be pressed (a button, a
 // link, an input, an image, or anything with a background or a cursor of its own), and to the canvas otherwise: a
 // page's full-window container, transparent, does not take the canvas's clicks. litehtml knows no pointer-events.
-import { htmlRender, htmlRepaint, htmlRepaintCanvases, htmlHasCanvas, htmlHit, htmlLeave, htmlCursor, overlayUpdate } from './native.js';
+import { htmlRender, htmlRepaint, htmlRepaintCanvases, htmlHit, htmlCursor, overlayUpdate } from './native.js';
+import { voidTags, escapeText, escapeAttribute, styleField } from './dom.js';
 
-const voidTags = new Set([ 'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr' ]);
 const skipped = new Set([ 'script', 'template', 'noscript', 'iframe', 'video', 'audio', 'object' ]);
-const escapeText = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const escapeAttribute = text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-const kebab = name => name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
-const camel = name => name.startsWith('--') ? name : name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+
+// a style field's CSS name: a page's few properties, each worked out once (this runs for every one, every frame)
+const kebabs = new Map();
+const kebab = name => {
+  let out = kebabs.get(name);
+  if (out === undefined) kebabs.set(name, out = name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()));
+  return out;
+};
+
+// a cssText's declarations as [name, field, value], parsed once per text (kept for the last few hundred texts)
+const parsedStyles = new Map();
+const declarations = text => {
+  let out = parsedStyles.get(text);
+  if (out !== undefined) return out;
+  out = [];
+  for (const declaration of text.split(';')) {
+    const colon = declaration.indexOf(':');
+    if (colon < 0) continue;
+    const name = declaration.slice(0, colon).trim();
+    if (name !== '') out.push([ name, styleField(name), declaration.slice(colon + 1).trim() ]);
+  }
+  if (parsedStyles.size >= 512) parsedStyles.clear();
+  parsedStyles.set(text, out);
+  return out;
+};
 
 // the nodes the last text numbered: data-porth="n" is nodes.get(n). A node keeps its number for as long as it lives, so
 // that a change to one part of the page leaves the rest of its text as it was, and porth_html.cpp makes only that part
 // again
-let nodes = new Map();
+const nodes = new Map();
 let lastId = 0;
 const number = node => {
   const id = node._porthId ??= ++lastId;
@@ -33,12 +54,7 @@ const styleText = style => {
   let out = '';
   const text = style.cssText;
   if (typeof text === 'string' && text !== '') {
-    for (const declaration of text.split(';')) {
-      const colon = declaration.indexOf(':');
-      if (colon < 0) continue;
-      const name = declaration.slice(0, colon).trim();
-      if (name !== '' && !(camel(name) in style)) out += `${name}:${declaration.slice(colon + 1).trim()};`;
-    }
+    for (const [ name, field, value ] of declarations(text)) if (!(field in style)) out += `${name}:${value};`;
   }
   for (const name in style) {
     if (name === 'cssText') continue;
@@ -54,7 +70,7 @@ const canvasImage = canvas => {
   const context = canvas._context;
   if (canvas._surface || !context || canvas._contextType !== '2d' || !context._id) return '';
   const id = number(canvas);
-  canvasStamp += `${context._id}:${context._version ?? 0},`;
+  canvasStamp += `${context._id}:${context._version},`;
   const style = styleText(canvas.style);
   // its pixel size is its natural size, given as attributes so that a stylesheet's rule sizing it wins, as for a
   // canvas in a browser (an inline size would override the rule)
@@ -121,7 +137,7 @@ const changedAt = (a, b) => {
   while (i < a.length && i < b.length && a.charCodeAt(i) === b.charCodeAt(i)) i++;
   return `...${b.slice(Math.max(0, i - 80), i + 60)}...`;
 };
-let shown = false, hasCanvas = false, repaint = false;
+let shown = false, repaint = false;
 
 /** Lays out and paints the page's elements again where they changed: the frame loop calls it before each frame is
  * shown. Whether the overlay changed. */
@@ -132,7 +148,7 @@ export const overlayFrame = () => {
     overlayUpdate();
     return true;
   }
-  nodes = new Map();
+  nodes.clear();
   canvasStamp = '';
   const writeAt = debug ? performance.now() : 0;
   const text = '<!DOCTYPE html>' + write(document.documentElement);
@@ -158,7 +174,6 @@ export const overlayFrame = () => {
     lastHeight = height;
     lastScale = scale;
     shown = htmlRender(text, width, height, scale);
-    hasCanvas = shown && htmlHasCanvas();
     repaint = false;
     overlayUpdate();
     return true;
@@ -169,8 +184,8 @@ export const overlayFrame = () => {
     overlayUpdate();
     return true;
   }
-  // only canvases in the page were drawn on: only where they are is painted again
-  if (hasCanvas && canvasesChanged && htmlRepaintCanvases()) {
+  // only canvases in the page were drawn on: only where they are is painted again (nothing, when none was drawn)
+  if (canvasesChanged && htmlRepaintCanvases()) {
     overlayUpdate();
     return true;
   }
@@ -179,7 +194,7 @@ export const overlayFrame = () => {
 
 // --- the pointer
 
-let hovered = null;
+let hovered = null, hoveredCursor = '';
 
 const chain = node => {
   const out = [];
@@ -225,15 +240,13 @@ export const overlayTarget = (x, y, Event) => {
   const hit = htmlHit(x, y);
   if (hit & 1) repaint = true;
   const target = hit >= 2 ? nodes.get(hit >> 1) ?? null : null;
-  if (Event) moveHover(target, x, y, Event);
+  if (Event) {
+    moveHover(target, x, y, Event);
+    // the hit is what sets the cursor: asked for once here, not each frame
+    hoveredCursor = target ? htmlCursor() : '';
+  }
   return target;
 };
 
 /** The CSS cursor over the element last hit, '' over the canvas. */
-export const overlayCursor = () => hovered ? htmlCursor() : '';
-
-/** The pointer left the window. */
-export const overlayLeave = (x, y, Event) => {
-  if (htmlLeave()) repaint = true;
-  moveHover(null, x, y, Event);
-};
+export const overlayCursor = () => hovered ? hoveredCursor : '';

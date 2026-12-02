@@ -321,7 +321,10 @@ class Reader {
 /** The value of a message's bytes, after its kind. */
 export const decodeMessage = bytes => new Reader(bytes).read();
 
-const transferList = options => Array.isArray(options) ? options : options?.transfer ?? [];
+export const transferList = options => Array.isArray(options) ? options : options?.transfer ?? [];
+
+// what a link's message is: kind is its first byte
+const MESSAGE = 0, FAILED = 1, NAMED = 2, CLOSED = 3;
 
 // what the transfer list named is the other process's now: detached here, as a browser does
 const detach = transfer => {
@@ -361,23 +364,35 @@ const poll = () => {
     else polling = false;
 };
 
-export class ProcessWorker extends DOMEventTarget {
+/** A Worker as the page sees it, on the page's thread (runtime/web.js) or in a process: how it posts and ends is its own. */
+export class WorkerBase extends DOMEventTarget {
   constructor(script, options) {
     super();
     if (typeof script !== 'function') {
       throw new DOMException(`porth: this worker cannot be compiled in (new Worker(${String(script).slice(0, 60)})): only new Worker(new URL('./file', import.meta.url)) can`, 'SecurityError');
     }
     this._name = options?.name ?? '';
+    // bin/porth.js names the function after the script's file
     this._script = script.name.replace(/^porth_worker_/, '') || 'worker';
     this._terminated = false;
     this.onmessage = null;
     this.onmessageerror = null;
     this.onerror = null;
+  }
+  _fail(err) {
+    console.error('Uncaught (in a worker)', err);
+    this.dispatchEvent(new globalThis.ErrorEvent('error', { message: String(err?.message ?? err), error: err, filename: '', lineno: 0, colno: 0 }));
+  }
+}
+
+export class ProcessWorker extends WorkerBase {
+  constructor(script, options) {
+    super(script, options);
     this._handle = workerSpawn(script.name);
     if (this._handle < 0) throw new DOMException(`porth: the worker ${this._script} could not be started`, 'OperationError');
     if (workerDebug) console.error(`porth: worker ${this._script} started as a process`);
     // its name goes first: what it sees as self.name
-    send(this._handle, 2, this._name, []);
+    send(this._handle, NAMED, this._name, []);
     running.add(this);
     if (!polling) {
       polling = true;
@@ -386,8 +401,7 @@ export class ProcessWorker extends DOMEventTarget {
   }
   postMessage(data, options) {
     if (this._terminated) return;
-    const transfer = transferList(options);
-    send(this._handle, 0, data, transfer);
+    send(this._handle, MESSAGE, data, transferList(options));
   }
   terminate() {
     if (this._terminated) return;
@@ -402,14 +416,13 @@ export class ProcessWorker extends DOMEventTarget {
       if (bytes === null) return;
       if (bytes === false) {
         // gone: closed by its script, or ended by an error that left it
-        running.delete(this);
         const closed = this._closed, status = workerStatus(this._handle);
         this.terminate();
         if (!closed) this._fail(new Error(`porth: the worker ${this._script}'s process ended${status >= 0 ? ` (exit code ${status >>> 0 > 0xffff ? '0x' + (status >>> 0).toString(16) : status})` : ''}`));
         return;
       }
       const kind = bytes[0];
-      if (kind === 3) {
+      if (kind === CLOSED) {
         this._closed = true;
         continue;
       }
@@ -420,24 +433,22 @@ export class ProcessWorker extends DOMEventTarget {
         this.dispatchEvent(new DOMEvent('messageerror', { data: null }));
         continue;
       }
-      if (kind === 1) this._fail(data);
+      if (kind === FAILED) this._fail(data);
         else this.dispatchEvent(new DOMEvent('message', { data }));
     }
-  }
-  _fail(err) {
-    console.error('Uncaught (in a worker)', err);
-    this.dispatchEvent(new globalThis.ErrorEvent('error', { message: String(err?.message ?? err), error: err, filename: '', lineno: 0, colno: 0 }));
   }
 }
 
 // --- the worker's side
 
-class ChildScope extends DOMEventTarget {
-  constructor() {
+/** A worker's global scope, on the page's thread (runtime/web.js) or in a process: posting, closing and where an error
+ * its script lets out of a listener goes (the page's error event on the Worker, as in a browser) are its own. */
+export class WorkerScopeBase extends DOMEventTarget {
+  constructor(name) {
     super();
     this._closed = false;
     this.self = this;
-    this.name = '';
+    this.name = name;
     this.onmessage = null;
     this.onmessageerror = null;
     this.onerror = null;
@@ -452,31 +463,39 @@ class ChildScope extends DOMEventTarget {
     this.setInterval = (callback, delay, ...args) => setInterval(callback, delay, ...args);
     this.clearInterval = handle => clearInterval(handle);
     this.queueMicrotask = callback => queueMicrotask(callback);
-    this.structuredClone = value => decodeMessage(encodeMessage(0, value).bytes);
     // what the worker's script calls by bare name: bound, so they work torn off the scope
-    this.postMessage = (data, options) => {
-      if (this._closed) return;
-      send(0, 0, data, transferList(options));
-    };
-    this.close = () => {
-      if (this._closed) return;
-      this._closed = true;
-      send(0, 3, null, []);
-    };
     this.addEventListener = (type, listener, options) => DOMEventTarget.prototype.addEventListener.call(this, type, listener, options);
     this.removeEventListener = (type, listener) => DOMEventTarget.prototype.removeEventListener.call(this, type, listener);
   }
   importScripts() {
     throw new DOMException('porth: importScripts cannot load code at run time', 'NetworkError');
   }
-  // an error the script lets out of a listener is the page's error event on the Worker, as in a browser (the page
-  // prints it)
   _call(listener, thisArg, event) {
     try {
       listener.call(thisArg, event);
     } catch (err) {
-      send(0, 1, err instanceof Error ? err : new Error(String(err)), []);
+      this._uncaught(err);
     }
+  }
+}
+
+class ChildScope extends WorkerScopeBase {
+  constructor() {
+    super('');
+    this.structuredClone = value => decodeMessage(encodeMessage(MESSAGE, value).bytes);
+    this.postMessage = (data, options) => {
+      if (this._closed) return;
+      send(0, MESSAGE, data, transferList(options));
+    };
+    this.close = () => {
+      if (this._closed) return;
+      this._closed = true;
+      send(0, CLOSED, null, []);
+    };
+  }
+  // the page prints it
+  _uncaught(err) {
+    send(0, FAILED, err instanceof Error ? err : new Error(String(err)), []);
   }
 }
 
@@ -500,7 +519,7 @@ export const workerChild = scripts => {
     try {
       script(scope, scope.postMessage, scope.addEventListener, scope.removeEventListener, scope.close);
     } catch (err) {
-      send(0, 1, err instanceof Error ? err : new Error(String(err)), []);
+      scope._uncaught(err);
     }
   };
   // messages from the page, between the loop's turns; the first is the worker's name, then the script starts
@@ -510,7 +529,7 @@ export const workerChild = scripts => {
       if (bytes === null) break;
       if (bytes === false) workerExit(0);
       const kind = bytes[0], data = decodeMessage(bytes);
-      if (kind === 2) {
+      if (kind === NAMED) {
         scope.name = data;
         if (!started) start();
         continue;

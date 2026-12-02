@@ -487,7 +487,7 @@ const matchesSelector = (node, selector) => matchesCompiled(node, compileSelecto
 
 // --- markup: innerHTML and its kin build and read the tree. Nothing is drawn from it.
 
-const voidTags = new Set([ 'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr' ]);
+export const voidTags = new Set([ 'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr' ]);
 // nothing inside these is markup
 const rawTextTags = new Set([ 'script', 'style', 'textarea', 'title' ]);
 // an open element that ends where one of these begins: <li>a<li>b
@@ -528,7 +528,9 @@ const decodeEntities = text => {
   }
   return out + text.slice(at);
 };
-const escapeText = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// text and attribute values written as markup: most have nothing to escape, and are returned as they are
+export const escapeText = text => text.indexOf('&') < 0 && text.indexOf('<') < 0 && text.indexOf('>') < 0 ? text : text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const escapeAttribute = text => text.indexOf('&') < 0 && text.indexOf('"') < 0 ? text : text.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 
 const isLetter = code => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 const isSpace = code => code === 32 || code === 10 || code === 9 || code === 13 || code === 12;
@@ -670,7 +672,7 @@ const serialize = node => {
   if (node.nodeType !== 1) return serializeChildren(node);
   const tag = node.localName;
   let out = '<' + tag;
-  for (const name of node.getAttributeNames()) out += ` ${name}="${node.getAttribute(name).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`;
+  for (const name of node.getAttributeNames()) out += ` ${name}="${escapeAttribute(node.getAttribute(name))}"`;
   out += '>';
   if (voidTags.has(tag)) return out;
   if (tag === 'script' || tag === 'style') {
@@ -697,6 +699,9 @@ class CSSStyleDeclaration {
   }
 }
 
+// a CSS property's name as a style field: background-color is backgroundColor, a custom property its own name
+export const styleField = name => name.startsWith('--') ? name : name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+
 // a style attribute: kept whole as cssText, where getComputedStyle reads it, and as a field per declaration
 const setStyleText = (style, text) => {
   style.cssText = text;
@@ -705,7 +710,7 @@ const setStyleText = (style, text) => {
     if (colon < 0) continue;
     const name = declaration.slice(0, colon).trim();
     if (name === '') continue;
-    style[name.startsWith('--') ? name : name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = declaration.slice(colon + 1).trim();
+    style[styleField(name)] = declaration.slice(colon + 1).trim();
   }
 };
 

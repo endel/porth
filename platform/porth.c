@@ -74,7 +74,7 @@ static int init(void) {
   // a worker's process (platform/porth_workers.c) has no window, and starting the video subsystem makes one: on
   // Windows a hidden window whose creation loads the desktop's hook libraries, which now and then fault in a
   // process the page started a moment before (the worker never ran). Its screen is the page's: devicePixelRatio 1
-  if (getenv("PORTH_WORKER")) {
+  if (porth_is_worker()) {
     done = -1;
     return 0;
   }

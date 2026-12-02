@@ -191,17 +191,28 @@ const importedAssets = path.join(work, 'assets');
 // esbuild names the graph's files relative to this: '/', or the entry's drive on Windows
 const fsRoot = path.parse(entry).root;
 
+// a graph file's path on disk
+const onDisk = file => path.resolve(fsRoot, file.replace(/[?#].*$/, ''));
+
+// a file served from the page's root, as a bundler's asset url: copied in, named after it and a hash of its bytes
+const emitAsset = file => {
+  const bytes = fs.readFileSync(file), ext = path.extname(file);
+  const name = `${path.basename(file, ext)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${ext}`;
+  fs.mkdirSync(importedAssets, { recursive: true });
+  fs.writeFileSync(path.join(importedAssets, name), bytes);
+  return `/assets/${name}`;
+};
+
 // a stylesheet's url()s of files beside it, served from the page's root like imported assets
 const rootUrls = (css, from) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (whole, quote, ref) => {
   if (/^(data:|[a-z]+:|#|\/)/i.test(ref)) return whole;
   const asset = path.resolve(path.dirname(from), ref.replace(/[?#].*$/, ''));
-  if (!fs.existsSync(asset)) return whole;
-  const bytes = fs.readFileSync(asset), ext = path.extname(asset);
-  const name = `${path.basename(asset, ext)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${ext}`;
-  fs.mkdirSync(importedAssets, { recursive: true });
-  fs.writeFileSync(path.join(importedAssets, name), bytes);
-  return `url("/assets/${name}")`;
+  return fs.existsSync(asset) ? `url("${emitAsset(asset)}")` : whole;
 });
+
+// a stylesheet as a <style> in the page's head, as a bundler's dev server makes it, which the overlay
+// (runtime/overlay.js) lays the page out with
+const styleCode = css => `{ const style = document.createElement('style'); style.textContent = ${JSON.stringify(css)}; document.head.appendChild(style); }\n`;
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
 const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'ReadableStreamDefaultReader', 'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream', 'WebAssembly', 'navigator' ];
@@ -229,7 +240,7 @@ const prepare = () => {
     // what the markup gave the page, then its scripts in order: an inline one is a module beside the build
     const prelude = path.join(work, 'page.js');
     let code = page.title !== null ? `document.title = ${JSON.stringify(page.title)};\n` : '';
-    for (const sheet of page.sheets) code += `{ const style = document.createElement('style'); style.textContent = ${JSON.stringify(rootUrls(sheet.css, sheet.from))}; document.head.appendChild(style); }\n`;
+    for (const sheet of page.sheets) code += styleCode(rootUrls(sheet.css, sheet.from));
     for (const [ key, value ] of Object.entries(page.bodyAttributes)) code += `document.body.setAttribute(${JSON.stringify(key)}, ${JSON.stringify(value)});\n`;
     if (page.body.trim() !== '') code += `document.body.innerHTML = ${JSON.stringify(page.body)};\n`;
     fs.mkdirSync(work, { recursive: true });
@@ -303,13 +314,15 @@ const prepare = () => {
     if (!fs.existsSync(script)) die(`cannot find the worker ${script}, started in ${from}`);
     return script;
   };
-  const workers = new Set(), scanned = new Set();
+  // the scripts' text, read once for the scan and the transform after it
+  const workers = new Set(), scanned = new Set(), texts = new Map();
   for (let found = [ null ]; found.length > 0;) {
     found = [];
     for (const file in graph) {
       if (scanned.has(file) || file[0] === '<' || !(path.extname(file.replace(/[?#].*$/, '')).toLowerCase() in scriptLoaders)) continue;
       scanned.add(file);
-      const source = path.resolve(fsRoot, file.replace(/[?#].*$/, '')), text = fs.readFileSync(source, 'utf8');
+      const source = onDisk(file), text = fs.readFileSync(source, 'utf8');
+      texts.set(source, text);
       if (!text.includes('import.meta.url')) continue;
       for (const match of text.matchAll(workerUrl)) {
         const script = workerScript(source, match[2]);
@@ -329,6 +342,16 @@ const prepare = () => {
   // a worker's script, compiled as a function of its global scope: its imports stay at the top, the rest runs
   // each time a Worker starts it, with its own `self` and what a worker calls by bare name
   const workerModule = script => path.join(out, path.relative(fsRoot, script) + '.worker.mjs');
+  // each one's function named after its file, for what PORTH_DEBUG says of it, and unique: a worker's process finds its
+  // script by that name (two worker.ts in different folders)
+  const workerNames = new Map(), takenNames = new Set();
+  for (const script of workers) {
+    const base = `porth_worker_${path.basename(script).replace(/\.[^.]+$/, '').replace(/\W/g, '_')}`;
+    let name = base;
+    for (let n = 2; takenNames.has(name); n++) name = `${base}_${n}`;
+    takenNames.add(name);
+    workerNames.set(script, name);
+  }
   const asWorker = (code, script) => {
     const imports = [];
     const body = code
@@ -338,15 +361,16 @@ const prepare = () => {
       })
       .replace(/^export\s+(?=(?:async\s+)?(?:function|class|const|let|var)\b)/gm, '')
       .replace(/^export\s*\{[^}]*\}\s*;?[ \t]*$/gm, '');
-    // named after its file, for what PORTH_DEBUG says of it
-    const name = `porth_worker_${path.basename(script).replace(/\.[^.]+$/, '').replace(/\W/g, '_')}`;
+    const left = body.match(/^(?:import\b(?![.(])|export\b).*$/m);
+    if (left) die(`the worker ${script} has an import or export porth cannot move out of its body: ${left[0].slice(0, 80)}`);
+    const name = workerNames.get(script);
     return `${imports.join('\n')}\nexport default function ${name}(self, postMessage, addEventListener, removeEventListener, close) {\n${body}\n}\n`;
   };
 
   for (const file in graph) {
     // esbuild's own helper modules (<define:...>) have nothing on disk
     if (file !== '<stdin>' && (file[0] === '<' || /^[a-z-]{2,}:/.test(file))) continue;
-    const source = path.resolve(fsRoot, file.replace(/[?#].*$/, '')), extension = path.extname(source).toLowerCase();
+    const source = onDisk(file), extension = path.extname(source).toLowerCase();
     let code;
     if (file === '<stdin>') {
       code = start;
@@ -362,25 +386,15 @@ const prepare = () => {
         code = code.replace(workersMark, `import ${JSON.stringify(boot)};`);
       }
     } else if (assetExtensions.includes(extension.slice(1))) {
-      // served from the page's root, like a bundler's asset url
-      const bytes = fs.readFileSync(source);
-      const name = `${path.basename(source, extension)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${extension}`;
-      fs.mkdirSync(importedAssets, { recursive: true });
-      fs.writeFileSync(path.join(importedAssets, name), bytes);
-      code = `export default ${JSON.stringify(`/assets/${name}`)};\n`;
+      code = `export default ${JSON.stringify(emitAsset(source))};\n`;
     } else if (extension === '.css') {
       const css = fs.readFileSync(source, 'utf8');
       if (file.includes('?raw')) code = `export default ${JSON.stringify(css)};\n`;
-      else {
-        // a stylesheet the page imports is a <style> in its head, as a bundler's dev server makes it, which the overlay
-        // (runtime/overlay.js) lays the page out with
-        const rooted = rootUrls(css, source);
-        code =`const style = document.createElement('style');\nstyle.textContent = ${JSON.stringify(rooted)};\ndocument.head.appendChild(style);\n`;
-      }
+      else code = styleCode(rootUrls(css, source));
     } else {
       const loader = scriptLoaders[extension] ?? 'js';
       try {
-        code = transformSync(fs.readFileSync(source, 'utf8'), {
+        code = transformSync(texts.get(source) ?? fs.readFileSync(source, 'utf8'), {
           loader, sourcefile: source, target: 'es2022', jsx: 'automatic', define, logLevel: 'warning',
           ...(loader === 'json' ? { format: 'esm' } : {}),
         }).code;
@@ -566,13 +580,14 @@ const fetchOpenxr = () => {
 // (wasmz, runtime/wasm.js). PORTH_WASM_AOT=0 compiles none
 
 const wabtRelease = '1.0.42';
-const wabtAssets = { 'windows-x64': 'windows-x64', 'linux-x64': 'linux-x64', 'linux-arm64': 'linux-arm64', 'macos-arm64': 'macos-arm64' };
+const wabtHosts = new Set([ 'windows-x64', 'linux-x64', 'linux-arm64', 'macos-arm64' ]);
+const wasm2cIn = wabt => path.join(wabt, 'bin', hostOs === 'windows' ? 'wasm2c.exe' : 'wasm2c');
 
 const fetchWabt = () => {
-  const asset = wabtAssets[`${hostOs}-${process.arch}`];
-  if (!asset) return null;
+  const asset = `${hostOs}-${process.arch}`;
+  if (!wabtHosts.has(asset)) return null;
   const dir = path.join(cache, `wabt-${wabtRelease}-${asset}`);
-  if (fs.existsSync(path.join(dir, 'bin', hostOs === 'windows' ? 'wasm2c.exe' : 'wasm2c'))) return dir;
+  if (fs.existsSync(wasm2cIn(dir))) return dir;
   const url = `https://github.com/WebAssembly/wabt/releases/download/${wabtRelease}/wabt-${wabtRelease}-${asset}.tar.gz`;
   const temp = `${dir}.part`;
   fs.rmSync(temp, { recursive: true, force: true });
@@ -617,6 +632,7 @@ const wasmFiles = () => {
 };
 
 // what wasm2c's header says a module imports and exports: each declaration follows a comment naming it
+const kindOf = type => type === 'wasm_rt_memory_t' ? 'memory' : type.endsWith('table_t') ? 'table' : 'global';
 const readWasmHeader = (text, module) => {
   const lines = text.split('\n').map(line => line.trim());
   const imports = [], exports = [];
@@ -645,18 +661,17 @@ const readWasmHeader = (text, module) => {
         if (!types.test(fn[1]) || params.some(x => !types.test(x) || x === 'void')) return { unsupported: `the import ${moduleName}.${fieldName} takes or gives a ${[ fn[1], ...params ].find(x => !types.test(x))}` };
         imports.push({ module: moduleName, name: fieldName, kind: 'function', c: fn[2], context: fn[3], result: fn[1], params });
       } else if (field) {
-        const kind = field[1] === 'wasm_rt_memory_t' ? 'memory' : field[1].endsWith('table_t') ? 'table' : 'global';
+        const kind = kindOf(field[1]);
         if (kind === 'table') return { unsupported: `the import ${moduleName}.${fieldName} is a table` };
         imports.push({ module: moduleName, name: fieldName, kind, c: field[2], type: field[1], context: contexts.get(field[2]) ?? 'w2c_env' });
-      }
+      } else return { unsupported: `wasm2c declared the import ${moduleName}.${fieldName} in a way porth does not read` };
       continue;
     }
     const name = exported[1];
     const fn = next.match(/^(\w+) (w2c_\w+)\(w2c_\w+\*((?:, \w+)*)\);$/);
     const ref = next.match(/^(wasm_rt_memory_t|wasm_rt_funcref_table_t|wasm_rt_externref_table_t|u32|u64|f32|f64)\* (w2c_\w+)\(w2c_\w+\* instance\);$/);
     if (ref) {
-      const kind = ref[1] === 'wasm_rt_memory_t' ? 'memory' : ref[1].endsWith('table_t') ? 'table' : 'global';
-      exports.push({ name, kind, c: ref[2], type: ref[1] });
+      exports.push({ name, kind: kindOf(ref[1]), c: ref[2], type: ref[1] });
     } else if (fn) {
       const params = fn[3] ? fn[3].slice(2).split(', ') : [];
       // a function with another type (v128, a reference) is not exported to the page
@@ -679,7 +694,7 @@ const compileWasm = () => {
   if (!wabt) return null;
   const dir = path.join(work, 'aot');
   fs.mkdirSync(dir, { recursive: true });
-  const wasm2c = path.join(wabt, 'bin', hostOs === 'windows' ? 'wasm2c.exe' : 'wasm2c');
+  const wasm2c = wasm2cIn(wabt);
   const modules = [], seen = new Set(), keep = new Set([ 'porth_aot.c', 'files.txt' ]);
   for (const file of files) {
     const bytes = fs.readFileSync(file);
@@ -883,23 +898,20 @@ const compileWasm = () => {
   c.push('  return memory;');
   c.push('}');
   c.push('uint64_t porth_aot_memory_grow(void *memory, uint64_t delta) { return wasm_rt_grow_memory((wasm_rt_memory_t *)memory, delta); }');
-  c.push('uint64_t porth_aot_memory_size(void *memory) { return ((wasm_rt_memory_t *)memory)->size; }');
-  c.push('uint64_t porth_aot_memory_pages(void *memory) { return ((wasm_rt_memory_t *)memory)->pages; }');
-  c.push('uint8_t *porth_aot_memory_data(void *memory) { return ((wasm_rt_memory_t *)memory)->data; }');
   fs.writeFileSync(path.join(dir, 'porth_aot.c'), c.join('\n') + '\n');
   fs.writeFileSync(path.join(dir, 'files.txt'), [ 'porth_aot.c', ...modules.flatMap(x => x.sources) ].join('\n') + '\n');
 
   // what the page needs to link an instance and wrap its exports: names, kinds and types, in import id order
-  const describe = x => ({ module: x.module, name: x.name, kind: x.kind, ...(x.kind === 'function' ? { result: x.result, params: x.params } : { type: x.type }) });
-  const imports = [ ...importFns.values() ].map(describe);
+  const typeOf = x => x.kind === 'function' ? { result: x.result, params: x.params } : { type: x.type };
+  const imports = [ ...importFns.values() ].map(x => ({ module: x.module, name: x.name, kind: x.kind, ...typeOf(x) }));
   const table = modules.map(module => ({
     key: module.key,
     imports: module.imports.map(x => importFns.get(x.c).id),
-    exports: module.exports.map(x => ({ name: x.name, kind: x.kind, ...(x.kind === 'function' ? { result: x.result, params: x.params } : { type: x.type }) })),
+    exports: module.exports.map(x => ({ name: x.name, kind: x.kind, ...typeOf(x) })),
   }));
   const glue = path.join(dir, 'porth-wasm-aot.mjs');
   fs.writeFileSync(glue, `// generated by bin/porth.js: the WebAssembly modules compiled in\nimport { registerAot } from ${JSON.stringify(path.join(root, 'runtime/wasm-aot.js'))};\nregisterAot(${JSON.stringify(imports)}, ${JSON.stringify(table)});\n`);
-  return { dir, glue, wabt, count: modules.length };
+  return { dir, glue, wabt };
 };
 
 // --- zig: PORTH_ZIG, or the one on the path when it is the pinned minor version, or a download

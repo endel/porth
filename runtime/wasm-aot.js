@@ -22,9 +22,6 @@ void *porth_aot_export(int module, int index, void *instance);
 const char *porth_aot_trap_message(int trap);
 void *porth_aot_memory_new(uint64_t initial, uint64_t maximum);
 uint64_t porth_aot_memory_grow(void *memory, uint64_t delta);
-uint64_t porth_aot_memory_size(void *memory);
-uint64_t porth_aot_memory_pages(void *memory);
-uint8_t *porth_aot_memory_data(void *memory);
 
 // the page's functions the hooks call, set once (they are module constants, so they stay alive)
 static jsval pw_aot_importer, pw_aot_referrer, pw_aot_allocator, pw_aot_freer;
@@ -114,14 +111,6 @@ const writeCell = (pointer, kind, value) => {
 const takeArgs = (buffer, n) => {
   Porffor.c`memcpy(PW_VIEW(buffer), porth_aot_args, (size_t)NUM(n) * 8);`;
 };
-const giveArgs = (buffer, n) => {
-  Porffor.c`memcpy(porth_aot_args, PW_VIEW(buffer), (size_t)NUM(n) * 8);`;
-};
-const firstArg = () => {
-  let out = 0;
-  Porffor.c`out = porth_aot_args[0];`;
-  return out;
-};
 
 const setThrew = () => {
   Porffor.c`porth_aot_threw = 1;`;
@@ -138,9 +127,16 @@ const trapMessage = trap => {
   return out;
 };
 
-const callC = (module, slot, instance) => {
+// an export called with the first n of buffer's numbers: its result back in buffer[0], and its trap returned (0: none),
+// in one crossing into C
+const callExport = (buffer, n, module, slot, instance) => {
   let trap = 0;
-  Porffor.c`trap = porth_aot_call((int)NUM(module), (int)NUM(slot), (void *)(uintptr_t)NUM(instance));`;
+  Porffor.c`{
+    f64 *values = (f64 *)PW_VIEW(buffer);
+    memcpy(porth_aot_args, values, (size_t)NUM(n) * 8);
+    trap = porth_aot_call((int)NUM(module), (int)NUM(slot), (void *)(uintptr_t)NUM(instance));
+    values[0] = porth_aot_args[0];
+  }`;
   return trap;
 };
 
@@ -287,16 +283,13 @@ const exportFunction = (module, index, instance, spec) => {
   const count = spec.params.length, returns = spec.result !== 'void';
   return (...given) => {
     for (let i = 0; i < count; i++) args[i] = toNumber(given[i]);
-    giveArgs(args, count);
-    const trap = callC(module, index, instance);
+    const trap = callExport(args, count, module, index, instance);
     if (trap !== 0) trapped(trap);
-    return returns ? firstArg() : undefined;
+    return returns ? args[0] : undefined;
   };
 };
 
 // --- the registry runtime/wasm.js asks
-
-const describe = kind => ({ function: 'function', memory: 'memory', global: 'global', table: 'table' })[kind];
 
 const instantiate = (module, importObject) => {
   const spec = moduleTable[module];
@@ -332,8 +325,8 @@ const instantiate = (module, importObject) => {
   return Object.freeze(exports);
 };
 
-const moduleImports = module => moduleTable[module].imports.map(id => ({ module: importTable[id].module, name: importTable[id].name, kind: describe(importTable[id].kind) }));
-const moduleExports = module => moduleTable[module].exports.map(x => ({ name: x.name, kind: describe(x.kind) }));
+const moduleImports = module => moduleTable[module].imports.map(id => ({ module: importTable[id].module, name: importTable[id].name, kind: importTable[id].kind }));
+const moduleExports = module => moduleTable[module].exports.map(x => ({ name: x.name, kind: x.kind }));
 
 /** Called by the generated module (bin/porth.js) with the imports by id and the modules compiled in. */
 export const registerAot = (imports, modules) => {

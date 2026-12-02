@@ -185,7 +185,10 @@ class CanvasRenderingContext2D {
     this._height = wholeSize(canvas.height);
     this._id = createCanvas(this._width, this._height);
     this._pixelCache = null;
-    this._dirty = true;
+    // what was drawn, counted: readback compares it, as does the page's overlay to repaint a canvas shown in the page
+    // (runtime/overlay.js)
+    this._version = 0;
+    this._readVersion = -1;
     this._stack = [];
     this._reset();
   }
@@ -224,7 +227,7 @@ class CanvasRenderingContext2D {
       this._width = wholeSize(canvas.width);
       this._height = wholeSize(canvas.height);
       op(this._id, RESIZE, this._width, this._height, 0, 0, 0, 0);
-      this._version = (this._version ?? 0) + 1;
+      this._version++;
       this._pixelCache = null;
       this._stack = [];
       this._reset();
@@ -232,9 +235,7 @@ class CanvasRenderingContext2D {
     return this._id;
   }
   _draw() {
-    this._dirty = true;
-    // what the page's overlay compares to repaint a canvas shown in the page (runtime/overlay.js)
-    this._version = (this._version ?? 0) + 1;
+    this._version++;
     const id = this._begin();
     op(id, ALPHA, this.globalAlpha, 0, 0, 0, 0, 0);
     op(id, OPERATOR, operators[this.globalCompositeOperation] ?? 0, 0, 0, 0, 0, 0);
@@ -259,12 +260,12 @@ class CanvasRenderingContext2D {
     const id = this._begin(), size = this._width * this._height * 4;
     if (this._pixelCache === null || this._pixelCache.length !== size) {
       this._pixelCache = new Uint8Array(size);
-      this._dirty = true;
+      this._readVersion = -1;
     }
-    if (this._dirty) {
+    if (this._readVersion !== this._version) {
       const start = performance.now();
       readCanvas(id, this._pixelCache);
-      this._dirty = false;
+      this._readVersion = this._version;
       stats.canvas += performance.now() - start;
     }
     return this._pixelCache;
@@ -291,8 +292,7 @@ class CanvasRenderingContext2D {
     op(id, RESIZE, this._width, this._height, 0, 0, 0, 0);
     this._stack = [];
     this._reset();
-    this._dirty = true;
-    this._version = (this._version ?? 0) + 1;
+    this._version++;
   }
 
   // transforms
@@ -404,8 +404,7 @@ class CanvasRenderingContext2D {
     op(id, STROKE_RECT, x, y, w, h, 0, 0);
   }
   clearRect(x, y, w, h) {
-    this._dirty = true;
-    this._version = (this._version ?? 0) + 1;
+    this._version++;
     op(this._begin(), CLEAR_RECT, x, y, w, h, 0, 0);
   }
 
@@ -436,8 +435,7 @@ class CanvasRenderingContext2D {
   }
   createImageData(w, h) { return new ImageData(typeof w === 'number' ? w : w.width, typeof w === 'number' ? h : w.height); }
   putImageData(image, dx, dy) {
-    this._dirty = true;
-    this._version = (this._version ?? 0) + 1;
+    this._version++;
     writeCanvas(this._begin(), image.data, dx, dy, image.width, image.height);
   }
 

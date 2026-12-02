@@ -16,7 +16,7 @@ import { getGamepads } from './gamepads.js';
 import './storage.js';
 import { DOMEvent, DOMEventTarget, DOMNode, HTMLElement, HTMLCanvasElement } from './dom.js';
 import { stats } from './stats.js';
-import { ProcessWorker, processWorkers } from './workers.js';
+import { ProcessWorker, processWorkers, WorkerBase, WorkerScopeBase, transferList } from './workers.js';
 
 // --- fetch
 
@@ -343,28 +343,32 @@ const cloneMessage = (value, transfer) => {
   };
   return copy(value);
 };
-const transferList = options => Array.isArray(options) ? options : options?.transfer ?? [];
 
 // the workers' tasks, in order. A worker that has work queued runs up to a frame's slice of it, then lets a frame go by
 // PORTH_DEBUG names each task that held the thread past a frame: the worker's script and the message's type
 const workerDebug = !!process.env.PORTH_DEBUG;
 const workerTasks = [];
-let workerPumping = false;
+let workerTaskHead = 0, workerPumping = false;
 const pumpWorkers = () => {
   const began = performance.now(), until = began + 8;
   let at = began;
   do {
-    const task = workerTasks.shift();
+    const task = workerTasks[workerTaskHead];
+    workerTasks[workerTaskHead++] = undefined;
     task.run();
     const now = performance.now(), took = now - at;
     if (took > stats.workerWorst) stats.workerWorst = took;
     if (workerDebug && took > 50) console.error(`porth: worker ${task.label} took ${took.toFixed(0)} ms`);
     stats.workerTasks++;
     at = now;
-  } while (workerTasks.length > 0 && at < until);
+  } while (workerTaskHead < workerTasks.length && at < until);
   stats.workers += at - began;
-  if (workerTasks.length > 0) setTimeout(pumpWorkers, 10);
-    else workerPumping = false;
+  if (workerTaskHead < workerTasks.length) setTimeout(pumpWorkers, 10);
+  else {
+    workerTasks.length = 0;
+    workerTaskHead = 0;
+    workerPumping = false;
+  }
 };
 const queueWorkerTask = (label, run) => {
   workerTasks.push({ label, run });
@@ -377,29 +381,11 @@ const messageLabel = (worker, toWorker, data) => workerDebug
   ? `${worker._script} ${toWorker ? '<-' : '->'} ${typeof data?.type === 'string' ? data.type : Array.isArray(data) ? 'array' : typeof data}`
   : '';
 
-class WorkerScope extends DOMEventTarget {
+class WorkerScope extends WorkerScopeBase {
   constructor(worker) {
-    super();
+    super(worker._name);
     this._worker = worker;
-    this._closed = false;
-    this.self = this;
-    this.name = worker._name;
-    this.onmessage = null;
-    this.onmessageerror = null;
-    this.onerror = null;
-    this.location = globalThis.location;
-    this.navigator = globalThis.__porth_navigator;
-    this.performance = performance;
-    this.console = console;
-    this.fetch = globalThis.__porth_fetch;
-    this.crypto = globalThis.__porth_crypto;
-    this.setTimeout = (callback, delay, ...args) => setTimeout(callback, delay, ...args);
-    this.clearTimeout = handle => clearTimeout(handle);
-    this.setInterval = (callback, delay, ...args) => setInterval(callback, delay, ...args);
-    this.clearInterval = handle => clearInterval(handle);
-    this.queueMicrotask = callback => queueMicrotask(callback);
     this.structuredClone = (value, options) => cloneMessage(value, transferList(options));
-    // what the worker's script calls by bare name: bound, so they work torn off the scope
     this.postMessage = (data, options) => {
       if (this._closed) return;
       const message = cloneMessage(data, transferList(options));
@@ -408,35 +394,15 @@ class WorkerScope extends DOMEventTarget {
       });
     };
     this.close = () => { this._closed = true; };
-    this.addEventListener = (type, listener, options) => DOMEventTarget.prototype.addEventListener.call(this, type, listener, options);
-    this.removeEventListener = (type, listener) => DOMEventTarget.prototype.removeEventListener.call(this, type, listener);
   }
-  importScripts() {
-    throw new DOMException('porth: importScripts cannot load code at run time', 'NetworkError');
-  }
-  // an error the worker's script lets out of a listener is the page's error event on the Worker, as in a browser
-  _call(listener, thisArg, event) {
-    try {
-      listener.call(thisArg, event);
-    } catch (err) {
-      this._worker._fail(err);
-    }
+  _uncaught(err) {
+    this._worker._fail(err);
   }
 }
 
-class PageWorker extends DOMEventTarget {
+class PageWorker extends WorkerBase {
   constructor(script, options) {
-    super();
-    if (typeof script !== 'function') {
-      throw new DOMException(`porth: this worker cannot be compiled in (new Worker(${String(script).slice(0, 60)})): only new Worker(new URL('./file', import.meta.url)) can`, 'SecurityError');
-    }
-    this._name = options?.name ?? '';
-    // bin/porth.js names the function after the script's file
-    this._script = script.name.replace(/^porth_worker_/, '') || 'worker';
-    this._terminated = false;
-    this.onmessage = null;
-    this.onmessageerror = null;
-    this.onerror = null;
+    super(script, options);
     const scope = this._scope = new WorkerScope(this);
     // the script starts after the constructor returns, as a worker's thread would; messages sent before then wait for it
     queueWorkerTask(workerDebug ? `${this._script} start` : '', () => {
@@ -459,10 +425,6 @@ class PageWorker extends DOMEventTarget {
   terminate() {
     this._terminated = true;
     this._scope._closed = true;
-  }
-  _fail(err) {
-    console.error('Uncaught (in a worker)', err);
-    this.dispatchEvent(new globalThis.ErrorEvent('error', { message: String(err?.message ?? err), error: err, filename: '', lineno: 0, colno: 0 }));
   }
 }
 // a process per worker where processes can be started (runtime/workers.js), else turns on the main thread

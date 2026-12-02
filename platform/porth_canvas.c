@@ -229,15 +229,17 @@ void porth_canvas_draw_image(int id, const uint8_t *rgba, int w, int h, float sx
 
 // --- text
 
-static const char *fallbacks[] = { "Helvetica Neue", "Helvetica", "Arial", "Segoe UI", "DejaVu Sans", "Liberation Sans", "Noto Sans", "Verdana" };
+// the faces that stand in for a family not found, in order: for the canvas's text and the page's (porth_html.cpp)
+const char *const porth_canvas_fallbacks[] = { "Helvetica Neue", "Helvetica", "Arial", "Segoe UI", "DejaVu Sans", "Liberation Sans", "Noto Sans", "Verdana" };
+const size_t porth_canvas_fallback_count = sizeof(porth_canvas_fallbacks) / sizeof(porth_canvas_fallbacks[0]);
 
 // 1 when the named family was found, 0 when a fallback face stands in, -1 when there is no face at all
 int porth_canvas_font(int id, const char *family, float size, int bold, int italic) {
   plutovg_canvas_set_font_face_cache(C(id), font_cache());
   plutovg_canvas_set_font_size(C(id), size);
   if (plutovg_canvas_select_font_face(C(id), family, bold != 0, italic != 0)) return 1;
-  for (size_t i = 0; i < sizeof(fallbacks) / sizeof(fallbacks[0]); i++) {
-    if (plutovg_canvas_select_font_face(C(id), fallbacks[i], bold != 0, italic != 0)) return 0;
+  for (size_t i = 0; i < porth_canvas_fallback_count; i++) {
+    if (plutovg_canvas_select_font_face(C(id), porth_canvas_fallbacks[i], bold != 0, italic != 0)) return 0;
   }
   return -1;
 }

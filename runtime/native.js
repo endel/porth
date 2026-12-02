@@ -195,13 +195,6 @@ export const htmlRepaintCanvases = () => {
   return out === 1;
 };
 
-/** Whether the last paint drew a canvas, which changes every frame. */
-export const htmlHasCanvas = () => {
-  let out = 0;
-  Porffor.c`out = porth_html_has_canvas();`;
-  return out === 1;
-};
-
 /** The element under a point: its number times two, plus one when a :hover changed (0 or 1: none). */
 export const htmlHit = (x, y) => {
   let out = 0;
@@ -209,12 +202,6 @@ export const htmlHit = (x, y) => {
   return out;
 };
 
-/** The pointer left the window: whether a :hover changed. */
-export const htmlLeave = () => {
-  let out = 0;
-  Porffor.c`out = porth_html_leave();`;
-  return out === 1;
-};
 
 /** The CSS cursor of the element last under the pointer. */
 export const htmlCursor = () => {

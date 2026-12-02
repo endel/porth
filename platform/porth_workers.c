@@ -36,6 +36,9 @@ typedef int porth_fd;
 #define PORTH_SPAWN 1
 #endif
 
+// whether this process is a worker's (PORTH_WORKER names its script): it has no window, and runs nothing of the page
+int porth_is_worker(void) { return getenv("PORTH_WORKER") != NULL; }
+
 #ifdef PORTH_SPAWN
 
 typedef struct message {
@@ -129,7 +132,7 @@ static void start_reader(worker_link *l) {
 // stderr. The thread that reads the link starts when the runtime first asks for a message
 static void setup_child(void) {
   static int done = 0;
-  if (done || !getenv("PORTH_WORKER")) return;
+  if (done || !porth_is_worker()) return;
   done = 1;
   worker_link *l = &links[0];
   l->used = 1;
