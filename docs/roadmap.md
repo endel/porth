@@ -46,6 +46,16 @@ own script. In that order:
    in all (`get_ic` 13% inclusive, the generic `get` 7.5%), `setProgram` 5%, the sort's comparator 4%. Making cache
    hits cheaper no longer moves the frame (two tries below in `porffor-performance.md`); fewer reads would, which means
    knowing types: the next step is type feedback or inference that removes checks, not faster checks.
+   Then `-`, `*`, `/`, `%` on untyped values with one number check and one shared call off it (26.6 to 25.7),
+   dynamic calls through a table of thunks indexed inline at each site, so each site's indirect call is predicted
+   on its own (25.7 to 24.5), and `==` on two numbers or objects inline (24.5 to 24.1). **24.1 ms against V8's
+   7.9, 3.05 times, from 5.5 this morning.** Every JS microbenchmark is faster than this morning (0.24 to 0.95 of
+   it: `new` 156 ns to 50, a property read 16.5 to 8.9, a method call 32 to 20), and every three.js one
+   (`multiplyMatrices` 392 ns to 128, V8 20; `updateMatrixWorld` of 1000 moved objects 1115 to 588, V8 115). The
+   widest gaps left in three.js's math are small vector operations (`Vector3` add, multiplyScalar, length 77 ns
+   against 2.7; `applyMatrix4` 60 against 3.7; `compose` 94 against 5.5): V8 inlines those calls and keeps the
+   numbers in registers. Benchmarks on Windows now opt out of power throttling (`PORTH_BENCH`): a covered window ran
+   1.6 times slower.
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").
