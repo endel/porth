@@ -67,6 +67,23 @@ own script. In that order:
    mapped by `(shape ^ shape >> 2) & 3` alone (`updateMatrixWorld` 10% slower: kept as the second word).
    Microbenchmarks move 5 to 10% between runs: a change is kept on the scene measured back to back with the commit
    before it, two runs each.
+   **birds, flight, against Edge (2026-12-02 evening):** `node scripts/bench-url.mjs 'http://127.0.0.1:5290/?autostart=1'
+   --frames 1200 --warmup 9000` (the probe injected over the DevTools protocol into the dev server's page; a warm-up
+   shorter than about 9000 frames at 165 Hz measures the loading's empty frames) against the native build with
+   `PORTH_HIDDEN=1 PORTH_ALWAYS_RENDER=1 PORTH_URL='http://127.0.0.1:5290/?autostart=1' PORTH_BENCH=1200
+   PORTH_BENCH_WARMUP=6000`:
+
+   | | script a frame, mean | p95 | worst | frame |
+   |---|---|---|---|---|
+   | porth, this morning's porffor (2500 frames in) | 31.9 ms | 37.2 | 80.8 | 39.0 ms, 26 fps |
+   | porth, `perf/new-instance` (2500 in) | 19.3 ms | 22.7 | 29.8 | 26.3 ms, 38 fps |
+   | porth, `perf/new-instance` (6000 in) | 21.8 ms | 23.9 | 28.1 | 29.0 ms, 34.5 fps |
+   | Edge 158 (9000 in, Intel UHD: Edge picks the integrated GPU) | 16.0 ms | 18.2 | 37.7 | 22.8 ms, 44 fps |
+
+   birds' script is 1.36 times V8's now, from 2 times; its worst frame is already better than Edge's. Besides
+   script, porth spends about 7 ms a frame presenting (the page's elements among it), Edge about 7 ms on all else: the
+   gap left is 6 ms of script and whatever of those 7 ms porth does that it need not (step 2). The executable grew
+   from 46.9 MB to 68.6 MB with the inlining.
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").

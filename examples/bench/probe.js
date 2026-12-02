@@ -31,11 +31,14 @@
       if (script.length === frames) {
         done = true;
         const gl = document.createElement('canvas').getContext('webgl2'), info = gl && gl.getExtension('WEBGL_debug_renderer_info');
-        fetch('/__result', { method: 'POST', body: JSON.stringify({
+        const result = {
           script: summary(script), frameInterval: (end - began) / frames, firstFrame,
           width: innerWidth, height: innerHeight, scale: devicePixelRatio, isolated: crossOriginIsolated,
           renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '', agent: navigator.userAgent,
-        }) });
+        };
+        // posted to scripts/bench.js's server; on another server (scripts/bench-url.mjs injects this) read from here
+        window.__porthBench = result;
+        fetch('/__result', { method: 'POST', body: JSON.stringify(result) }).catch(() => {});
       }
     }
   };
