@@ -51,6 +51,7 @@ const usage = () => {
   --target <t>   macos, linux, windows, ios, or a zig triple (default: this machine)
   --release      optimize for speed (slower build)
   --debug        name the function in runtime error messages, keep symbols
+  --symbols      keep symbols only: the code a profile samples is a plain build's (--debug changes it)
   --porffor=<flag>  pass a flag to the porffor compiler (repeatable), like --porffor=--no-ic
   --no-gc        never collect garbage (memory only grows): to tell a collector fault from a program's
   --full-gc      only full collections, no minor ones
@@ -81,7 +82,8 @@ for (let i = 0; i < argv.length; i++) {
   const arg = argv[i];
   if (arg === '--') { programArgs = argv.slice(i + 1); break; }
   if (arg === '--release') options.release = true;
-  else if (arg === '--debug') options.debug = true;
+  else if (arg === '--debug') options.debug = options.symbols = true;
+  else if (arg === '--symbols') options.symbols = true;
   else if (arg === '--no-gc') options.noGc = true;
   else if (arg.startsWith('--porffor=')) options.porffor.push(arg.slice(10));
   else if (arg === '--full-gc') options.fullGc = true;
@@ -1024,7 +1026,7 @@ const link = (units, angle, dawn, openxr) => {
       ...(triple === triples[hostOs] && hostOs !== 'windows' ? [] : [ `-Dtarget=${triple}` ]),
       `-Droot=${root}`, `-Dname=${name}`, `-Dunits=${units}`, `-Dunit-list=${unitList}`,
       ...(options.release ? [ '-Drelease' ] : []),
-      ...(options.debug ? [ '-Dsymbols' ] : []),
+      ...(options.symbols ? [ '-Dsymbols' ] : []),
       ...(angle ? [ `-Dangle=${angle}` ] : []),
       ...(options.wasm ? [ '-Dwasm' ] : []),
       ...(aot ? [ `-Daot=${aot.dir}`, `-Dwabt=${aot.wabt}` ] : []),
@@ -1281,8 +1283,8 @@ if (options.assets) fs.cpSync(options.assets, inApp('Resources'), { recursive: t
 // files the script imported: it refers to them as /assets/<name>
 if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(inApp('Resources'), 'assets'), { recursive: true });
 for (const file of fs.readdirSync(bin)) {
-  // a --debug build's symbols go with it: PORTH_PROFILE and debuggers look for them beside the executable
-  if (file.endsWith('.pdb') && !options.debug) continue;
+  // a --debug or --symbols build's symbols go with it: PORTH_PROFILE and debuggers look for them beside the executable
+  if (file.endsWith('.pdb') && !options.symbols) continue;
   const to = path.join(inApp(file.endsWith('.dylib') ? 'Frameworks' : 'MacOS'), file);
   // a new file, not new bytes in the old one: macOS kills a program whose executable changed under its cached signature
   fs.rmSync(to, { force: true });
