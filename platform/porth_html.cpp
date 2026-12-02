@@ -65,7 +65,8 @@ struct html_font {
 };
 
 // object-fit and object-position, which litehtml does not know: for each image element that has them, by its url and
-// content box as laid out (draw_image is told no more), the fit and where it sits (0 to 1 across, and down)
+// where its content box is (draw_image is told no more; litehtml rounds it there, so whole pixels), the fit and where
+// it sits (0 to 1 across, and down)
 struct object_fit {
   std::string fit;
   float x = 0.5f, y = 0.5f;
@@ -74,8 +75,8 @@ struct object_fit {
 };
 std::unordered_map<std::string, object_fit> object_fits;
 std::string fit_key(const std::string &url, const litehtml::position &box) {
-  char text[96];
-  std::snprintf(text, sizeof text, "|%.1f,%.1f,%.1f,%.1f", (float)box.x, (float)box.y, (float)box.width, (float)box.height);
+  char text[64];
+  std::snprintf(text, sizeof text, "|%ld,%ld", std::lround((float)box.x), std::lround((float)box.y));
   return url + text;
 }
 
