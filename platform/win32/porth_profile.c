@@ -370,9 +370,22 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *info) {
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// a benchmark runs at full speed whatever covers its window: Windows slows a process whose windows are hidden (EcoQoS,
+// lower clocks), which made a run behind another window or a screensaver 1.6 times slower, as a browser's flags keep
+// its occluded pages from being throttled
+static void bench_unthrottled(void) {
+  typedef struct { ULONG Version, ControlMask, StateMask; } throttling_state;
+  BOOL (WINAPI *set)(HANDLE, int, void *, DWORD) = (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation");
+  // ProcessPowerThrottling, PROCESS_POWER_THROTTLING_EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, all off
+  throttling_state state = { 1, 0x1 | 0x4, 0 };
+  if (set) set(GetCurrentProcess(), 4, &state, sizeof(state));
+}
+
 __attribute__((constructor)) static void start(void) {
   main_id = GetCurrentThreadId();
   SetUnhandledExceptionFilter(crashed);
+  const char *bench = getenv("PORTH_BENCH");
+  if (bench && *bench) bench_unthrottled();
   destination = getenv("PORTH_PROFILE");
   if (!destination || !*destination) return;
   samples = malloc(sizeof(sample) * MAX_SAMPLES);
