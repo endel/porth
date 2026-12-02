@@ -969,10 +969,24 @@ export const contextFactories = {};
 export class HTMLCanvasElement extends HTMLElement {
   constructor() {
     super('canvas');
-    this.width = 300;
-    this.height = 150;
     this._context = null;
     this._contextType = null;
+    this._width = 300;
+    this._height = 150;
+  }
+  // a size set clears a 2d canvas and resets its context's state then, as in a browser (even to the size it has): not
+  // at the context's next call, after the script set its styles again
+  get width() { return this._width; }
+  set width(value) {
+    this._width = value;
+    const context = this._context;
+    if (context !== null && context._resized) context._resized();
+  }
+  get height() { return this._height; }
+  set height(value) {
+    this._height = value;
+    const context = this._context;
+    if (context !== null && context._resized) context._resized();
   }
   _shallowClone() {
     const copy = super._shallowClone();

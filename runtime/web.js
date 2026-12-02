@@ -447,12 +447,6 @@ for (const name of [
   'ProgressEvent', 'GamepadEvent', 'ClipboardEvent', 'DragEvent',
 ]) globalThis[name] = class extends DOMEvent {};
 
-// paths keep no geometry until the 2d context can fill them
-class Path2D {}
-for (const name of [ 'addPath', 'closePath', 'moveTo', 'lineTo', 'bezierCurveTo', 'quadraticCurveTo', 'arc', 'arcTo', 'ellipse', 'rect', 'roundRect' ]) {
-  Path2D.prototype[name] = function () {};
-}
-globalThis.Path2D = Path2D;
 globalThis.OffscreenCanvasRenderingContext2D = globalThis.CanvasRenderingContext2D;
 
 globalThis.CSS = { supports: () => false, escape: text => String(text) };

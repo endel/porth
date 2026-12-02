@@ -345,7 +345,7 @@ pub fn build(b: *std.Build) void {
                 "codepoint.cpp",         "css_length.cpp",         "css_grid.cpp",           "grid_placement.cpp",    "grid_sizing.cpp",
                 "css_selector.cpp",      "css_tokenizer.cpp",      "css_parser.cpp",         "document.cpp",          "document_container.cpp",
                 "control_text_layout.cpp", "el_anchor.cpp",        "el_base.cpp",            "el_before_after.cpp",   "el_body.cpp",
-                "el_break.cpp",          "el_button.cpp",          "el_cdata.cpp",           "el_comment.cpp",        "el_div.cpp",
+                "el_break.cpp",          "el_cdata.cpp",           "el_comment.cpp",        "el_div.cpp",
                 "element.cpp",           "el_font.cpp",            "el_image.cpp",           "el_input.cpp",          "el_label.cpp",
                 "el_link.cpp",           "el_form.cpp",            "el_optgroup.cpp",        "el_option.cpp",         "el_para.cpp",
                 "el_script.cpp",         "el_select.cpp",          "el_space.cpp",           "el_style.cpp",          "el_svg.cpp",
@@ -353,7 +353,7 @@ pub fn build(b: *std.Build) void {
                 "el_tr.cpp",             "encodings.cpp",          "html.cpp",               "html_tag.cpp",          "html_microsyntaxes.cpp",
                 "iterators.cpp",         "media_query.cpp",        "style.cpp",              "stylesheet.cpp",        "table.cpp",
                 "url.cpp",               "url_path.cpp",           "utf8_strings.cpp",       "web_color.cpp",         "num_cvt.cpp",
-                "strtod.cpp",            "string_id.cpp",          "css_properties.cpp",     "line_box.cpp",          "css_borders.cpp",
+                "strtod.cpp",            "string_id.cpp",          "css_properties.cpp",     "css_borders.cpp",
                 "render_item.cpp",       "render_block_context.cpp", "render_block.cpp",     "render_multicol.cpp",   "render_inline_context.cpp",
                 "render_table.cpp",      "render_flex.cpp",        "render_grid.cpp",        "render_image.cpp",      "formatting_context.cpp",
                 "flex_item.cpp",         "flex_line.cpp",          "background.cpp",         "gradient.cpp",          "mask.cpp",
@@ -364,7 +364,12 @@ pub fn build(b: *std.Build) void {
         mod.addIncludePath(litehtml.path(lh ++ "include"));
         mod.addIncludePath(litehtml.path(lh ++ "include/litehtml"));
         mod.addIncludePath(litehtml.path(lh ++ "src/gumbo/src"));
+        // its internal headers, for porth's copies of its files (platform/litehtml)
+        mod.addIncludePath(litehtml.path(lh ++ "src"));
         mod.addIncludePath(litehtml.path(lh ++ "containers/cairo/nanosvg"));
+        // litehtml's line boxes and buttons with a change of porth's each (see the files)
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/line_box.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/el_button.cpp"), .flags = cxx });
         mod.addCSourceFile(.{ .file = b.path("platform/porth_html.cpp"), .flags = cxx });
         mod.addCSourceFile(.{ .file = b.path("platform/porth_svg.cpp"), .flags = cxx });
     }

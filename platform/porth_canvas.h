@@ -38,6 +38,10 @@ void porth_canvas_rect(int id, float x, float y, float w, float h);
 void porth_canvas_round_rect(int id, float x, float y, float w, float h, float r);
 void porth_canvas_close(int id);
 void porth_canvas_fill(int id, int even_odd);
+/** A Path2D's commands (7 numbers each: an op's code, then its numbers) filled (mode 0), stroked (1) or clipped (2). */
+void porth_canvas_path(int id, int mode, int even_odd, const float *ops, int count);
+/** SVG path data as Path2D commands into out (capacity of them at most): how many it has. */
+int porth_canvas_parse_path(const char *data, float *out, int capacity);
 void porth_canvas_stroke(int id);
 void porth_canvas_clip(int id, int even_odd);
 

@@ -178,6 +178,65 @@ void porth_canvas_clip(int id, int even_odd) {
   if (canvases[id].clip_at < 0) canvases[id].clip_at = canvases[id].saves;
 }
 
+// --- Path2D: a path of its own, as commands of 7 numbers (an op's code, as porth_canvas_op's, then its 6 numbers)
+
+static plutovg_path_t *build_path(const float *ops, int count) {
+  plutovg_path_t *path = plutovg_path_create();
+  for (int i = 0; i < count; i++) {
+    const float *o = ops + (size_t)i * 7;
+    switch ((int)o[0]) {
+      case 8: plutovg_path_move_to(path, o[1], o[2]); break;
+      case 9: plutovg_path_line_to(path, o[1], o[2]); break;
+      case 10: plutovg_path_quad_to(path, o[1], o[2], o[3], o[4]); break;
+      case 11: plutovg_path_cubic_to(path, o[1], o[2], o[3], o[4], o[5], o[6]); break;
+      case 12: plutovg_path_add_arc(path, o[1], o[2], o[3], o[4], o[5], o[6] != 0); break;
+      case 13: plutovg_path_add_rect(path, o[1], o[2], o[3], o[4]); break;
+      case 14: plutovg_path_add_round_rect(path, o[1], o[2], o[3], o[4], o[5], o[5]); break;
+      case 15: plutovg_path_close(path); break;
+    }
+  }
+  return path;
+}
+
+// a Path2D filled (mode 0), stroked (1) or made the clip (2): the current path is left as it was
+void porth_canvas_path(int id, int mode, int even_odd, const float *ops, int count) {
+  plutovg_path_t *path = build_path(ops, count);
+  plutovg_canvas_set_fill_rule(C(id), even_odd ? PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
+  if (mode == 0) plutovg_canvas_fill_path(C(id), path);
+  else if (mode == 1) plutovg_canvas_stroke_path(C(id), path);
+  else {
+    plutovg_canvas_clip_path(C(id), path);
+    if (canvases[id].clip_at < 0) canvases[id].clip_at = canvases[id].saves;
+  }
+  plutovg_path_destroy(path);
+}
+
+// SVG path data (new Path2D("M0 0L10 10Z")) as commands into out, capacity of them at most: how many there are
+int porth_canvas_parse_path(const char *data, float *out, int capacity) {
+  plutovg_path_t *path = plutovg_path_create();
+  plutovg_path_parse(path, data, -1);
+  plutovg_path_iterator_t it;
+  plutovg_path_iterator_init(&it, path);
+  int n = 0;
+  plutovg_point_t p[3];
+  while (plutovg_path_iterator_has_next(&it)) {
+    const plutovg_path_command_t command = plutovg_path_iterator_next(&it, p);
+    if (n < capacity) {
+      float *o = out + (size_t)n * 7;
+      memset(o, 0, 7 * sizeof(float));
+      switch (command) {
+        case PLUTOVG_PATH_COMMAND_MOVE_TO: o[0] = 8, o[1] = p[0].x, o[2] = p[0].y; break;
+        case PLUTOVG_PATH_COMMAND_LINE_TO: o[0] = 9, o[1] = p[0].x, o[2] = p[0].y; break;
+        case PLUTOVG_PATH_COMMAND_CUBIC_TO: o[0] = 11, o[1] = p[0].x, o[2] = p[0].y, o[3] = p[1].x, o[4] = p[1].y, o[5] = p[2].x, o[6] = p[2].y; break;
+        case PLUTOVG_PATH_COMMAND_CLOSE: o[0] = 15; break;
+      }
+    }
+    n++;
+  }
+  plutovg_path_destroy(path);
+  return n;
+}
+
 // the rectangle calls draw outside the current path: set it aside and put it back
 static plutovg_path_t *park(int id) {
   plutovg_path_t *kept = plutovg_path_clone(plutovg_canvas_get_path(C(id)));

@@ -1351,8 +1351,10 @@ std::string prepare_page(const std::string &html) {
 const std::string page_master_css = std::string(litehtml::master_css) + "\n* { " + ratio_property + ": none; " + transform_property +
   ": none; " + origin_property + ": 50% 50%; " + own_transforms[0] + ": none; " + own_transforms[1] + ": none; " + own_transforms[2] + ": none; }\n" +
   "input, textarea, select, button { font: 13.3333px Arial, sans-serif; --porth-letter-spacing: normal; --porth-text-shadow: none; }\n"
-  "button, input[type=\"button\"], input[type=\"submit\"], input[type=\"reset\"] { padding: 1px 6px; border-radius: 2px; background-color: #efefef; }\n"
-  "input, input[type=\"text\"], input[type=\"password\"], input[type=\"search\"], input[type=\"number\"] { padding: 1px 2px; border-radius: 2px; }\n"
+  // Chrome's control boxes: its 2px borders are drawn 1px wide, the other pixel is padding here; a text field is 20
+  // characters wide (the width Chrome gives one in its 13.33px Arial, in ems)
+  "button, input[type=\"button\"], input[type=\"submit\"], input[type=\"reset\"] { padding: 2px 7px; border-radius: 2px; background-color: #efefef; }\n"
+  "input, input[type=\"text\"], input[type=\"password\"], input[type=\"search\"], input[type=\"number\"] { padding: 2px 3px; border-radius: 2px; width: 12.675em; }\n"
   "input[type=\"checkbox\"], input[type=\"radio\"] { margin: 3px 3px 3px 4px; }\n"
   "small { font-size: smaller; }\nbig { font-size: larger; }\nhr { color: gray; }\n";
 
@@ -2259,6 +2261,10 @@ struct motion {
   bool seen = false;
   // what its style gives, and what was last shown (where a transition starts from)
   float base_opacity = 1, shown_opacity = 1, applied_opacity = -1;
+  // its opacity moves: it is a stacking context throughout, as in a browser (its opacity kept a hair under 1). litehtml
+  // files positioned descendants under the stacking context they are in when it lays the page out, so one that stopped
+  // being one as it is drawn would leave them undrawn
+  bool opacity_moves = false;
   std::array<std::string, 4> base_parts, shown_parts;
   std::string animations_written;
   std::vector<running_animation> animations;
@@ -2348,6 +2354,16 @@ void collect_motion(const litehtml::element::ptr &el, const motion_values &inher
     m.generation = motion_generation;
     m.base_opacity = base_opacity;
     m.base_parts = parts;
+    m.opacity_moves = std::any_of(m.transitions.begin(), m.transitions.end(), [](const running_transition &t) { return t.property == 0; });
+    for (const auto &a : m.animations) {
+      for (const auto &frame : keyframes[a.spec.name]) {
+        for (const auto &value : frame.values) m.opacity_moves = m.opacity_moves || value.first == "opacity";
+      }
+    }
+    if (m.opacity_moves && base_opacity >= 1) {
+      el->css().set_opacity(0.9999f);
+      m.applied_opacity = 0.9999f;
+    }
     if (!m.transitions.empty() || !m.animations.empty()) {
       // a transform box, to move it, when what moves touches its transforms
       bool transforms = std::any_of(m.transitions.begin(), m.transitions.end(), [](const running_transition &t) { return t.property > 0; });
@@ -2456,7 +2472,7 @@ bool tick_motions() {
       if (x >= 1) t = m.transitions.erase(t);
       else ++t;
     }
-    opacity = std::clamp(opacity, 0.f, 1.f);
+    opacity = std::clamp(opacity, 0.f, m.opacity_moves ? 0.9999f : 1.f);
     if (opacity != m.applied_opacity) {
       m.el->css().set_opacity(opacity);
       m.applied_opacity = opacity;
