@@ -996,6 +996,8 @@ struct transform_box {
   std::string value, origin;
   plutovg_matrix_t matrix = { 1, 0, 0, 1, 0, 0 };
   litehtml::position box;
+  // where litehtml laid it out with all in it, which can be outside its box
+  litehtml::position bounds;
   bool painted = false;
 };
 std::vector<transform_box> transform_boxes;
@@ -1291,6 +1293,25 @@ bool fit_ratios() {
   return changed;
 }
 
+// the boxes litehtml laid out under a render item, each with its padding and borders (a shadow or an outline past them
+// is not counted)
+void subtree_bounds(const std::shared_ptr<litehtml::render_item> &ri, float &x0, float &y0, float &x1, float &y1) {
+  for (const auto &child : ri->children()) {
+    litehtml::position p = child->get_placement();
+    const auto &padding = child->get_paddings();
+    const auto &border = child->get_borders();
+    const float left = p.x - padding.left - border.left, top = p.y - padding.top - border.top;
+    const float right = p.x + p.width + padding.right + border.right, bottom = p.y + p.height + padding.bottom + border.bottom;
+    if (right > left && bottom > top) {
+      x0 = std::min(x0, left);
+      y0 = std::min(y0, top);
+      x1 = std::max(x1, right);
+      y1 = std::max(y1, bottom);
+    }
+    subtree_bounds(child, x0, y0, x1, y1);
+  }
+}
+
 // where each transformed element is, from the layout: the same matrices push_mask makes as it paints, for hitting the
 // pointer before a paint (the boxes are collected parents first)
 void place_transforms() {
@@ -1315,6 +1336,9 @@ void place_transforms() {
     if (outer >= 0 && transform_boxes[outer].painted) plutovg_matrix_multiply(&m, &m, &transform_boxes[outer].matrix);
     t.matrix = m;
     t.box = box;
+    float x0 = box.x, y0 = box.y, x1 = box.x + box.width, y1 = box.y + box.height;
+    subtree_bounds(ri, x0, y0, x1, y1);
+    t.bounds = litehtml::position(x0, y0, x1 - x0, y1 - y0);
     t.painted = true;
   }
 }
@@ -1328,16 +1352,141 @@ void layout() {
   place_transforms();
 }
 
-// after litehtml computed some elements' styles again (:hover), which drops what porth set on them: the ratios and
-// transforms collected again from the styles as they are now, and the page laid out
-void restyle() {
-  if (!doc || !doc->root()) return;
+// the ratios and transforms collected again from the styles as they are now
+void recollect() {
   reset_ratios();
   ratio_boxes.clear();
   transform_boxes.clear();
   transform_index.clear();
-  collect_boxes(doc->root());
+  if (doc && doc->root()) collect_boxes(doc->root());
+}
+
+// after litehtml computed some elements' styles again (:hover), which drops what porth set on them: the boxes collected
+// again, and the page laid out
+void restyle() {
+  if (!doc || !doc->root()) return;
+  recollect();
   layout();
+}
+
+// --- a change to part of the page: that part made again, not the page. A HUD's score or clock, a bar's width, an
+// element moved by a transform, each frame, would otherwise have litehtml parse it all (30 to 40 ms for a game's)
+
+// the page's elements by their number (data-porth), which runtime/overlay.js keeps for as long as a node lives
+std::unordered_map<int, litehtml::element::ptr> numbered;
+
+void number_elements(const litehtml::element::ptr &el) {
+  if (const char *attr = el->get_attr("data-porth")) numbered[std::atoi(attr)] = el;
+  for (const auto &child : el->children()) number_elements(child);
+}
+
+// an element in the page's text: its number and tag, its open tag's end, and where its close tag starts
+struct text_element {
+  int id;
+  std::string tag;
+  size_t open_end, close;
+};
+
+bool void_tag(const std::string &tag) {
+  static const char *const tags[] = { "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr" };
+  for (const char *t : tags) if (tag == t) return true;
+  return false;
+}
+
+// the deepest element of the text (as overlay.js writes it: every element closed but the void ones) whose content holds
+// [from, to). Elements close inner first, so the first to close around the span is the one
+bool enclosing(const std::string &html, size_t from, size_t to, text_element &out) {
+  std::vector<text_element> open;
+  size_t i = 0;
+  while ((i = html.find('<', i)) != std::string::npos) {
+    if (html.compare(i, 4, "<!--") == 0) {
+      const size_t end = html.find("-->", i);
+      if (end == std::string::npos) return false;
+      i = end + 3;
+      continue;
+    }
+    if (i + 1 < html.size() && (html[i + 1] == '!' || html[i + 1] == '?')) {
+      i = html.find('>', i);
+      if (i == std::string::npos) return false;
+      i++;
+      continue;
+    }
+    if (i + 1 < html.size() && html[i + 1] == '/') {
+      const size_t end = html.find('>', i);
+      if (end == std::string::npos || open.empty()) return false;
+      text_element element = open.back();
+      open.pop_back();
+      element.close = i;
+      if (element.open_end <= from && element.close >= to) {
+        out = element;
+        return true;
+      }
+      i = end + 1;
+      continue;
+    }
+    size_t k = i + 1;
+    while (k < html.size() && (std::isalnum((unsigned char)html[k]) || html[k] == '-')) k++;
+    const std::string tag = lower(html.substr(i + 1, k - i - 1));
+    // to the tag's end, past quoted attribute values (a > in one is not its end)
+    char quote = 0;
+    for (; k < html.size(); k++) {
+      const char ch = html[k];
+      if (quote) {
+        if (ch == quote) quote = 0;
+      } else if (ch == '"' || ch == '\'') quote = ch;
+      else if (ch == '>') break;
+    }
+    if (k >= html.size()) return false;
+    int id = 0;
+    const size_t attr = html.find(" data-porth=\"", i);
+    if (attr != std::string::npos && attr < k) id = std::atoi(html.c_str() + attr + 13);
+    const size_t open_end = k + 1;
+    if (void_tag(tag) || html[k - 1] == '/') {
+      i = open_end;
+      continue;
+    }
+    open.push_back({ id, tag, open_end, std::string::npos });
+    // their text is not markup: on to their close tag
+    if (tag == "style" || tag == "script" || tag == "textarea" || tag == "title") {
+      i = html.find("</" + tag, open_end);
+      if (i == std::string::npos) return false;
+      continue;
+    }
+    i = open_end;
+  }
+  return false;
+}
+
+// the page made the new text by making again only the contents of the element around what changed: that element's
+// parent's, when the change is to its open tag (its attributes, so its class, and the rules that match by it). Whether
+// it could: not for a change to the head, a stylesheet, the body itself or most of the page, nor in an element whose
+// content litehtml parses otherwise than as the body's (SVG, tables, select), which are made with the page
+int patches = 0;
+
+bool patch(const std::string &before, const std::string &after) {
+  const size_t shorter = std::min(before.size(), after.size());
+  size_t prefix = 0, suffix = 0;
+  while (prefix < shorter && before[prefix] == after[prefix]) prefix++;
+  while (suffix < shorter - prefix && before[before.size() - 1 - suffix] == after[after.size() - 1 - suffix]) suffix++;
+  text_element element;
+  if (!enclosing(after, prefix, after.size() - suffix, element) || element.id <= 0) return false;
+  if (element.close - element.open_end > after.size() / 2) return false;
+  const auto found = numbered.find(element.id);
+  if (found == numbered.end()) return false;
+  static const char *const whole[] = { "html", "head", "body", "svg", "math", "table", "thead", "tbody", "tfoot", "tr", "colgroup", "select", "style", "title" };
+  for (auto e = found->second; e; e = e->parent()) {
+    const std::string tag = lower(e->get_tagName() ? e->get_tagName() : "");
+    if (e == found->second && (tag == "html" || tag == "body")) return false;
+    if (tag == "html" || tag == "body") break;
+    for (const char *t : whole) if (tag == t) return false;
+  }
+  const std::string inner = after.substr(element.open_end, element.close - element.open_end);
+  if (inner.find("<style") != std::string::npos || inner.find("<link") != std::string::npos) return false;
+  doc->append_children_from_string(*found->second, prepare_page(inner).c_str(), true);
+  numbered.clear();
+  if (doc->root()) number_elements(doc->root());
+  patches++;
+  return true;
 }
 
 // whether anything was painted: a page of only a canvas leaves the overlay empty and the window shows the canvas
@@ -1371,7 +1520,22 @@ void mark_dirty(int x0, int y0, int x1, int y1) {
 // into the window, so with transforms everything (the surface clips)
 litehtml::position draw_clip(const litehtml::position &clip) {
   if (transform_boxes.empty()) return clip;
-  return litehtml::position(-1e6f, -1e6f, 2e6f, 2e6f);
+  // and where litehtml laid out each transformed element and all in it, when its transform draws that in the rectangle
+  const float cx0 = clip.x, cy0 = clip.y, cx1 = cx0 + (float)clip.width, cy1 = cy0 + (float)clip.height;
+  float x0 = cx0, y0 = cy0, x1 = cx1, y1 = cy1;
+  for (const auto &t : transform_boxes) {
+    if (!t.painted) return litehtml::position(-1e6f, -1e6f, 2e6f, 2e6f);
+    const plutovg_rect_t laid = { (float)t.bounds.x, (float)t.bounds.y, (float)t.bounds.width, (float)t.bounds.height };
+    if (laid.w <= 0 || laid.h <= 0) continue;
+    plutovg_rect_t drawn;
+    plutovg_matrix_map_rect(&t.matrix, &laid, &drawn);
+    if (drawn.x > cx1 || drawn.y > cy1 || drawn.x + drawn.w < cx0 || drawn.y + drawn.h < cy0) continue;
+    x0 = std::min(x0, laid.x);
+    y0 = std::min(y0, laid.y);
+    x1 = std::max(x1, laid.x + laid.w);
+    y1 = std::max(y1, laid.y + laid.h);
+  }
+  return litehtml::position(x0, y0, x1 - x0, y1 - y0);
 }
 
 bool paint() {
@@ -1431,12 +1595,21 @@ int porth_html_render(const char *html, double width, double height, double scal
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
   const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
   if (fresh) {
+    // the part that changed made again, or else the page
+    if (doc && patch(last_html, html)) {
+      recollect();
+    } else {
+      ratio_boxes.clear();
+      transform_boxes.clear();
+      transform_index.clear();
+      doc = litehtml::document::createFromString(prepare_page(html), page, page_master_css);
+      numbered.clear();
+      if (doc->root()) {
+        number_elements(doc->root());
+        collect_boxes(doc->root());
+      }
+    }
     last_html = html;
-    ratio_boxes.clear();
-    transform_boxes.clear();
-    transform_index.clear();
-    doc = litehtml::document::createFromString(prepare_page(html), page, page_master_css);
-    if (doc->root()) collect_boxes(doc->root());
   }
   const uint64_t t1 = debug ? SDL_GetTicksNS() : 0;
   if (fresh || resized) {
@@ -1448,13 +1621,16 @@ int porth_html_render(const char *html, double width, double height, double scal
   if (debug) {
     // PORTH_DEBUG: where a layout of the page goes, once a second
     static uint64_t last = 0, parse = 0, layout = 0, painting = 0, count = 0;
+    static int patched = 0;
     const uint64_t t3 = SDL_GetTicksNS();
     parse += t1 - t0;
     layout += t2 - t1;
     painting += t3 - t2;
     count++;
     if (t3 - last > 1000000000ull) {
-      fprintf(stderr, "porth: page laid out %llu times, %zu bytes: parse %.1f ms, layout %.1f ms, paint %.1f ms each\n", (unsigned long long)count, strlen(html), parse / 1e6 / count, layout / 1e6 / count, painting / 1e6 / count);
+      fprintf(stderr, "porth: page laid out %llu times (%d from a part made again), %zu bytes: parse %.1f ms, layout %.1f ms, paint %.1f ms each\n",
+        (unsigned long long)count, patches - patched, strlen(html), parse / 1e6 / count, layout / 1e6 / count, painting / 1e6 / count);
+      patched = patches;
       last = t3;
       parse = layout = painting = count = 0;
     }
@@ -1472,31 +1648,52 @@ int porth_html_has_canvas(void) { return page && page->has_canvas ? 1 : 0; }
 
 int porth_html_repaint_canvases(void) {
   if (!doc || !visible || page->canvas_rects.empty()) return 0;
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
   page->recording = false;
   const int sw = plutovg_surface_get_width(page->surface), sh = plutovg_surface_get_height(page->surface);
   const int stride = plutovg_surface_get_stride(page->surface);
   unsigned char *data = plutovg_surface_get_data(page->surface);
+  // the canvases' rectangles cleared and drawn again, everything in them (what is over a canvas, and what it shows
+  // through), in one pass over the page clipped to them all
+  const float s = page->scale;
+  float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
+  plutovg_canvas_save(page->main);
+  plutovg_canvas_new_path(page->main);
   for (const auto &r : page->canvas_rects) {
-    // the rectangle cleared and drawn again, everything in it: what is over a canvas, and what it shows through
     const float rx = r.x, ry = r.y, rw = r.width, rh = r.height;
-    const int x0 = std::max(0, (int)std::floor(rx * page->scale)), y0 = std::max(0, (int)std::floor(ry * page->scale));
-    const int x1 = std::min(sw, (int)std::ceil((rx + rw) * page->scale)), y1 = std::min(sh, (int)std::ceil((ry + rh) * page->scale));
+    const int x0 = std::max(0, (int)std::floor(rx * s)), y0 = std::max(0, (int)std::floor(ry * s));
+    const int x1 = std::min(sw, (int)std::ceil((rx + rw) * s)), y1 = std::min(sh, (int)std::ceil((ry + rh) * s));
     if (x1 <= x0 || y1 <= y0) continue;
     for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
-    const float s = page->scale;
-    litehtml::position clip(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-    plutovg_canvas_save(page->main);
-    plutovg_canvas_new_path(page->main);
-    plutovg_canvas_rect(page->main, clip.x, clip.y, clip.width, clip.height);
+    plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
+    ux0 = std::min(ux0, x0 / s);
+    uy0 = std::min(uy0, y0 / s);
+    ux1 = std::max(ux1, x1 / s);
+    uy1 = std::max(uy1, y1 / s);
+    mark_dirty(x0, y0, x1, y1);
+  }
+  if (ux1 > ux0 && uy1 > uy0) {
     plutovg_canvas_clip(page->main);
     page->reset_opacity();
     page->reset_transforms();
-    const litehtml::position drawn = draw_clip(clip);
+    const litehtml::position drawn = draw_clip(litehtml::position(ux0, uy0, ux1 - ux0, uy1 - uy0));
     doc->draw((litehtml::uint_ptr)page->main, 0, 0, &drawn);
-    plutovg_canvas_restore(page->main);
-    mark_dirty(x0, y0, x1, y1);
   }
+  plutovg_canvas_restore(page->main);
   page->recording = true;
+  if (debug) {
+    // PORTH_DEBUG: what painting the canvases in the page again costs, once a second
+    static uint64_t last = 0, spent = 0, count = 0;
+    const uint64_t now = SDL_GetTicksNS();
+    spent += now - t0;
+    count++;
+    if (now - last > 1000000000ull) {
+      fprintf(stderr, "porth: canvases in the page painted again %llu times, %.2f ms each (%zu of them)\n", (unsigned long long)count, spent / 1e6 / count, page->canvas_rects.size());
+      last = now;
+      spent = count = 0;
+    }
+  }
   return 1;
 }
 

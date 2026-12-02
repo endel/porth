@@ -1,7 +1,7 @@
 // The page's own elements over the canvas (runtime/overlay.js): a HUD of HTML and CSS a browser game would have, over
 // a WebGL canvas that fills the window. Layout (flex, absolute positions), text, gradients, rounded corners, shadows,
-// opacity, an SVG image, a 2d canvas in the page, :hover, transforms, aspect-ratio, and a button that takes clicks while
-// the canvas takes the rest.
+// opacity, an SVG image, a 2d canvas in the page, :hover, transforms, aspect-ratio, a frame counter and a meter that change
+// every frame (made again alone, not the page), and a button that takes clicks while the canvas takes the rest.
 //
 //   porth build examples/checks/html.js -o out
 //   PORTH_INPUT="30 move 560 560; 40 press 0; 42 release 0; 50 move 800 560; 52 press 0; 54 release 0" PORTH_DUMP=html.ppm PORTH_DUMP_AT=70 ./out/html
@@ -52,7 +52,8 @@ hud.innerHTML = `
   <div class="panel">
     <h2>Needs</h2>
     <div class="row"><img src="${icon}" width="24" height="24"><span>Food</span><div class="meter"><i style="width: 70%"></i></div></div>
-    <div class="row faded"><img src="${icon}" width="24" height="24"><span>Water</span><div class="meter"><i style="width: 35%"></i></div></div>
+    <div class="row faded"><img src="${icon}" width="24" height="24"><span>Water</span><div class="meter"><i id="water" style="width: 35%"></i></div></div>
+    <div class="row">frame <b id="frames">0</b></div>
   </div>
   <div class="go" id="go">Fly</div>
   <div class="said" id="said">not pressed yet</div>
@@ -77,9 +78,12 @@ document.getElementById('go').addEventListener('click', () => {
   console.log(`html: the button was pressed (${presses})`);
 });
 
-let t = 0;
+const frames = document.getElementById('frames'), water = document.getElementById('water');
+let t = 0, count = 0;
 const frame = () => {
   t += 1 / 60;
+  frames.textContent = String(++count);
+  water.style.width = `${35 + 30 * Math.sin(t)}%`;
   gl.clearColor(0.18, 0.36 + 0.05 * Math.sin(t), 0.62, 1);
   gl.clear(gl.COLOR_BUFFER_BIT);
   ctx.fillStyle = '#7fae5a';

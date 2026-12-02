@@ -15,8 +15,16 @@ const escapeAttribute = text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot
 const kebab = name => name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
 const camel = name => name.startsWith('--') ? name : name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
 
-// the nodes the last text numbered: data-porth="n" is nodes[n - 1]
-let nodes = [];
+// the nodes the last text numbered: data-porth="n" is nodes.get(n). A node keeps its number for as long as it lives, so
+// that a change to one part of the page leaves the rest of its text as it was, and porth_html.cpp makes only that part
+// again
+let nodes = new Map();
+let lastId = 0;
+const number = node => {
+  const id = node._porthId ??= ++lastId;
+  nodes.set(id, node);
+  return id;
+};
 // the drawing count (canvas2d.js's _version) of each canvas in it, to repaint only those when only they changed
 let canvasStamp = '';
 
@@ -45,7 +53,7 @@ const styleText = style => {
 const canvasImage = canvas => {
   const context = canvas._context;
   if (canvas._surface || !context || canvas._contextType !== '2d' || !context._id) return '';
-  const id = nodes.push(canvas);
+  const id = number(canvas);
   canvasStamp += `${context._id}:${context._version ?? 0},`;
   const style = styleText(canvas.style);
   // its pixel size is its natural size, given as attributes so that a stylesheet's rule sizing it wins, as for a
@@ -67,7 +75,7 @@ const write = node => {
     for (const child of node.childNodes) if (child.nodeType === 3) css += child.data;
     return `<style>${css}</style>`;
   }
-  const id = nodes.push(node);
+  const id = number(node);
   let out = `<${tag} data-porth="${id}"`;
   for (const name of node.getAttributeNames()) {
     if (name === 'style' || name === 'data-porth') continue;
@@ -124,7 +132,7 @@ export const overlayFrame = () => {
     overlayUpdate();
     return true;
   }
-  nodes = [];
+  nodes = new Map();
   canvasStamp = '';
   const writeAt = debug ? performance.now() : 0;
   const text = '<!DOCTYPE html>' + write(document.documentElement);
@@ -216,7 +224,7 @@ export const overlayTarget = (x, y, Event) => {
   }
   const hit = htmlHit(x, y);
   if (hit & 1) repaint = true;
-  const target = hit >= 2 ? nodes[(hit >> 1) - 1] ?? null : null;
+  const target = hit >= 2 ? nodes.get(hit >> 1) ?? null : null;
   if (Event) moveHover(target, x, y, Event);
   return target;
 };

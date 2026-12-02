@@ -423,7 +423,7 @@ const tick = () => {
   if (statLast > 0 && now - statLast > statGap) statGap = now - statLast;
   statLast = now;
   if (now - statSince >= 2000) {
-    debug(`${(statFrames * 1000 / (now - statSince)).toFixed(1)} fps, script ${(statWork / statFrames).toFixed(2)} ms per frame (worst ${statWorst.toFixed(1)}), longest gap between frames ${statGap.toFixed(1)} ms, present ${(statPresent / statFrames).toFixed(2)} ms; shaders ${stats.shaders.toFixed(0)} ms, texture uploads ${stats.uploads.toFixed(0)} ms, 2d canvas ${stats.canvas.toFixed(0)} ms${stats.overlay > 0 ? `; page elements ${stats.overlay.toFixed(0)} ms` : ''}${stats.workerTasks > 0 ? `; workers ${stats.workers.toFixed(0)} ms in ${stats.workerTasks} tasks (longest ${stats.workerWorst.toFixed(1)})` : ''}`);
+    debug(`${(statFrames * 1000 / (now - statSince)).toFixed(1)} fps, script ${(statWork / statFrames).toFixed(2)} ms per frame (worst ${statWorst.toFixed(1)}), longest gap between frames ${statGap.toFixed(1)} ms, present ${(statPresent / statFrames).toFixed(2)} ms; shaders ${stats.shaders.toFixed(0)} ms, texture uploads ${stats.uploads.toFixed(0)} ms, 2d canvas ${stats.canvas.toFixed(0)} ms${stats.overlay > 0 ? `; page elements ${(stats.overlay / statFrames).toFixed(2)} ms per frame` : ''}${stats.workerTasks > 0 ? `; workers ${stats.workers.toFixed(0)} ms in ${stats.workerTasks} tasks (longest ${stats.workerWorst.toFixed(1)})` : ''}`);
     stats.shaders = 0;
     stats.uploads = 0;
     stats.canvas = 0;
