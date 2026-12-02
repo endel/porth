@@ -2,11 +2,17 @@
 #ifndef PORTH_HTML_H
 #define PORTH_HTML_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 /** Lays out and paints a document (its styles in it) at width x height CSS pixels, scale device pixels to one.
  * Laid out again only when the text or the size changed. 1 when anything was painted, 0 when the overlay is empty. */
 int porth_html_render(const char *html, double width, double height, double scale);
 /** Paints the laid-out document again: a :hover changed, or a canvas in it was drawn on. */
 int porth_html_repaint(void);
+/** Sets this frame's values of what animates or is in a transition (opacity, transforms): 1 when any changed, for a
+ * repaint. */
+int porth_html_tick(void);
 /** Paints again only where canvases in the page are: what to call when only they changed. 1 when it did. */
 int porth_html_repaint_canvases(void);
 /** The part of the overlay changed since this was last asked, in device pixels (the rest uploaded already): 0 when none. */
@@ -16,6 +22,11 @@ const unsigned char *porth_html_pixels(int *w, int *h, int *stride);
 /** The id (data-porth) of the element under a point in CSS pixels, 0 when the canvas is: nothing there paints or is
  * pressable. *repaint is 1 when a :hover changed. */
 int porth_html_hit(double x, double y, int *repaint);
+/** The border box of the element numbered id (data-porth) as last laid out, then its borders: out[8] (x, y, width,
+ * height, left, top, right, bottom). 0 when it was not laid out. */
+int porth_html_box(int id, double *out);
+/** An SVG file's pixels at its own size, straight RGBA in a buffer free() releases: 1 when bytes are an SVG it drew. */
+int porth_html_decode_svg(const uint8_t *bytes, size_t size, int *w, int *h, unsigned char **rgba);
 /** The CSS cursor of the element last under the pointer, "" for none. */
 const char *porth_html_cursor(void);
 

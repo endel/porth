@@ -2,11 +2,12 @@
 // tests/css/pages is rendered by headless Edge (or Chrome) and by porth (tests/css/viewer.js) at 800x600, one CSS pixel
 // per device pixel, and the two compared: every element's border box, and the pixels.
 //
-//   node tests/css/run.mjs [--build] [page names...]
+//   node tests/css/run.mjs [--build] [--at=ms] [page names...]
 //
 // writes tests/css/out/report.html (each page: the browser's, porth's, where they differ, the boxes that moved) and
 // prints a line per page. --build builds the viewer first (it is built when missing); a change to porth's C only
-// relinks it, in seconds.
+// relinks it, in seconds. Animations are compared at --at milliseconds in (500 by default): the browser's paused
+// there, porth's shown there (PORTH_ANIMATION_AT).
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -23,6 +24,7 @@ const width = 800, height = 600;
 const args = process.argv.slice(2);
 const build = args.includes('--build');
 const wanted = args.filter(x => !x.startsWith('--'));
+const animationAt = Number(args.find(x => x.startsWith('--at='))?.slice(5) ?? 500);
 
 // --- PNG and PPM
 
@@ -197,6 +199,7 @@ const openBrowser = async () => {
     document.head.appendChild(still);
     const boxes = {};
     for (const el of document.querySelectorAll('[id]')) {
+      if (el.parentElement?.closest('svg')) continue;
       const r = el.getBoundingClientRect(), style = getComputedStyle(el);
       boxes[el.id] = { tag: el.localName, x: r.x, y: r.y, width: r.width, height: r.height, none: style.display === 'none' };
     }
@@ -206,11 +209,31 @@ const openBrowser = async () => {
 
   return {
     render: async file => {
-      const loaded = event('Page.loadEventFired', sessionId);
-      await page('Page.navigate', { url: pathToFileURL(file).href });
-      await loaded;
-      await page('Runtime.evaluate', { expression: 'document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))', awaitPromise: true });
+      const load = async () => {
+        const loaded = event('Page.loadEventFired', sessionId);
+        await page('Page.navigate', { url: pathToFileURL(file).href });
+        await loaded;
+        await page('Runtime.evaluate', { expression: 'document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))', awaitPromise: true });
+      };
+      // the boxes, with transforms and what moves off; then the page loaded again for its pixels, where taking that
+      // style away would start transitions
+      await load();
       const { result } = await page('Runtime.evaluate', { expression: measure, returnByValue: true });
+      await load();
+      // the page's toggles (a class added after it is shown, to start its transitions), then everything that moves
+      // paused --at in
+      await page('Runtime.evaluate', {
+        expression: `(async () => {
+          for (const meta of document.querySelectorAll('meta[name="porth-test-toggle"]')) {
+            const [ selector, name ] = meta.content.split('|').map(x => x.trim());
+            for (const el of document.querySelectorAll(selector)) el.classList.toggle(name);
+          }
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          document.getAnimations().forEach(a => { a.pause(); a.currentTime = ${animationAt}; });
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        })()`,
+        awaitPromise: true,
+      });
       const shot = await page('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 } });
       return { image: decodePng(Buffer.from(shot.data, 'base64')), boxes: result.value };
     },
@@ -228,7 +251,7 @@ const renderPorth = (file, base) => {
   for (const ext of [ '.ppm', '.page', '.page.boxes' ]) fs.rmSync(base + ext, { force: true });
   const run = spawnSync(viewer, [], {
     cwd: outDir,
-    env: { ...process.env, PORTH_CSS_PAGE: path.basename(file), PORTH_WINDOW_SIZE: `${width}x${height}`, PORTH_HIDDEN: '1', PORTH_DUMP: base + '.ppm', PORTH_DUMP_AT: '6', PORTH_PAGE_DUMP: base + '.page' },
+    env: { ...process.env, PORTH_CSS_PAGE: path.basename(file), PORTH_WINDOW_SIZE: `${width}x${height}`, PORTH_HIDDEN: '1', PORTH_DUMP: base + '.ppm', PORTH_DUMP_AT: '6', PORTH_PAGE_DUMP: base + '.page', PORTH_ANIMATION_AT: String(animationAt) },
     encoding: 'utf8',
     timeout: 60000,
   });

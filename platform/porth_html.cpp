@@ -23,6 +23,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "porth_svg.h"
+
 extern "C" {
 #include "porth_html.h"
 plutovg_font_face_cache_t *porth_canvas_fonts(void);
@@ -62,10 +64,17 @@ struct html_font {
   const html_font *base = nullptr;
 };
 
+struct html_image;
+// the page's inline SVGs by their number (data-porth): the image svg_load made of each, which restyle_svgs draws again
+// with the page's CSS (litehtml never frees one)
+std::unordered_map<int, html_image *> svg_images;
+
 struct html_image {
   plutovg_surface_t *surface = nullptr;  // a decoded image
   NSVGimage *svg = nullptr;              // or an SVG, rasterized at the size it is drawn
   int canvas = 0;                        // or a 2d canvas, read when drawn
+  std::vector<svg_noise> noises;         // what the SVG's noise filters paint (nanosvg draws no filter)
+  std::string styled;                    // an inline SVG's markup as last written with the page's CSS (restyle_svgs)
   float w = 0, h = 0;
   // the SVG's last raster, kept while it is drawn at that size
   plutovg_surface_t *raster = nullptr;
@@ -315,6 +324,8 @@ plutovg_font_face_t *page_font(const std::string &family, int weight, bool itali
 
 // CSS litehtml does not know, rewritten before it reads a page or a stylesheet (below)
 std::string prepare_css(const std::string &text);
+// @keyframes in CSS text, kept for the animations that name them (below)
+void register_keyframes(const std::string &css);
 
 class container : public litehtml::document_container {
  public:
@@ -701,6 +712,7 @@ class container : public litehtml::document_container {
       if (read_url(url, bytes)) {
         if (is_svg(url, bytes)) {
           std::string text = bytes;
+          text = porth_svg_prepare(text, img.noises);
           img.svg = nsvgParse(text.data(), "px", 96);
           if (img.svg) {
             img.w = img.svg->width;
@@ -737,6 +749,7 @@ class container : public litehtml::document_container {
     unsigned char *dst = plutovg_surface_get_data(img->raster);
     const int stride = plutovg_surface_get_stride(img->raster);
     for (int y = 0; y < h; y++) std::memcpy(dst + (size_t)y * stride, rgba.data() + (size_t)y * w * 4, (size_t)w * 4);
+    for (const auto &noise : img->noises) porth_svg_paint_noise(noise, dst, stride, w, h, sx, sy);
     img->raster_w = w;
     img->raster_h = h;
     return img->raster;
@@ -787,6 +800,9 @@ class container : public litehtml::document_container {
     char hex[8];
     std::snprintf(hex, sizeof hex, "#%06x", (unsigned)(rgb & 0xffffff));
     for (size_t at; (at = text.find("currentColor")) != std::string::npos;) text.replace(at, 12, hex);
+    // a filter nanosvg would draw as none: its element left out, or drawn without it (porth_svg.cpp)
+    std::vector<svg_noise> noises;
+    text = porth_svg_prepare(text, noises);
     return nsvgParse(text.data(), "px", 96);
   }
 
@@ -797,7 +813,8 @@ class container : public litehtml::document_container {
     img->svg = svg;
     img->w = svg->width;
     img->h = svg->height;
-    if (std::strstr(code, "currentColor")) img->source = code;
+    img->source = code;
+    if (const char *number = std::strstr(code, "data-porth=\"")) svg_images[std::atoi(number + 12)] = img;
     return (litehtml::uint_ptr)img;
   }
 
@@ -811,7 +828,7 @@ class container : public litehtml::document_container {
     if (!img || pos.width.value() <= 0 || pos.height.value() <= 0) return;
     // currentColor is the element's colour: parsed again when that changes, and rasterized again
     const uint32_t rgb = ((uint32_t)color.red << 16) | ((uint32_t)color.green << 8) | color.blue;
-    if (!img->source.empty() && rgb != img->color) {
+    if (!img->source.empty() && img->styled.empty() && rgb != img->color) {
       if (NSVGimage *svg = parse_svg(img->source, rgb)) {
         nsvgDelete(img->svg);
         img->svg = svg;
@@ -1192,7 +1209,11 @@ std::string resolve_env(const std::string &text) {
 // More CSS litehtml does not know, whose declarations are renamed to custom properties (--porth-<name>), which litehtml
 // keeps, var() and all, for porth to apply: aspect-ratio after layout (fit_ratios), transform and transform-origin as
 // the page is painted (push_mask)
-const char *const renamed[] = { "aspect-ratio", "transform-origin", "transform", "translate", "rotate", "scale", "letter-spacing", "text-shadow" };
+const char *const renamed[] = { "aspect-ratio", "transform-origin", "transform", "translate", "rotate", "scale", "letter-spacing", "text-shadow",
+  "animation", "animation-name", "animation-duration", "animation-delay", "animation-timing-function", "animation-iteration-count",
+  "animation-direction", "animation-fill-mode", "animation-play-state", "transition", "transition-property", "transition-duration",
+  "transition-delay", "transition-timing-function", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap",
+  "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "stroke-miterlimit", "stop-color", "stop-opacity" };
 const char *const ratio_property = "--porth-aspect-ratio";
 const char *const transform_property = "--porth-transform";
 const char *const origin_property = "--porth-transform-origin";
@@ -1316,10 +1337,12 @@ std::string rename_in_page(const std::string &html) {
 // reads them
 std::string prepare_css(const std::string &text) {
   register_font_faces(text);
+  register_keyframes(text);
   return rename_properties(resolve_env(text));
 }
 std::string prepare_page(const std::string &html) {
   if (html.find("@font-face") != std::string::npos) register_font_faces(html);
+  if (html.find("keyframes") != std::string::npos) register_keyframes(html);
   return rename_in_page(resolve_env(html));
 }
 
@@ -1411,6 +1434,79 @@ float transform_number(const std::string &arg) {
   return end && *end == '%' ? n / 100 : n;
 }
 
+// a transform list's functions and their arguments, split at commas (or spaces, translate(10px 20px), as some pages
+// write them), not inside parentheses
+struct transform_function {
+  std::string name;  // lower case
+  std::vector<std::string> args;
+};
+
+std::vector<transform_function> parse_transform_list(const std::string &v) {
+  std::vector<transform_function> out;
+  for (size_t i = 0; i < v.size();) {
+    while (i < v.size() && (std::isspace((unsigned char)v[i]) || v[i] == ',')) i++;
+    const size_t paren = v.find('(', i);
+    if (paren == std::string::npos) break;
+    transform_function f;
+    f.name = lower(trim(v.substr(i, paren - i)));
+    size_t end = paren + 1;
+    for (int nesting = 1; end < v.size() && nesting > 0; end++) {
+      if (v[end] == '(') nesting++;
+      else if (v[end] == ')') nesting--;
+    }
+    std::string arg;
+    int depth = 0;
+    for (size_t k = paren + 1; k + 1 < end; k++) {
+      const char ch = v[k];
+      if (ch == '(') depth++;
+      else if (ch == ')') depth--;
+      if (ch == ',' && depth == 0) {
+        f.args.push_back(trim(arg));
+        arg.clear();
+      } else arg += ch;
+    }
+    if (!trim(arg).empty()) f.args.push_back(trim(arg));
+    if (f.args.size() == 1 && f.args[0].find_first_of(" \t") != std::string::npos && f.args[0].find('(') == std::string::npos) {
+      const std::string all = f.args[0];
+      f.args.clear();
+      for (size_t k = 0; k < all.size();) {
+        while (k < all.size() && std::isspace((unsigned char)all[k])) k++;
+        size_t e = k;
+        while (e < all.size() && !std::isspace((unsigned char)all[e])) e++;
+        if (e > k) f.args.push_back(all.substr(k, e - k));
+        k = e;
+      }
+    }
+    i = end;
+    out.push_back(f);
+  }
+  return out;
+}
+
+// one transform property's value as a transform list: translate: 10px 20px as translate(10px 20px), rotate: z 30deg as
+// rotate(30deg) (a rotation about another axis is left out), empty for none
+std::string transform_part(int k, const std::string &value) {
+  const std::string v = trim(value);
+  if (v.empty() || lower(v) == "none") return "";
+  if (k == 3) return v;
+  if (k == 1 && std::isalpha((unsigned char)v[0])) {
+    if (std::tolower((unsigned char)v[0]) != 'z' || v.size() < 2 || !std::isspace((unsigned char)v[1])) return "";
+    return "rotate(" + trim(v.substr(1)) + ")";
+  }
+  return std::string(k == 0 ? "translate(" : k == 1 ? "rotate(" : "scale(") + v + ")";
+}
+
+// translate, rotate, scale and transform as one transform list, empty for none
+std::string compose_transform(const std::array<std::string, 4> &parts) {
+  std::string out;
+  for (const auto &part : parts) {
+    if (part.empty()) continue;
+    if (!out.empty()) out += ' ';
+    out += part;
+  }
+  return out;
+}
+
 // the matrix of a transform for an element whose border box is box: around transform-origin, the functions applied
 // right to left as CSS does. 3D functions give their 2D part; perspective and rotations out of the plane are left out
 void transform_matrix(const transform_box &t, const litehtml::position &box, plutovg_matrix_t &m) {
@@ -1436,40 +1532,9 @@ void transform_matrix(const transform_box &t, const litehtml::position &box, plu
   }
   const float cx = box.x + ox, cy = box.y + oy;
   plutovg_matrix_init_translate(&m, cx, cy);
-  const std::string &v = t.value;
-  for (size_t i = 0; i < v.size();) {
-    while (i < v.size() && (std::isspace((unsigned char)v[i]) || v[i] == ',')) i++;
-    size_t paren = v.find('(', i);
-    if (paren == std::string::npos) break;
-    const std::string name = lower(trim(v.substr(i, paren - i)));
-    size_t end = paren + 1;
-    int nesting = 1;
-    for (; end < v.size() && nesting > 0; end++) {
-      if (v[end] == '(') nesting++;
-      else if (v[end] == ')') nesting--;
-    }
-    std::vector<std::string> args;
-    std::string arg;
-    for (size_t k = paren + 1; k + 1 < end; k++) {
-      if (v[k] == ',') {
-        args.push_back(trim(arg));
-        arg.clear();
-      } else arg += v[k];
-    }
-    if (!trim(arg).empty()) args.push_back(trim(arg));
-    // translate(10px 20px), space-separated as some pages write it
-    if (args.size() == 1 && args[0].find(' ') != std::string::npos && args[0].find('(') == std::string::npos) {
-      std::string all = args[0];
-      args.clear();
-      for (size_t k = 0; k < all.size();) {
-        while (k < all.size() && std::isspace((unsigned char)all[k])) k++;
-        size_t e = k;
-        while (e < all.size() && !std::isspace((unsigned char)all[e])) e++;
-        if (e > k) args.push_back(all.substr(k, e - k));
-        k = e;
-      }
-    }
-    i = end;
+  for (const auto &fn : parse_transform_list(t.value)) {
+    const std::string &name = fn.name;
+    const std::vector<std::string> &args = fn.args;
     const auto a = [&](size_t n) { return n < args.size() ? args[n] : std::string(); };
     if (args.empty()) continue;
     if (name == "translate" || name == "translate3d") plutovg_matrix_translate(&m, transform_length(a(0), w, font), args.size() > 1 ? transform_length(a(1), h, font) : 0);
@@ -1565,61 +1630,69 @@ struct ratio_box {
 };
 std::vector<ratio_box> ratio_boxes;
 
+// an element's transform properties, each a transform list or empty: translate, rotate and scale (as functions:
+// translate: 10px 20px is translate(10px 20px)), then transform, the order CSS applies them in
+std::array<std::string, 4> transform_parts(const litehtml::html_tag *tag) {
+  static const litehtml::string_id keys[] = { litehtml::_id(own_transforms[0]), litehtml::_id(own_transforms[1]), litehtml::_id(own_transforms[2]),
+    litehtml::_id(transform_property) };
+  std::array<std::string, 4> parts;
+  litehtml::css_token_vector tokens;
+  for (int k = 0; k < 4; k++) {
+    if (tag->get_custom_property(keys[k], tokens)) parts[k] = transform_part(k, resolve_vars(tag, litehtml::get_repr(tokens, 0, -1, true)));
+  }
+  return parts;
+}
+
+// a transformed element's box, and the marker that has push_mask apply it: its index
+int add_transform_box(const litehtml::element::ptr &el, const litehtml::html_tag *tag, const std::string &value) {
+  static const litehtml::string_id origin_key = litehtml::_id(origin_property);
+  litehtml::css_token_vector tokens;
+  std::string origin = "50% 50%";
+  if (tag->get_custom_property(origin_key, tokens)) origin = resolve_vars(tag, litehtml::get_repr(tokens, 0, -1, true));
+  const int index = (int)transform_boxes.size();
+  transform_boxes.push_back({ el, value, origin });
+  transform_index[el.get()] = index;
+  return index;
+}
+
+// an element's marker among its mask layers, index's (or none, for -1), in place of one from a collection before on an
+// element litehtml did not compute again: the mask is copied only when one of those is there
+void set_marker(const litehtml::element::ptr &el, int index) {
+  const auto marker_image = [](const litehtml::image &image) {
+    return image.type == litehtml::image::type_url && container::marker(image.url.c_str());
+  };
+  const auto &now = el->css().get_mask().m_image;
+  if (index < 0 && std::none_of(now.begin(), now.end(), marker_image)) return;
+  litehtml::mask mask = el->css().get_mask();
+  mask.m_image.erase(std::remove_if(mask.m_image.begin(), mask.m_image.end(), marker_image), mask.m_image.end());
+  if (index >= 0) {
+    litehtml::image mark;
+    mark.type = litehtml::image::type_url;
+    mark.url = "porth-transform:" + std::to_string(index);
+    mask.m_image.push_back(mark);
+  }
+  el->css().set_mask(mask);
+}
+
 // the elements with a ratio or a transform, once the page is parsed. A transformed element masks itself with a marker
 // image, which makes it a stacking context as a transform does, and has push_mask called around all it paints
 void collect_boxes(const litehtml::element::ptr &el) {
-  static const litehtml::string_id ratio_key = litehtml::_id(ratio_property), transform_key = litehtml::_id(transform_property),
-                                   origin_key = litehtml::_id(origin_property);
+  static const litehtml::string_id ratio_key = litehtml::_id(ratio_property);
   if (auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el)) {
     litehtml::css_token_vector tokens;
     if (!el->is_replaced() && tag->get_custom_property(ratio_key, tokens)) {
       const float ratio = parse_ratio(resolve_vars(tag.get(), litehtml::get_repr(tokens)));
       if (ratio > 0) ratio_boxes.push_back({ el, ratio, el->css().get_width(), el->css().get_height() });
     }
-    int index = -1;
-    // translate, rotate and scale, then transform: one transform list
-    std::string value;
-    static const litehtml::string_id own_keys[] = { litehtml::_id(own_transforms[0]), litehtml::_id(own_transforms[1]), litehtml::_id(own_transforms[2]) };
-    static const char *const own_names[] = { "translate", "rotate", "scale" };
-    for (int k = 0; k < 3; k++) {
-      if (!tag->get_custom_property(own_keys[k], tokens)) continue;
-      const std::string own = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
-      if (own.empty() || lower(own) == "none") continue;
-      // rotate: an angle (an axis before it, x y z or a vector, is a rotation out of the plane, left out but for z)
-      if (k == 1 && (std::isalpha((unsigned char)own[0]) && lower(own.substr(0, 1)) != "z")) continue;
-      value += std::string(own_names[k]) + "(" + (k == 1 && std::isalpha((unsigned char)own[0]) ? trim(own.substr(1)) : own) + ") ";
-    }
-    if (tag->get_custom_property(transform_key, tokens)) {
-      const std::string own = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
-      if (!own.empty() && lower(own) != "none") value += own;
-    }
-    value = trim(value);
-    {
-      if (!value.empty()) {
-        std::string origin = "50% 50%";
-        if (tag->get_custom_property(origin_key, tokens)) origin = resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true));
-        index = (int)transform_boxes.size();
-        transform_boxes.push_back({ el, value, origin });
-        transform_index[el.get()] = index;
-      }
-    }
-    // its marker, in place of one from a collection before on an element litehtml did not compute again: the mask is
-    // copied only when one of those is there
-    const auto marker_image = [](const litehtml::image &image) {
-      return image.type == litehtml::image::type_url && container::marker(image.url.c_str());
-    };
-    const auto &now = el->css().get_mask().m_image;
-    if (index >= 0 || std::any_of(now.begin(), now.end(), marker_image)) {
-      litehtml::mask mask = el->css().get_mask();
-      mask.m_image.erase(std::remove_if(mask.m_image.begin(), mask.m_image.end(), marker_image), mask.m_image.end());
-      if (index >= 0) {
-        litehtml::image mark;
-        mark.type = litehtml::image::type_url;
-        mark.url = "porth-transform:" + std::to_string(index);
-        mask.m_image.push_back(mark);
-      }
-      el->css().set_mask(mask);
-    }
+    // a box whose top and bottom give its height (inset: 0): litehtml lays what is in it out as if that height were not
+    // known, so a grid's rows do not stretch to it (place-items: center stays at the top) nor a percentage height
+    // resolve. Laid out again at the height it got (a ratio of 0 in the list)
+    const auto &css = el->css();
+    if ((css.get_position() == litehtml::element_position_absolute || css.get_position() == litehtml::element_position_fixed) && css.get_height().is_predefined() &&
+        !css.get_offsets().top.is_predefined() && !css.get_offsets().bottom.is_predefined())
+      ratio_boxes.push_back({ el, 0, css.get_width(), css.get_height() });
+    const std::string value = compose_transform(transform_parts(tag.get()));
+    set_marker(el, value.empty() ? -1 : add_transform_box(el, tag.get(), value));
   }
   for (const auto &child : el->children()) collect_boxes(child);
 }
@@ -1668,6 +1741,16 @@ bool fit_ratios() {
     if (!auto_width && !auto_height) continue;
     const auto ri = first_renderer(b.el);
     if (!ri) continue;
+    if (b.ratio == 0) {
+      const float height = (float)(ri->pos().height + ri->box_sizing_height());
+      const auto now = css.get_height();
+      if (now.is_predefined() || now.units() != litehtml::css_units_px || std::fabs(now.val() - height) > 0.25f) {
+        css.set_height(litehtml::css_length(height, litehtml::css_units_px));
+        b.fitted = height;
+        changed = true;
+      }
+      continue;
+    }
     if (auto_height) {
       const float box = (float)(ri->pos().width + ri->box_sizing_width()), height = box / b.ratio;
       const float now = (float)(ri->pos().height + ri->box_sizing_height());
@@ -1823,6 +1906,579 @@ void apply_text_styles(const litehtml::element::ptr &el, const text_style &inher
   for (const auto &child : el->children()) apply_text_styles(child, own);
 }
 
+// --- animations and transitions: @keyframes, and the animation and transition properties (which litehtml does not
+// know, renamed to custom properties), run here on what changes without a layout: opacity and the transforms. Each
+// frame (porth_html_tick) their values then are set on the elements, and the page is painted again. An element is
+// known by its number (data-porth), which outlives the litehtml element a change to the page makes again
+
+// a timing function: a cubic Bézier (linear, ease and its kin) or steps
+struct easing {
+  bool steps = false;
+  float x1 = 0.25f, y1 = 0.1f, x2 = 0.25f, y2 = 1;
+  int count = 1;
+  bool jump_start = false;
+
+  float at(float t) const {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    if (steps) return std::min(1.f, std::floor(t * count + (jump_start ? 1 : 0)) / count);
+    // the curve's parameter where its x is t (Newton's method, bisection when it stalls), then its y there
+    const auto bx = [&](float s) { return 3 * x1 * s * (1 - s) * (1 - s) + 3 * x2 * s * s * (1 - s) + s * s * s; };
+    const auto by = [&](float s) { return 3 * y1 * s * (1 - s) * (1 - s) + 3 * y2 * s * s * (1 - s) + s * s * s; };
+    float s = t;
+    for (int i = 0; i < 8; i++) {
+      const float dx = 3 * x1 * (1 - s) * (1 - s) + 6 * (x2 - x1) * s * (1 - s) + 3 * (1 - x2) * s * s;
+      if (std::fabs(dx) < 1e-6f) break;
+      s -= (bx(s) - t) / dx;
+    }
+    if (s < 0 || s > 1 || std::fabs(bx(s) - t) > 1e-4f) {
+      float lo = 0, hi = 1;
+      for (int i = 0; i < 30; i++) {
+        s = (lo + hi) / 2;
+        if (bx(s) < t) lo = s;
+        else hi = s;
+      }
+    }
+    return by(s);
+  }
+};
+
+bool parse_easing(const std::string &word, easing &e) {
+  const std::string w = lower(trim(word));
+  const auto bezier = [&](float a, float b, float c, float d) {
+    e = easing();
+    e.x1 = a, e.y1 = b, e.x2 = c, e.y2 = d;
+    return true;
+  };
+  if (w == "linear") return bezier(0, 0, 1, 1);
+  if (w == "ease") return bezier(0.25f, 0.1f, 0.25f, 1);
+  if (w == "ease-in") return bezier(0.42f, 0, 1, 1);
+  if (w == "ease-out") return bezier(0, 0, 0.58f, 1);
+  if (w == "ease-in-out") return bezier(0.42f, 0, 0.58f, 1);
+  if (w == "step-start" || w == "step-end") {
+    e = easing();
+    e.steps = true;
+    e.jump_start = w == "step-start";
+    return true;
+  }
+  const auto fn = parse_transform_list(w);
+  if (fn.size() != 1) return false;
+  if (fn[0].name == "cubic-bezier" && fn[0].args.size() == 4)
+    return bezier(std::strtof(fn[0].args[0].c_str(), nullptr), std::strtof(fn[0].args[1].c_str(), nullptr), std::strtof(fn[0].args[2].c_str(), nullptr),
+      std::strtof(fn[0].args[3].c_str(), nullptr));
+  if (fn[0].name == "steps" && !fn[0].args.empty()) {
+    e = easing();
+    e.steps = true;
+    e.count = std::max(1, std::atoi(fn[0].args[0].c_str()));
+    e.jump_start = fn[0].args.size() > 1 && (fn[0].args[1] == "start" || fn[0].args[1] == "jump-start");
+    return true;
+  }
+  return false;
+}
+
+// a time, 1.6s or 200ms, in seconds
+bool parse_time(const std::string &word, float &out) {
+  const char *s = word.c_str();
+  char *end = nullptr;
+  const float v = std::strtof(s, &end);
+  if (end == s) return false;
+  const std::string unit = lower(end);
+  if (unit == "s") out = v;
+  else if (unit == "ms") out = v / 1000;
+  else return false;
+  return true;
+}
+
+// text split at a separator (or white space, for ' ') outside parentheses
+std::vector<std::string> split_outside(const std::string &text, char separator) {
+  std::vector<std::string> out;
+  std::string part;
+  int depth = 0;
+  for (const char ch : text) {
+    if (ch == '(') depth++;
+    else if (ch == ')') depth--;
+    const bool split = depth == 0 && (separator == ' ' ? std::isspace((unsigned char)ch) != 0 : ch == separator);
+    if (split) {
+      if (!trim(part).empty() || separator != ' ') out.push_back(trim(part));
+      part.clear();
+    } else part += ch;
+  }
+  if (!trim(part).empty() || (separator != ' ' && !out.empty())) out.push_back(trim(part));
+  return out;
+}
+
+// @keyframes: each name's frames in order, their values as written (var()s resolved for each element as it runs)
+struct keyframe {
+  float offset = 0;
+  std::vector<std::pair<std::string, std::string>> values;
+  bool has_easing = false;
+  easing ease;
+};
+std::unordered_map<std::string, std::vector<keyframe>> keyframes;
+
+void register_keyframes(const std::string &css) {
+  const std::string text = lower(css);
+  for (size_t at = 0; (at = text.find("keyframes", at)) != std::string::npos;) {
+    const size_t mark = at;
+    at += 9;
+    if (mark == 0 || (text[mark - 1] != '@' && text[mark - 1] != '-')) continue;
+    const size_t open = css.find('{', at);
+    if (open == std::string::npos) break;
+    const std::string name = unquote(css.substr(at, open - at));
+    // the block's end, past its frames' blocks
+    size_t close = open + 1;
+    for (int depth = 1; close < css.size() && depth > 0; close++) {
+      if (css[close] == '{') depth++;
+      else if (css[close] == '}') depth--;
+    }
+    std::vector<keyframe> frames;
+    for (size_t pos = open + 1; pos < close - 1;) {
+      const size_t brace = css.find('{', pos), end = brace == std::string::npos ? brace : css.find('}', brace);
+      if (end == std::string::npos || end >= close) break;
+      keyframe frame;
+      for (const auto &[property, value] : declarations(css.substr(brace + 1, end - brace - 1))) {
+        if (property == "animation-timing-function") frame.has_easing = parse_easing(value, frame.ease);
+        else frame.values.emplace_back(property, value);
+      }
+      for (const auto &selector : split_outside(css.substr(pos, brace - pos), ',')) {
+        const std::string s = lower(trim(selector));
+        frame.offset = s == "from" ? 0 : s == "to" ? 1 : std::strtof(s.c_str(), nullptr) / 100;
+        frames.push_back(frame);
+      }
+      pos = end + 1;
+    }
+    std::stable_sort(frames.begin(), frames.end(), [](const keyframe &a, const keyframe &b) { return a.offset < b.offset; });
+    if (!name.empty()) keyframes[name] = frames;
+    at = close;
+  }
+}
+
+// the properties animated here: opacity, then the transform parts (translate, rotate, scale, transform)
+const char *const moving[] = { "opacity", "translate", "rotate", "scale", "transform" };
+
+struct animation_spec {
+  std::string name;
+  float duration = 0, delay = 0, iterations = 1;
+  int direction = 0;  // normal, reverse, alternate, alternate-reverse
+  bool forwards = false, backwards = false, paused = false;
+  easing ease;
+};
+
+struct transition_spec {
+  std::string property = "all";
+  float duration = 0, delay = 0;
+  easing ease;
+};
+
+// the animation and transition properties, as renamed: the shorthands, then their longhands
+const char *const animation_properties[] = { "--porth-animation", "--porth-animation-name", "--porth-animation-duration", "--porth-animation-delay",
+  "--porth-animation-timing-function", "--porth-animation-iteration-count", "--porth-animation-direction", "--porth-animation-fill-mode",
+  "--porth-animation-play-state", "--porth-transition", "--porth-transition-property", "--porth-transition-duration", "--porth-transition-delay",
+  "--porth-transition-timing-function" };
+constexpr int motion_property_count = sizeof(animation_properties) / sizeof(animation_properties[0]);
+using motion_values = std::array<std::string, motion_property_count>;
+
+void animation_word(animation_spec &a, const std::string &word, bool &timed) {
+  const std::string w = lower(word);
+  float t;
+  if (parse_time(w, t)) {
+    if (!timed) a.duration = t;
+    else a.delay = t;
+    timed = true;
+  } else if (parse_easing(w, a.ease)) {
+  } else if (w == "infinite") a.iterations = INFINITY;
+  else if (std::isdigit((unsigned char)w[0]) || w[0] == '.') a.iterations = std::strtof(w.c_str(), nullptr);
+  else if (w == "normal") a.direction = 0;
+  else if (w == "reverse") a.direction = 1;
+  else if (w == "alternate") a.direction = 2;
+  else if (w == "alternate-reverse") a.direction = 3;
+  else if (w == "forwards") a.forwards = true;
+  else if (w == "backwards") a.backwards = true;
+  else if (w == "both") a.forwards = a.backwards = true;
+  else if (w == "none") a.name = a.name.empty() ? "" : a.name;
+  else if (w == "paused") a.paused = true;
+  else if (w == "running") a.paused = false;
+  else a.name = unquote(word);
+}
+
+std::vector<animation_spec> parse_animations(const motion_values &v) {
+  std::vector<animation_spec> out;
+  if (!v[0].empty()) {
+    for (const auto &item : split_outside(v[0], ',')) {
+      animation_spec a;
+      bool timed = false;
+      for (const auto &word : split_outside(item, ' ')) animation_word(a, word, timed);
+      out.push_back(a);
+    }
+  }
+  // the longhands, each a list over the animations (animation-name's sets how many)
+  if (!v[1].empty()) {
+    const auto names = split_outside(v[1], ',');
+    out.resize(names.size());
+    for (size_t i = 0; i < names.size(); i++) out[i].name = lower(names[i]) == "none" ? "" : unquote(names[i]);
+  }
+  for (int k = 2; k <= 8; k++) {
+    if (v[k].empty() || out.empty()) continue;
+    const auto items = split_outside(v[k], ',');
+    for (size_t i = 0; i < out.size(); i++) {
+      const std::string &item = items[i % items.size()];
+      animation_spec &a = out[i];
+      if (k == 2) parse_time(item, a.duration);
+      else if (k == 3) parse_time(item, a.delay);
+      else if (k == 4) parse_easing(item, a.ease);
+      else if (k == 7) a.forwards = a.backwards = false;
+      if (k >= 5) {
+        bool timed = true;
+        animation_word(a, item, timed);
+      }
+    }
+  }
+  out.erase(std::remove_if(out.begin(), out.end(), [](const animation_spec &a) { return a.name.empty() || !keyframes.count(a.name); }), out.end());
+  return out;
+}
+
+std::vector<transition_spec> parse_transitions(const motion_values &v) {
+  std::vector<transition_spec> out;
+  if (!v[9].empty()) {
+    for (const auto &item : split_outside(v[9], ',')) {
+      transition_spec t;
+      bool timed = false;
+      for (const auto &word : split_outside(item, ' ')) {
+        float time;
+        if (parse_time(word, time)) {
+          if (!timed) t.duration = time;
+          else t.delay = time;
+          timed = true;
+        } else if (!parse_easing(word, t.ease)) t.property = lower(word);
+      }
+      out.push_back(t);
+    }
+  }
+  if (!v[10].empty()) {
+    const auto properties = split_outside(v[10], ',');
+    out.resize(properties.size());
+    for (size_t i = 0; i < properties.size(); i++) out[i].property = lower(properties[i]);
+  }
+  for (int k = 11; k <= 13; k++) {
+    if (v[k].empty() || out.empty()) continue;
+    const auto items = split_outside(v[k], ',');
+    for (size_t i = 0; i < out.size(); i++) {
+      const std::string &item = items[i % items.size()];
+      if (k == 11) parse_time(item, out[i].duration);
+      else if (k == 12) parse_time(item, out[i].delay);
+      else parse_easing(item, out[i].ease);
+    }
+  }
+  return out;
+}
+
+// --- interpolation
+
+// a number and its unit, 12px or 0.5
+struct quantity {
+  float n = 0;
+  std::string unit;
+};
+quantity parse_quantity(const std::string &text) {
+  quantity q;
+  const char *s = text.c_str();
+  char *end = nullptr;
+  q.n = std::strtof(s, &end);
+  q.unit = end ? lower(trim(end)) : "";
+  return q;
+}
+std::string format_quantity(float n, const std::string &unit) {
+  char buffer[32];
+  std::snprintf(buffer, sizeof(buffer), "%g", n);
+  return buffer + unit;
+}
+
+// an argument between two, at t: its number where the units agree (or one is a bare 0), else the nearer one
+std::string mix_argument(const std::string &a, const std::string &b, float t) {
+  if (a.find('(') != std::string::npos || b.find('(') != std::string::npos) return t < 0.5f ? a : b;
+  const quantity qa = parse_quantity(a), qb = parse_quantity(b);
+  std::string unit = qa.unit;
+  if (qa.unit != qb.unit) {
+    if (qa.unit.empty() && qa.n == 0) unit = qb.unit;
+    else if (!(qb.unit.empty() && qb.n == 0)) return t < 0.5f ? a : b;
+  }
+  return format_quantity(qa.n + (qb.n - qa.n) * t, unit);
+}
+
+// a transform function that does nothing, of f's kind
+transform_function identity_of(const transform_function &f) {
+  transform_function out;
+  out.name = f.name;
+  if (f.name == "matrix") out.args = { "1", "0", "0", "1", "0", "0" };
+  else if (f.name.rfind("scale", 0) == 0) out.args.assign(f.args.size(), "1");
+  else if (f.name.rfind("rotate", 0) == 0 || f.name.rfind("skew", 0) == 0) out.args.assign(f.args.size(), "0deg");
+  else out.args.assign(f.args.size(), "0");
+  return out;
+}
+
+// two transform lists at t: function by function, the shorter list with functions that do nothing at its end, as CSS
+// does. Lists that differ in their functions jump from one to the other halfway
+std::string mix_transforms(const std::string &from, const std::string &to, float t) {
+  if (from == to) return from;
+  auto a = parse_transform_list(from), b = parse_transform_list(to);
+  while (a.size() < b.size()) a.push_back(identity_of(b[a.size()]));
+  while (b.size() < a.size()) b.push_back(identity_of(a[b.size()]));
+  std::string out;
+  for (size_t i = 0; i < a.size(); i++) {
+    if (a[i].name != b[i].name) return t < 0.5f ? from : to;
+    auto &x = a[i].args, &y = b[i].args;
+    const transform_function pad = identity_of(x.size() >= y.size() ? a[i] : b[i]);
+    while (x.size() < y.size()) x.push_back(a[i].name.rfind("scale", 0) == 0 ? x.empty() ? "1" : x[0] : pad.args[x.size()]);
+    while (y.size() < x.size()) y.push_back(b[i].name.rfind("scale", 0) == 0 ? y.empty() ? "1" : y[0] : pad.args[y.size()]);
+    if (!out.empty()) out += ' ';
+    out += a[i].name + "(";
+    for (size_t k = 0; k < x.size(); k++) out += (k ? ", " : "") + mix_argument(x[k], y[k], t);
+    out += ")";
+  }
+  return out;
+}
+
+// --- each element's motion
+
+struct running_animation {
+  animation_spec spec;
+  double start = 0;
+};
+
+struct running_transition {
+  int property = 0;  // an index into moving
+  float from_opacity = 1, to_opacity = 1;
+  std::string from, to;
+  double start = 0;
+  transition_spec spec;
+};
+
+struct motion {
+  litehtml::element::ptr el;
+  int generation = 0;
+  bool seen = false;
+  // what its style gives, and what was last shown (where a transition starts from)
+  float base_opacity = 1, shown_opacity = 1, applied_opacity = -1;
+  std::array<std::string, 4> base_parts, shown_parts;
+  std::string animations_written;
+  std::vector<running_animation> animations;
+  std::vector<running_transition> transitions;
+};
+std::unordered_map<int, motion> motions;
+int motion_generation = 0;
+
+// now, in seconds. PORTH_ANIMATION_AT=ms shows every animation and transition that far in, for tests to compare
+// with a browser whose animations are paused there
+double motion_now() { return SDL_GetTicksNS() / 1e9; }
+double elapsed(double start, double now) {
+  static const char *fixed = getenv("PORTH_ANIMATION_AT");
+  return fixed ? std::atof(fixed) / 1000 : now - start;
+}
+
+bool covers(const std::string &property, int k) {
+  if (property == "all") return true;
+  if (property == moving[k]) return true;
+  return false;
+}
+
+// the elements' animation and transition properties, read again (after a parse, or :hover): an animation that is
+// new starts now, one still named runs on; a value that changed under a transition moves from what was shown
+void collect_motion(const litehtml::element::ptr &el, const motion_values &inherited, double now) {
+  static std::vector<litehtml::string_id> keys;
+  if (keys.empty()) for (const char *name : animation_properties) keys.push_back(litehtml::_id(name));
+  auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
+  if (!tag) return;
+  motion_values values, own;
+  litehtml::css_token_vector tokens;
+  bool any = false;
+  for (int k = 0; k < motion_property_count; k++) {
+    if (tag->get_custom_property(keys[k], tokens)) values[k] = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
+    // custom properties inherit, these do not: a value as the parent's is the parent's
+    if (values[k] != inherited[k]) own[k] = values[k], any = true;
+  }
+  const char *number = el->get_attr("data-porth");
+  const int id = number ? std::atoi(number) : 0;
+  auto found = id ? motions.find(id) : motions.end();
+  if (id && (any || found != motions.end())) {
+    motion &m = motions[id];
+    const bool same = m.el.get() == el.get();
+    // the style's opacity, not the one a frame set on this element since
+    const float opacity = el->css().get_opacity();
+    const float base_opacity = same && opacity == m.applied_opacity ? m.base_opacity : opacity;
+    if (!same) m.applied_opacity = -1;
+    const auto parts = transform_parts(tag.get());
+    if (m.seen) {
+      for (const auto &spec : parse_transitions(own)) {
+        if (spec.duration <= 0) continue;
+        for (int k = 0; k < 5; k++) {
+          if (!covers(spec.property, k)) continue;
+          const bool changed = k == 0 ? base_opacity != m.base_opacity : parts[k - 1] != m.base_parts[k - 1];
+          if (!changed) continue;
+          running_transition t;
+          t.property = k;
+          t.from_opacity = m.shown_opacity;
+          t.to_opacity = base_opacity;
+          if (k > 0) t.from = m.shown_parts[k - 1], t.to = parts[k - 1];
+          t.start = now;
+          t.spec = spec;
+          m.transitions.erase(std::remove_if(m.transitions.begin(), m.transitions.end(), [&](const running_transition &r) { return r.property == k; }),
+            m.transitions.end());
+          m.transitions.push_back(t);
+        }
+      }
+    }
+    std::string written;
+    for (int k = 0; k <= 8; k++) written += own[k] + ";";
+    if (written != m.animations_written) {
+      std::vector<running_animation> next;
+      for (const auto &spec : parse_animations(own)) {
+        running_animation a;
+        a.spec = spec;
+        a.start = now;
+        for (const auto &before : m.animations) {
+          if (before.spec.name == spec.name) a.start = before.start;
+        }
+        next.push_back(a);
+      }
+      m.animations = next;
+      m.animations_written = written;
+    }
+    m.el = el;
+    m.seen = true;
+    m.generation = motion_generation;
+    m.base_opacity = base_opacity;
+    m.base_parts = parts;
+    if (!m.transitions.empty() || !m.animations.empty()) {
+      // a transform box, to move it, when what moves touches its transforms
+      bool transforms = std::any_of(m.transitions.begin(), m.transitions.end(), [](const running_transition &t) { return t.property > 0; });
+      for (const auto &a : m.animations) {
+        for (const auto &frame : keyframes[a.spec.name]) {
+          for (const auto &value : frame.values) transforms = transforms || (value.first != "opacity" && std::find(std::begin(moving), std::end(moving), value.first) != std::end(moving));
+        }
+      }
+      if (transforms && !transform_index.count(el.get())) set_marker(el, add_transform_box(el, tag.get(), compose_transform(parts)));
+    }
+  }
+  for (const auto &child : el->children()) collect_motion(child, values, now);
+}
+
+void collect_motions() {
+  motion_generation++;
+  if (doc && doc->root()) collect_motion(doc->root(), motion_values(), motion_now());
+  for (auto it = motions.begin(); it != motions.end();) {
+    if (it->second.generation != motion_generation) it = motions.erase(it);
+    else ++it;
+  }
+}
+
+// an animation's value of a property at progress p through an iteration, from the frames that have it (and the
+// element's own value at 0% and 100% where none does), or false when no frame has it
+bool keyframe_value(const running_animation &a, const litehtml::html_tag *tag, int k, float p, const std::string &base, std::string &out) {
+  const auto &frames = keyframes[a.spec.name];
+  struct stop {
+    float offset;
+    std::string value;
+    const keyframe *frame;
+  };
+  std::vector<stop> stops;
+  for (const auto &frame : frames) {
+    for (const auto &[property, value] : frame.values) {
+      if (property == moving[k]) stops.push_back({ frame.offset, k == 0 ? resolve_vars(tag, value) : transform_part(k - 1, resolve_vars(tag, value)), &frame });
+    }
+  }
+  if (stops.empty()) return false;
+  if (stops.front().offset > 0) stops.insert(stops.begin(), { 0, base, nullptr });
+  if (stops.back().offset < 1) stops.push_back({ 1, base, nullptr });
+  size_t i = 0;
+  while (i + 2 < stops.size() && p > stops[i + 1].offset) i++;
+  const stop &from = stops[i], &to = stops[i + 1];
+  const float span = to.offset - from.offset;
+  float t = span > 0 ? (p - from.offset) / span : 1;
+  t = (from.frame && from.frame->has_easing ? from.frame->ease : a.spec.ease).at(std::clamp(t, 0.f, 1.f));
+  if (k == 0) out = format_quantity(std::strtof(from.value.c_str(), nullptr) + (std::strtof(to.value.c_str(), nullptr) - std::strtof(from.value.c_str(), nullptr)) * t, "");
+  else out = mix_transforms(from.value, to.value, t);
+  return true;
+}
+
+// where an animation is: its progress through the iteration it is in, or false when it shows nothing (before its
+// delay with no backwards fill, or done with no forwards fill); done is set once it changes no more
+bool animation_progress(const running_animation &a, double now, float &p, bool &done) {
+  const animation_spec &s = a.spec;
+  const double local = elapsed(a.start, now) - s.delay;
+  const double active = s.duration * s.iterations;
+  done = false;
+  double iteration = 0, into = 0;
+  if (local < 0) {
+    if (!s.backwards) return false;
+  } else if (std::isfinite(active) && local >= active) {
+    done = true;
+    if (!s.forwards) return false;
+    // the end: the last iteration's end, or where a part iteration stops
+    const double whole = std::floor(s.iterations);
+    iteration = s.iterations == whole ? std::max(0.0, whole - 1) : whole;
+    into = s.iterations == whole ? 1 : s.iterations - whole;
+  } else if (s.duration > 0) {
+    iteration = std::floor(local / s.duration);
+    into = local / s.duration - iteration;
+  } else into = 1;
+  const bool odd = std::fmod(iteration, 2) >= 1;
+  const bool reversed = s.direction == 1 || (s.direction == 2 && odd) || (s.direction == 3 && !odd);
+  p = (float)(reversed ? 1 - into : into);
+  return true;
+}
+
+// the frame's values on every element that moves: whether any changed (the page is then painted again)
+bool tick_motions() {
+  if (motions.empty()) return false;
+  const double now = motion_now();
+  bool changed = false;
+  for (auto &[id, m] : motions) {
+    auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(m.el);
+    if (!tag) continue;
+    float opacity = m.base_opacity;
+    std::array<std::string, 4> parts = m.base_parts;
+    for (const auto &a : m.animations) {
+      float p;
+      bool done;
+      if (!animation_progress(a, now, p, done)) continue;
+      std::string value;
+      if (keyframe_value(a, tag.get(), 0, p, format_quantity(m.base_opacity, ""), value)) opacity = std::strtof(value.c_str(), nullptr);
+      for (int k = 1; k < 5; k++) {
+        if (keyframe_value(a, tag.get(), k, p, m.base_parts[k - 1], value)) parts[k - 1] = value;
+      }
+    }
+    for (auto t = m.transitions.begin(); t != m.transitions.end();) {
+      const double local = elapsed(t->start, now) - t->spec.delay;
+      const float x = local <= 0 ? 0 : t->spec.duration > 0 ? (float)std::min(1.0, local / t->spec.duration) : 1;
+      const float e = t->spec.ease.at(x);
+      if (t->property == 0) opacity = t->from_opacity + (t->to_opacity - t->from_opacity) * e;
+      else parts[t->property - 1] = mix_transforms(t->from, t->to, e);
+      if (x >= 1) t = m.transitions.erase(t);
+      else ++t;
+    }
+    opacity = std::clamp(opacity, 0.f, 1.f);
+    if (opacity != m.applied_opacity) {
+      m.el->css().set_opacity(opacity);
+      m.applied_opacity = opacity;
+      changed = true;
+    }
+    const auto box = transform_index.find(m.el.get());
+    if (box != transform_index.end()) {
+      const std::string value = compose_transform(parts);
+      if (transform_boxes[box->second].value != value) {
+        transform_boxes[box->second].value = value;
+        changed = true;
+      }
+    }
+    m.shown_opacity = opacity;
+    m.shown_parts = parts;
+  }
+  return changed;
+}
+
+// inline SVGs' markup with the page's CSS on their elements (below, after the elements' numbers)
+void restyle_svgs();
+
 void recollect() {
   reset_ratios();
   ratio_boxes.clear();
@@ -1832,6 +2488,8 @@ void recollect() {
     collect_boxes(doc->root());
     apply_text_styles(doc->root(), text_style());
   }
+  collect_motions();
+  restyle_svgs();
 }
 
 // after litehtml computed some elements' styles again (:hover), which drops what porth set on them: the boxes collected
@@ -1852,6 +2510,138 @@ void number_elements(const litehtml::element::ptr &el) {
   if (const char *attr = el->get_attr("data-porth")) numbered[std::atoi(attr)] = el;
   for (const auto &child : el->children()) number_elements(child);
 }
+
+// --- inline SVG styled by the page's CSS. litehtml keeps an <svg> as its markup (nanosvg draws that), but makes its
+// children elements too, which the page's rules style like any other: fill, stroke and the rest are renamed to custom
+// properties (they inherit, as in SVG), and each SVG's markup is written again with what they come to on each of its
+// elements as attributes, and currentColor as each element's colour
+
+// the presentation properties, as CSS names them and as renamed (svg_properties[i] is --porth-<name>)
+const char *const svg_properties[] = { "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
+  "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "stroke-miterlimit", "stop-color", "stop-opacity" };
+
+// an element's value of an SVG property, resolved, or ""
+std::string svg_value(const litehtml::element::ptr &el, int k) {
+  static std::vector<litehtml::string_id> keys;
+  if (keys.empty()) for (const char *name : svg_properties) keys.push_back(litehtml::_id(std::string("--porth-") + name));
+  auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
+  if (!tag) return "";
+  litehtml::css_token_vector tokens;
+  return tag->get_custom_property(keys[k], tokens) ? trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true))) : "";
+}
+
+std::string hex_color(const litehtml::web_color &c) {
+  char out[8];
+  std::snprintf(out, sizeof out, "#%02x%02x%02x", c.red, c.green, c.blue);
+  return out;
+}
+
+// one start tag of an SVG's markup with attributes set (a value replacing the one there): name="value", or taken out
+// for an empty value
+std::string set_attributes(const std::string &tag, const std::vector<std::pair<std::string, std::string>> &values) {
+  std::string out = tag;
+  for (const auto &[name, value] : values) {
+    // the attribute there, if it is, taken out
+    const std::string low = lower(out);
+    for (size_t at = 0; (at = low.find(name, at)) != std::string::npos; at++) {
+      if (!std::isspace((unsigned char)low[at - 1])) continue;
+      size_t eq = at + name.size();
+      while (eq < low.size() && std::isspace((unsigned char)low[eq])) eq++;
+      if (eq >= low.size() || low[eq] != '=') continue;
+      size_t open = eq + 1;
+      while (open < low.size() && std::isspace((unsigned char)low[open])) open++;
+      const char quote = out[open];
+      const size_t close = quote == '"' || quote == '\'' ? out.find(quote, open + 1) : std::string::npos;
+      if (close == std::string::npos) break;
+      out.erase(at - 1, close + 1 - (at - 1));
+      break;
+    }
+    if (value.empty()) continue;
+    const size_t end = out.size() >= 2 && out[out.size() - 2] == '/' ? out.size() - 2 : out.size() - 1;
+    std::string quoted = value;
+    for (size_t q; (q = quoted.find('"')) != std::string::npos;) quoted.replace(q, 1, "'");
+    out.insert(end, " " + name + "=\"" + quoted + "\"");
+  }
+  return out;
+}
+
+// an inline SVG's markup with its elements' styles as attributes
+std::string styled_svg(const std::string &source) {
+  std::string out;
+  out.reserve(source.size() + 256);
+  size_t copied = 0;
+  bool root = true;
+  for (size_t at = 0; (at = source.find('<', at)) != std::string::npos;) {
+    if (at + 1 >= source.size() || source[at + 1] == '/' || source[at + 1] == '!' || source[at + 1] == '?') {
+      at++;
+      continue;
+    }
+    // the tag's end, past quoted values
+    size_t end = at + 1;
+    for (char quote = 0; end < source.size(); end++) {
+      if (quote) {
+        if (source[end] == quote) quote = 0;
+      } else if (source[end] == '"' || source[end] == '\'') quote = source[end];
+      else if (source[end] == '>') break;
+    }
+    if (end >= source.size()) break;
+    const std::string tag = source.substr(at, end - at + 1);
+    const size_t number = tag.find("data-porth=\"");
+    const auto found = number == std::string::npos ? numbered.end() : numbered.find(std::atoi(tag.c_str() + number + 12));
+    if (found != numbered.end()) {
+      const auto &el = found->second;
+      const auto parent = el->parent();
+      std::vector<std::pair<std::string, std::string>> values;
+      for (int k = 0; k < (int)std::size(svg_properties); k++) {
+        std::string value = svg_value(el, k);
+        // its own value (one its parent does not have), or on the <svg>, any it inherits from the page
+        if (value.empty() || (!root && parent && value == svg_value(parent, k))) continue;
+        if (lower(value) == "currentcolor") value = hex_color(el->css().get_color());
+        values.emplace_back(svg_properties[k], value);
+      }
+      if (!root && el->css().get_opacity() < 1 && (!parent || el->css().get_opacity() != parent->css().get_opacity())) {
+        char opacity[16];
+        std::snprintf(opacity, sizeof opacity, "%g", el->css().get_opacity());
+        values.emplace_back("opacity", opacity);
+      }
+      if (!root && el->css().get_display() == litehtml::display_none) values.emplace_back("display", "none");
+      // its style attribute out: litehtml applied it (opacity, on the <svg> too), and the rest is in the values
+      values.emplace_back("style", "");
+      std::string written = set_attributes(tag, values);
+      // currentColor where the markup has it: the element's colour
+      for (size_t c; (c = lower(written).find("currentcolor")) != std::string::npos;) written.replace(c, 12, hex_color(el->css().get_color()));
+      out.append(source, copied, at - copied);
+      out += written;
+      copied = end + 1;
+    }
+    root = false;
+    at = end + 1;
+  }
+  out.append(source, copied, std::string::npos);
+  return out;
+}
+
+// every inline SVG's markup written again with its elements' styles, and parsed again where that changed
+void restyle_svgs() {
+  for (auto &[id, img] : svg_images) {
+    if (!numbered.count(id) || img->source.empty()) continue;
+    const std::string markup = styled_svg(img->source);
+    if (markup == img->styled) continue;
+    std::vector<svg_noise> noises;
+    std::string text = porth_svg_prepare(markup, noises);
+    if (NSVGimage *svg = nsvgParse(text.data(), "px", 96)) {
+      if (img->svg) nsvgDelete(img->svg);
+      img->svg = svg;
+      img->noises = noises;
+      if (img->raster) plutovg_surface_destroy(img->raster);
+      img->raster = nullptr;
+      img->raster_w = img->raster_h = 0;
+    }
+    img->styled = markup;
+  }
+}
+
+
 
 // an element in the page's text: its number and tag, its open tag's end, and where its close tag starts
 struct text_element {
@@ -2108,6 +2898,7 @@ int porth_html_render(const char *html, double width, double height, double scal
     dump_page(html);
   }
   const uint64_t t2 = debug ? SDL_GetTicksNS() : 0;
+  tick_motions();
   visible = paint();
   if (debug) {
     // PORTH_DEBUG: where a layout of the page goes, once a second
@@ -2127,6 +2918,41 @@ int porth_html_render(const char *html, double width, double height, double scal
     }
   }
   return visible ? 1 : 0;
+}
+
+// the frame's values of what animates or is in a transition: whether any changed, for the page to be painted again
+int porth_html_tick(void) { return doc && tick_motions() ? 1 : 0; }
+
+int porth_html_decode_svg(const uint8_t *bytes, size_t size, int *w, int *h, unsigned char **rgba) {
+  const std::string text((const char *)bytes, size);
+  if (lower(text.substr(0, 1024)).find("<svg") == std::string::npos) return 0;
+  std::vector<svg_noise> noises;
+  std::string prepared = porth_svg_prepare(text, noises);
+  NSVGimage *svg = nsvgParse(prepared.data(), "px", 96);
+  if (!svg) return 0;
+  const int iw = (int)std::ceil(svg->width), ih = (int)std::ceil(svg->height);
+  unsigned char *out = iw > 0 && ih > 0 && (int64_t)iw * ih <= 64 * 1024 * 1024 ? (unsigned char *)std::malloc((size_t)iw * ih * 4) : nullptr;
+  if (out) {
+    NSVGrasterizer *r = nsvgCreateRasterizer();
+    nsvgRasterize(r, svg, 0, 0, 1, out, iw, ih, iw * 4);
+    nsvgDeleteRasterizer(r);
+    *w = iw, *h = ih, *rgba = out;
+  }
+  nsvgDelete(svg);
+  return out ? 1 : 0;
+}
+
+int porth_html_box(int id, double *out) {
+  if (!doc) return 0;
+  const auto found = numbered.find(id);
+  if (found == numbered.end()) return 0;
+  const auto ri = first_renderer(found->second);
+  if (!ri) return 0;
+  const litehtml::position box = page_box(found->second);
+  const litehtml::margins &borders = ri->get_borders();
+  out[0] = box.x, out[1] = box.y, out[2] = box.width, out[3] = box.height;
+  out[4] = borders.left, out[5] = borders.top, out[6] = borders.right, out[7] = borders.bottom;
+  return 1;
 }
 
 int porth_html_repaint(void) {

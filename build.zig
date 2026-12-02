@@ -366,6 +366,7 @@ pub fn build(b: *std.Build) void {
         mod.addIncludePath(litehtml.path(lh ++ "src/gumbo/src"));
         mod.addIncludePath(litehtml.path(lh ++ "containers/cairo/nanosvg"));
         mod.addCSourceFile(.{ .file = b.path("platform/porth_html.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/porth_svg.cpp"), .flags = cxx });
     }
 
     if (os == .macos) mod.addRPathSpecial("@executable_path");

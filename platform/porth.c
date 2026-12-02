@@ -979,6 +979,11 @@ int porth_decode_memory(const uint8_t *bytes, size_t size) {
   stbi_image_free(image_px);
   int channels = 0;
   image_px = stbi_load_from_memory(bytes, (int)size, &image_w, &image_h, &channels, 4);
+  // an SVG (<img src="logo.svg">): drawn at its own size by nanosvg, in platform/porth_html.cpp
+  if (!image_px) {
+    unsigned char *rgba = NULL;
+    if (porth_html_decode_svg(bytes, size, &image_w, &image_h, &rgba)) image_px = rgba;
+  }
   return image_px != NULL;
 }
 

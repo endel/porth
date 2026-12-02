@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="porth-test-toggle" content=".t | on">
+<style>
+  :root { --ease: cubic-bezier(0.22, 1, 0.36, 1); }
+  body { margin: 0; font-family: Arial; font-size: 13px; background: #fff; }
+  .box { position: absolute; width: 100px; height: 60px; background: #7ab; color: #fff; padding: 4px; box-sizing: border-box; }
+  .ghost { position: absolute; width: 100px; height: 60px; border: 1px dashed #aaa; box-sizing: border-box; }
+  .a { left: 30px; top: 30px; transition: opacity 1s linear; } .a.on { opacity: 0.2; }
+  .b { left: 170px; top: 30px; transition: transform 1s linear; } .b.on { transform: translateX(80px); }
+  .c { left: 330px; top: 30px; opacity: 0; transform: translateY(20px); transition: opacity 0.7s ease, transform 0.8s var(--ease); } .c.on { opacity: 1; transform: none; }
+  .d { left: 470px; top: 30px; transition: all 1s ease-in-out 0.2s; } .d.on { opacity: 0.3; transform: rotate(45deg) scale(0.8); }
+  .e { left: 30px; top: 170px; transition: scale 1s linear, translate 1s linear; } .e.on { scale: 1.4; translate: 30px 10px; }
+  .f { left: 220px; top: 170px; transition: opacity 0.2s; } .f.on { opacity: 0.5; }
+  .g { left: 360px; top: 170px; transition-property: transform; transition-duration: 2s; transition-timing-function: linear; } .g.on { transform: translateY(60px); }
+  .h { left: 500px; top: 170px; transition: color 1s; } .h.on { color: #222; }
+</style>
+</head>
+<body>
+  <div class="ghost" style="left:30px;top:30px"></div><div class="box t a">opacity</div>
+  <div class="ghost" style="left:170px;top:30px"></div><div class="box t b">transform</div>
+  <div class="ghost" style="left:330px;top:30px"></div><div class="box t c">fade in</div>
+  <div class="ghost" style="left:470px;top:30px"></div><div class="box t d">all, delay</div>
+  <div class="ghost" style="left:30px;top:170px"></div><div class="box t e">scale, translate</div>
+  <div class="ghost" style="left:220px;top:170px"></div><div class="box t f">done</div>
+  <div class="ghost" style="left:360px;top:170px"></div><div class="box t g">longhands</div>
+  <div class="ghost" style="left:500px;top:170px"></div><div class="box t h">color (none)</div>
+</body>
+</html>

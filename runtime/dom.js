@@ -534,6 +534,18 @@ export const escapeAttribute = text => text.indexOf('&') < 0 && text.indexOf('"'
 
 const isLetter = code => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 const isSpace = code => code === 32 || code === 10 || code === 9 || code === 13 || code === 12;
+// SVG's element names that are not all lower case, kept so inside an <svg> as the HTML parser keeps them (an SVG
+// renderer knows linearGradient, not lineargradient)
+const svgNames = new Map([ 'altGlyph', 'altGlyphDef', 'altGlyphItem', 'animateColor', 'animateMotion', 'animateTransform', 'clipPath', 'feBlend',
+  'feColorMatrix', 'feComponentTransfer', 'feComposite', 'feConvolveMatrix', 'feDiffuseLighting', 'feDisplacementMap', 'feDistantLight', 'feDropShadow',
+  'feFlood', 'feFuncA', 'feFuncB', 'feFuncG', 'feFuncR', 'feGaussianBlur', 'feImage', 'feMerge', 'feMergeNode', 'feMorphology', 'feOffset',
+  'fePointLight', 'feSpecularLighting', 'feSpotLight', 'feTile', 'feTurbulence', 'foreignObject', 'glyphRef', 'linearGradient', 'radialGradient',
+  'textPath' ].map(name => [ name.toLowerCase(), name ]));
+const svgName = (element, name) => {
+  element.localName = element.tagName = element.nodeName = name;
+  return element;
+};
+
 const inSvg = node => {
   for (let x = node; x !== null && x.nodeType === 1; x = x.parentNode) if (x.localName === 'svg' || x.localName === 'math') return true;
   return false;
@@ -592,7 +604,7 @@ const parseMarkup = (parent, html, foreign) => {
       const name = html.slice(open + 2, stop).trim().toLowerCase();
       // an end tag with nothing open to end is dropped
       for (let i = stack.length - 1; i > 0; i--) {
-        if (stack[i].localName === name) {
+        if (stack[i].localName.toLowerCase() === name) {
           pop(i);
           break;
         }
@@ -604,7 +616,7 @@ const parseMarkup = (parent, html, foreign) => {
     let i = open + 1, code = next;
     while (i < length && !isSpace(code) && code !== 47 && code !== 62) code = html.charCodeAt(++i);
     const tag = html.slice(open + 1, i).toLowerCase(), svg = svgDepth !== 0 || tag === 'svg' || tag === 'math';
-    const element = document.createElement(tag);
+    const element = svg && svgNames.has(tag) ? svgName(document.createElement(tag), svgNames.get(tag)) : document.createElement(tag);
     let selfClosing = false;
     while (i < length) {
       code = html.charCodeAt(i);
@@ -894,22 +906,32 @@ export class HTMLElement extends DOMNode {
   play() { return Promise.resolve(); }
   pause() {}
   load() {}
-  get clientWidth() { return this._cssWidth(); }
-  get clientHeight() { return this._cssHeight(); }
-  get offsetWidth() { return this._cssWidth(); }
-  get offsetHeight() { return this._cssHeight(); }
-  get offsetLeft() { return 0; }
-  get offsetTop() { return 0; }
+  // sizes as the page laid it out (runtime/overlay.js, layout.box): [x, y, width, height] of the border box, then the
+  // borders' widths. An element not drawn there (the window's canvas, one not in the page) is the window's size
+  _laidOut() { return layout.box === null ? null : layout.box(this); }
+  get clientWidth() { const b = this._laidOut(); return b ? Math.round(b[2] - b[4] - b[6]) : this._cssWidth(); }
+  get clientHeight() { const b = this._laidOut(); return b ? Math.round(b[3] - b[5] - b[7]) : this._cssHeight(); }
+  get clientLeft() { const b = this._laidOut(); return b ? Math.round(b[4]) : 0; }
+  get clientTop() { const b = this._laidOut(); return b ? Math.round(b[5]) : 0; }
+  get offsetWidth() { const b = this._laidOut(); return b ? Math.round(b[2]) : this._cssWidth(); }
+  get offsetHeight() { const b = this._laidOut(); return b ? Math.round(b[3]) : this._cssHeight(); }
+  get offsetLeft() { const b = this._laidOut(); return b ? Math.round(b[0]) : 0; }
+  get offsetTop() { const b = this._laidOut(); return b ? Math.round(b[1]) : 0; }
   _cssWidth() { return globalThis.innerWidth; }
   _cssHeight() { return globalThis.innerHeight; }
   getBoundingClientRect() {
-    const width = this._cssWidth(), height = this._cssHeight();
-    return { x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height };
+    const b = this._laidOut();
+    const x = b ? b[0] : 0, y = b ? b[1] : 0, width = b ? b[2] : this._cssWidth(), height = b ? b[3] : this._cssHeight();
+    return { x, y, left: x, top: y, width, height, right: x + width, bottom: y + height };
   }
 }
 
 // which element a pointer is captured by, if any
 export const pointerCapture = { target: null };
+
+// the page's layout, for an element's size as scripts read it: runtime/overlay.js sets box, which gives an element's
+// border box and borders as laid out (or null)
+export const layout = { box: null };
 
 /** Locks the pointer to an element, or frees it with null: the window hides it and reports its motion only. */
 export const lockPointer = element => {
@@ -1057,7 +1079,10 @@ class Document extends DOMNode {
     if (elementFactories[tag]) return elementFactories[tag]();
     return new HTMLElement(tag);
   }
-  createElementNS(namespace, tagName) { return this.createElement(tagName); }
+  createElementNS(namespace, tagName) {
+    const element = this.createElement(tagName);
+    return svgNames.has(String(tagName).toLowerCase()) ? svgName(element, svgNames.get(String(tagName).toLowerCase())) : element;
+  }
   createTextNode(text) { return new CharacterData('#text', 3, String(text)); }
   createComment(text) { return new CharacterData('#comment', 8, String(text)); }
   createDocumentFragment() { return new DOMNode('#document-fragment', 11); }

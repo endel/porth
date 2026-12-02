@@ -1,13 +1,14 @@
 // The page's elements, drawn. platform/porth_html.cpp lays the DOM out with litehtml and paints it into an overlay the
 // window shows over the canvas. Each frame the document is written out as HTML, every element numbered (data-porth),
 // with the styles scripts set on elements written into their style attributes; it is laid out and painted again only
-// when that text, or the window, changed. The window's own canvas is left out: it is under the overlay.
+// when that text, or the window, changed. The window's own canvas is left out: it is under the overlay. CSS animations
+// and transitions run in porth_html.cpp, which is asked each frame for their values (htmlTick).
 //
 // Pointer events go to the element under the pointer when one paints there or is there to be pressed (a button, a
 // link, an input, an image, or anything with a background or a cursor of its own), and to the canvas otherwise: a
 // page's full-window container, transparent, does not take the canvas's clicks. litehtml knows no pointer-events.
-import { htmlRender, htmlRepaint, htmlRepaintCanvases, htmlHit, htmlCursor, overlayUpdate } from './native.js';
-import { voidTags, escapeText, escapeAttribute, styleField } from './dom.js';
+import { htmlRender, htmlRepaint, htmlRepaintCanvases, htmlTick, htmlBox, htmlHit, htmlCursor, overlayUpdate } from './native.js';
+import { voidTags, escapeText, escapeAttribute, styleField, layout } from './dom.js';
 
 const skipped = new Set([ 'script', 'template', 'noscript', 'iframe', 'video', 'audio', 'object' ]);
 
@@ -178,6 +179,8 @@ export const overlayFrame = () => {
     overlayUpdate();
     return true;
   }
+  // what animates or is in a transition, at this frame's values (porth_html.cpp runs CSS animations and transitions)
+  if (htmlTick()) repaint = true;
   if (repaint) {
     shown = htmlRepaint();
     repaint = false;
@@ -190,6 +193,19 @@ export const overlayFrame = () => {
     return true;
   }
   return false;
+};
+
+// --- sizes as scripts read them (clientWidth, getBoundingClientRect): as the page was laid out, laid out first once a
+// task, as a browser lays out when a script asks after it changed the page
+
+let measured = false;
+layout.box = node => {
+  if (!measured) {
+    measured = true;
+    setTimeout(() => { measured = false; }, 0);
+    overlayFrame();
+  }
+  return node._porthId ? htmlBox(node._porthId) : null;
 };
 
 // --- the pointer

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  :root { --ease: cubic-bezier(0.22, 1, 0.36, 1); }
+  body { margin: 0; font-family: Arial; font-size: 13px; background: #fff; }
+  .box { position: absolute; width: 100px; height: 60px; background: #7ab; color: #fff; padding: 4px; box-sizing: border-box; }
+  .ghost { position: absolute; width: 100px; height: 60px; border: 1px dashed #aaa; box-sizing: border-box; }
+  .boot { left: 30px; top: 30px; opacity: 0; transform: translateY(12px) scale(0.985); animation: boot-in 1.6s var(--ease) both; }
+  .show { left: 170px; top: 30px; opacity: 0; animation: boot-show 0.9s ease 0.6s both; }
+  .show2 { left: 310px; top: 30px; opacity: 0; animation: boot-show 0.9s ease 0.2s both; }
+  .pop { left: 450px; top: 30px; animation: find-pop 1s ease both; }
+  .spin { left: 590px; top: 30px; animation: spin 2s linear infinite; }
+  .glow { left: 80px; top: 200px; width: 100px; height: 100px; border-radius: 50%; animation: toast-glow 1.2s ease both; }
+  .alt { left: 250px; top: 170px; animation: slide 0.3s ease-in-out 3 alternate; }
+  .steps { left: 400px; top: 170px; animation: slide 1s steps(4) both; }
+  .done { left: 550px; top: 170px; opacity: 0.4; animation: fade 0.2s linear; }
+  .kf { left: 30px; top: 330px; animation: eased 1s linear both; }
+  .rev { left: 170px; top: 330px; animation: slide 1s linear reverse both; }
+  .scaleprop { left: 310px; top: 330px; animation: spot 1s ease both; }
+  .rot { left: 450px; top: 330px; animation: turn 1s linear both; }
+  .long { left: 590px; top: 330px; animation-name: rise; animation-duration: 2s; animation-fill-mode: both; animation-timing-function: linear; }
+  @keyframes boot-in { to { opacity: 1; transform: none; } }
+  @keyframes boot-show { to { opacity: 1; } }
+  @keyframes find-pop { 0% { opacity: 0; transform: scale(0.45); } 60% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes toast-glow { 0% { opacity: 0; transform: translate(-50%, -50%) scale(0.6); } 25% { opacity: 1; } 100% { opacity: 0.55; transform: translate(-50%, -50%); } }
+  @keyframes slide { from { transform: translateX(0); } to { transform: translateX(60px); } }
+  @keyframes fade { from { opacity: 1; } to { opacity: 0; } }
+  @keyframes eased { 0% { transform: translateY(0); animation-timing-function: ease-in; } 50% { transform: translateY(40px); animation-timing-function: ease-out; } 100% { transform: translateY(0); } }
+  @keyframes spot { from { scale: 2.1; opacity: 0; } 60% { opacity: 0.8; } to { scale: 1; opacity: 1; } }
+  @keyframes turn { to { rotate: 90deg; } }
+  @keyframes rise { 0% { opacity: 0; transform: translateY(30px); } 100% { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+  <div class="ghost" style="left:30px;top:30px"></div><div class="box boot">boot-in</div>
+  <div class="ghost" style="left:170px;top:30px"></div><div class="box show">delay .6s</div>
+  <div class="ghost" style="left:310px;top:30px"></div><div class="box show2">delay .2s</div>
+  <div class="ghost" style="left:450px;top:30px"></div><div class="box pop">find-pop</div>
+  <div class="ghost" style="left:590px;top:30px"></div><div class="box spin">spin</div>
+  <div class="box glow">glow</div>
+  <div class="ghost" style="left:250px;top:170px"></div><div class="box alt">alternate</div>
+  <div class="ghost" style="left:400px;top:170px"></div><div class="box steps">steps(4)</div>
+  <div class="ghost" style="left:550px;top:170px"></div><div class="box done">finished</div>
+  <div class="ghost" style="left:30px;top:330px"></div><div class="box kf">frame easing</div>
+  <div class="ghost" style="left:170px;top:330px"></div><div class="box rev">reverse</div>
+  <div class="ghost" style="left:310px;top:330px"></div><div class="box scaleprop">scale prop</div>
+  <div class="ghost" style="left:450px;top:330px"></div><div class="box rot">rotate prop</div>
+  <div class="ghost" style="left:590px;top:330px"></div><div class="box long">longhands</div>
+</body>
+</html>

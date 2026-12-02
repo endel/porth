@@ -6,7 +6,9 @@
 //
 // Its head's stylesheets (<style>, and <link rel=stylesheet> to a local file) become style elements, as a build from an
 // index.html makes them; its body's attributes and markup are set as they are. A WebGL canvas cleared white fills the
-// window under the page, as a browser's white canvas is under a page without a background.
+// window under the page, as a browser's white canvas is under a page without a background. A
+// <meta name="porth-test-toggle" content="selector | class"> toggles the class on what the selector finds two frames
+// in, after the page was shown: what its transitions start from.
 const file = process.env.PORTH_CSS_PAGE;
 if (!file) throw new Error('PORTH_CSS_PAGE names no page');
 
@@ -29,6 +31,7 @@ const show = async () => {
     style.textContent = css;
     document.head.appendChild(style);
   }
+  const toggles = [ ...head.matchAll(/<meta\b[^>]*\bname\s*=\s*["']porth-test-toggle["'][^>]*>/gi) ].map(m => (attribute(m[0], 'content') ?? '').split('|').map(x => x.trim()));
   const rootAttributes = /<html\b([^>]*)>/i.exec(html)?.[1] ?? '';
   for (const m of rootAttributes.matchAll(/([\w-]+)\s*=\s*(["'])([^"']*)\2/g)) document.documentElement.setAttribute(m[1], m[3]);
   const body = /<body\b([^>]*)>([\s\S]*?)(?:<\/body\s*>|$)/i.exec(html);
@@ -40,9 +43,13 @@ const show = async () => {
   canvas.height = innerHeight * devicePixelRatio;
   document.body.appendChild(canvas);
   const gl = canvas.getContext('webgl2');
+  let frames = 0;
   const frame = () => {
     gl.clearColor(1, 1, 1, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    if (++frames === 2) {
+      for (const [ selector, name ] of toggles) for (const el of document.querySelectorAll(selector)) el.classList.toggle(name);
+    }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

@@ -188,6 +188,22 @@ export const htmlRepaint = () => {
   return out === 1;
 };
 
+/** Sets the frame's values of what animates or is in a transition: whether any changed (paint again then). */
+export const htmlTick = () => {
+  let out = 0;
+  Porffor.c`out = porth_html_tick();`;
+  return out === 1;
+};
+
+/** An element's border box as the page was last laid out, then its borders: [x, y, width, height, left, top, right,
+ * bottom] in CSS pixels, or null when it was not laid out. */
+export const htmlBox = id => {
+  const out = new Float64Array(8);
+  let found = 0;
+  Porffor.c`found = porth_html_box((int)NUM(id), (double *)PW_VIEW(out));`;
+  return found === 1 ? out : null;
+};
+
 /** Paints again only where the canvases in the page are: whether it did. */
 export const htmlRepaintCanvases = () => {
   let out = 0;

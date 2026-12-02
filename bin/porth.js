@@ -227,6 +227,27 @@ const rootUrls = (css, from) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, 
 // (runtime/overlay.js) lays the page out with
 const styleCode = css => `{ const style = document.createElement('style'); style.textContent = ${JSON.stringify(css)}; document.head.appendChild(style); }\n`;
 
+// the markup's event handler attributes (<img onload="this.classList.add('in')">), compiled here as functions, since
+// a program cannot compile code at run time: each set on its element, as a browser sets it from the attribute
+const handlerCode = markup => {
+  const decode = text => text.replace(/&(quot|apos|amp|lt|gt|#39|#34);/g, (_, name) => ({ quot: '"', apos: "'", amp: '&', lt: '<', gt: '>', '#39': "'", '#34': '"' })[name]);
+  const byName = new Map();
+  for (const [ tag ] of markup.matchAll(/<[a-zA-Z][\w-]*\b(?:[^>"']|"[^"]*"|'[^']*')*>/g)) {
+    for (const m of tag.matchAll(/\s(on[a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+      const name = m[1].toLowerCase();
+      if (!byName.has(name)) byName.set(name, []);
+      byName.get(name).push(decode(m[2] ?? m[3]));
+    }
+  }
+  let code = '';
+  for (const [ name, bodies ] of byName) {
+    code += `{ const found = document.body.querySelectorAll('[${name}]');\n`;
+    bodies.forEach((body, i) => { code += `  if (found[${i}]) found[${i}].${name} = function (event) {\n${body}\n};\n`; });
+    code += '}\n';
+  }
+  return code;
+};
+
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
 const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'ReadableStreamDefaultReader', 'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream', 'WebAssembly', 'navigator' ];
 
@@ -256,6 +277,7 @@ const prepare = () => {
     for (const sheet of page.sheets) code += styleCode(rootUrls(sheet.css, sheet.from));
     for (const [ key, value ] of Object.entries(page.bodyAttributes)) code += `document.body.setAttribute(${JSON.stringify(key)}, ${JSON.stringify(value)});\n`;
     if (page.body.trim() !== '') code += `document.body.innerHTML = ${JSON.stringify(page.body)};\n`;
+    code += handlerCode(page.body);
     fs.mkdirSync(work, { recursive: true });
     fs.writeFileSync(prelude, code);
     start = `import ${JSON.stringify(prelude)};\n`;
