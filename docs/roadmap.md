@@ -33,7 +33,10 @@ own script. In that order:
    else running): a store that adds a property caches its shape transition again (with `Proxy` in the program,
    which node's `process.env` puts in every one, and for a key some accessor elsewhere shares), and `new` makes its
    object with the prototype's root shape at once. `new` of a class 156 ns to 56; 4000 three.js meshes 43.2 ms to
-   42.3.
+   42.3. Then `porf_thk`, which every call through a function value takes: its switch made a call in each case, a
+   95 KB stack frame that Windows probed page by page (`___chkstk_ms`, 9 to 10% of the frame); one call after the
+   switch now. 4000 three.js meshes 42.3 ms to 35.5 (V8 7.9, 4.5 times). Next: property reads, `get_ic` 29% of that
+   frame and `get_icSlow` 4.5% (`porffor-performance.md`, item 7: the site's cache is too small for three.js).
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").
