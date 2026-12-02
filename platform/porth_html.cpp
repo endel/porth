@@ -89,6 +89,7 @@ struct html_image {
   plutovg_surface_t *surface = nullptr;  // a decoded image
   NSVGimage *svg = nullptr;              // or an SVG, rasterized at the size it is drawn
   int canvas = 0;                        // or a 2d canvas, read when drawn
+  bool window = false;                   // or the window's canvas, under the overlay: a hole in it (porth-window)
   std::vector<svg_noise> noises;         // what the SVG's noise filters paint (nanosvg draws no filter)
   std::string styled;                    // an inline SVG's markup as last written with the page's CSS (restyle_svgs)
   float w = 0, h = 0;
@@ -802,7 +803,9 @@ class container : public litehtml::document_container {
     auto found = images.find(url);
     if (found != images.end()) return &found->second;
     html_image img;
-    if (url.rfind("porth-canvas:", 0) == 0) {
+    if (url == "porth-window") {
+      img.window = true;
+    } else if (url.rfind("porth-canvas:", 0) == 0) {
       img.canvas = std::atoi(url.c_str() + 13);
       if (auto *s = porth_canvas_surface(img.canvas)) {
         img.w = (float)plutovg_surface_get_width(s);
@@ -871,6 +874,20 @@ class container : public litehtml::document_container {
   void draw_image(litehtml::uint_ptr, const litehtml::background_layer &layer, const std::string &url, const std::string &, const litehtml::clipping *clip) override {
     if (url.empty() || layer.origin_box.width.value() <= 0 || layer.origin_box.height.value() <= 0) return;
     html_image *img = image(url);
+    // the window's canvas: what was painted there before it, cleared to show it (it is under the overlay)
+    if (img->window) {
+      plutovg_canvas_t *c = cv();
+      if (!c) return;
+      plutovg_canvas_save(c);
+      apply_clip(c, clip);
+      clip_layer(c, layer);
+      plutovg_canvas_set_operator(c, PLUTOVG_OPERATOR_CLEAR);
+      plutovg_canvas_new_path(c);
+      plutovg_canvas_rect(c, layer.origin_box.x, layer.origin_box.y, layer.origin_box.width, layer.origin_box.height);
+      plutovg_canvas_fill(c);
+      plutovg_canvas_restore(c);
+      return;
+    }
     // where in its box the picture goes: all of it, or as object-fit puts it there (an SVG is drawn at that size)
     float bx = layer.origin_box.x, by = layer.origin_box.y, bw = layer.origin_box.width, bh = layer.origin_box.height;
     if (!object_fits.empty()) {
@@ -1335,7 +1352,7 @@ const char *const renamed[] = { "aspect-ratio", "transform-origin", "transform",
   "animation", "animation-name", "animation-duration", "animation-delay", "animation-timing-function", "animation-iteration-count",
   "animation-direction", "animation-fill-mode", "animation-play-state", "transition", "transition-property", "transition-duration",
   "transition-delay", "transition-timing-function", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap",
-  "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "stroke-miterlimit", "stop-color", "stop-opacity", "object-fit", "object-position" };
+  "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "stroke-miterlimit", "stop-color", "stop-opacity", "object-fit", "object-position", "pointer-events" };
 const char *const ratio_property = "--porth-aspect-ratio";
 const char *const transform_property = "--porth-transform";
 const char *const origin_property = "--porth-transform-origin";
@@ -3211,9 +3228,14 @@ const unsigned char *porth_html_pixels(int *w, int *h, int *stride) {
 }
 
 // whether an element paints at a point, or is one a page puts there to be pressed: a page's full-window container,
-// transparent, would otherwise take every click from the canvas under it. litehtml knows no pointer-events
+// transparent, would otherwise take every click from the canvas under it
 static bool solid(const litehtml::element::ptr &el) {
   const auto &css = el->css();
+  // the window's canvas (a hole in the overlay) takes the pointer where it is, as in a browser: what is painted under
+  // it, the page's background, does not
+  if (const char *src = el->get_attr("src")) {
+    if (std::strcmp(src, "porth-window") == 0) return true;
+  }
   if (!css.get_bg().is_empty() || !css.get_box_shadows().empty()) return true;
   const std::string tag = lower(el->get_tagName() ? el->get_tagName() : "");
   if (tag == "button" || tag == "a" || tag == "input" || tag == "select" || tag == "textarea" || tag == "label" || tag == "img" || tag == "canvas" || tag == "svg") return true;
@@ -3221,11 +3243,17 @@ static bool solid(const litehtml::element::ptr &el) {
   return !cur.empty() && cur != "auto" && cur != "default";
 }
 
-// whether an element takes the pointer: not inside an inert element or one at opacity 0 (pages hide things with
-// opacity: 0 and pointer-events: none, which litehtml does not read), and painting there or there to be pressed
+// whether an element takes the pointer: not inside an inert element or one at opacity 0, not pointer-events: none,
+// and painting there or there to be pressed
 static bool takes_pointer(const litehtml::element::ptr &el) {
   for (auto e = el; e; e = e->parent()) {
     if (e->get_attr("inert") || e->css().get_opacity() <= 0.001f) return false;
+  }
+  // pointer-events: none (renamed, and inherited as it is in CSS)
+  static const litehtml::string_id pointer_key = litehtml::_id("--porth-pointer-events");
+  if (auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el)) {
+    litehtml::css_token_vector tokens;
+    if (tag->get_custom_property(pointer_key, tokens) && lower(trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)))) == "none") return false;
   }
   if (el->get_attr("disabled")) return false;
   return solid(el);

@@ -763,7 +763,7 @@ class DOMTokenList {
 
 // attributes that are also a property of the same name: text, and present-or-absent ones
 const textProperties = new Set([ 'value', 'type', 'name', 'min', 'max', 'step', 'href', 'src', 'title', 'placeholder' ]);
-const flagProperties = new Set([ 'checked', 'disabled', 'hidden', 'selected' ]);
+const flagProperties = new Set([ 'checked', 'selected' ]);
 
 export class HTMLElement extends DOMNode {
   constructor(tagName) {
@@ -776,6 +776,18 @@ export class HTMLElement extends DOMNode {
     this.tabIndex = -1;
     this._attributes = new Map();
     this.classList = new DOMTokenList();
+  }
+  // hidden, inert and disabled are their attributes, as in a browser: setting one false takes the attribute away
+  // (<div inert> made live with div.inert = false is not inert)
+  get hidden() { return this._attributes.has('hidden'); }
+  set hidden(on) { this._flag('hidden', on); }
+  get inert() { return this._attributes.has('inert'); }
+  set inert(on) { this._flag('inert', on); }
+  get disabled() { return this._attributes.has('disabled'); }
+  set disabled(on) { this._flag('disabled', on); }
+  _flag(name, on) {
+    if (!on) this._attributes.delete(name);
+    else if (!this._attributes.has(name)) this._attributes.set(name, '');
   }
   get className() { return this.classList.value; }
   set className(text) { this.classList.value = text; }

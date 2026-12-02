@@ -1,7 +1,9 @@
 // The page's elements, drawn. platform/porth_html.cpp lays the DOM out with litehtml and paints it into an overlay the
 // window shows over the canvas. Each frame the document is written out as HTML, every element numbered (data-porth),
 // with the styles scripts set on elements written into their style attributes; it is laid out and painted again only
-// when that text, or the window, changed. The window's own canvas is left out: it is under the overlay. CSS animations
+// when that text, or the window, changed. The window's own canvas is under the overlay: it is written as a hole
+// (src="porth-window"), which clears what was painted before it there, the page's background, and leaves what comes
+// after it, the HUD, over it, as a browser paints them. CSS animations
 // and transitions run in porth_html.cpp, which is asked each frame for their values (htmlTick).
 //
 // Pointer events go to the element under the pointer when one paints there or is there to be pressed (a button, a
@@ -66,18 +68,19 @@ const styleText = style => {
 };
 
 // a canvas is an image of its pixels (porth_html.cpp makes it an image element that keeps its tag, so rules for canvas
-// apply), at the size CSS gives it: the 2d ones (WebGL's other than the window's are not drawn)
+// apply), at the size CSS gives it: the 2d ones, and the window's as a hole (WebGL's others are not drawn)
 const canvasImage = canvas => {
   const context = canvas._context;
-  if (canvas._surface || !context || canvas._contextType !== '2d' || !context._id) return '';
+  const window = canvas._surface === true;
+  if (!window && (!context || canvas._contextType !== '2d' || !context._id)) return '';
   const id = number(canvas);
-  canvasStamp += `${context._id}:${context._version},`;
+  if (!window) canvasStamp += `${context._id}:${context._version},`;
   const style = styleText(canvas.style);
   // its pixel size is its natural size, given as attributes so that a stylesheet's rule sizing it wins, as for a
   // canvas in a browser (an inline size would override the rule)
   let attributes = ` width="${canvas.width}" height="${canvas.height}"`;
   for (const name of canvas.getAttributeNames()) if (name !== 'style' && name !== 'width' && name !== 'height') attributes += ` ${name}="${escapeAttribute(String(canvas.getAttribute(name)))}"`;
-  return `<canvas data-porth="${id}" src="porth-canvas:${context._id}"${attributes}${style ? ` style="${escapeAttribute(style)}"` : ''}></canvas>`;
+  return `<canvas data-porth="${id}" src="${window ? 'porth-window' : `porth-canvas:${context._id}`}"${attributes}${style ? ` style="${escapeAttribute(style)}"` : ''}></canvas>`;
 };
 
 // a long data: URL (a picture a script made, canvas.toDataURL's) given to porth_html.cpp once and written as
@@ -115,10 +118,6 @@ const write = node => {
   }
   const style = styleText(node.style);
   if (style !== '') out += ` style="${escapeAttribute(style)}"`;
-  if (node.hidden && !node.hasAttribute('hidden')) out += ' hidden';
-  // properties scripts set that decide who takes the pointer
-  if (node.inert === true && !node.hasAttribute('inert')) out += ' inert';
-  if (node.disabled === true && !node.hasAttribute('disabled')) out += ' disabled';
   out += '>';
   if (voidTags.has(tag)) return out;
   return `${out}${writeChildren(node)}</${tag}>`;

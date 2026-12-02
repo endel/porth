@@ -6,7 +6,8 @@
 //
 // Its head's stylesheets (<style>, and <link rel=stylesheet> to a local file) become style elements, as a build from an
 // index.html makes them; its body's attributes and markup are set as they are. A WebGL canvas cleared white fills the
-// window under the page, as a browser's white canvas is under a page without a background. A
+// window under the page, as a browser's white canvas is under a page without a background: kept out of the page, where
+// it would be a hole in it (the overlay shows the window's canvas where it is in the page). A
 // <meta name="porth-test-toggle" content="selector | class"> toggles the class on what the selector finds two frames
 // in, after the page was shown: what its transitions start from.
 const file = process.env.PORTH_CSS_PAGE;
@@ -41,7 +42,6 @@ const show = async () => {
   const canvas = document.createElement('canvas');
   canvas.width = innerWidth * devicePixelRatio;
   canvas.height = innerHeight * devicePixelRatio;
-  document.body.appendChild(canvas);
   const gl = canvas.getContext('webgl2');
   let frames = 0;
   const frame = () => {
