@@ -138,6 +138,8 @@ three.js keeps per-object renderer state in `WeakMap`s (`properties.get(material
 
 ### 14. `Math.imul`, in a game's chunk painter
 
+Filed, with the builtin's undefined behaviour for NaN and the infinities, as [CanadaHonk/porffor#500](https://github.com/CanadaHonk/porffor/issues/500).
+
 Found in birds (see `porffor-issues.md`, items 7 to 9), whose island is painted from integer hash noise: `hash2` in `packages/shared/src/noise.ts` is five `Math.imul`s, and `noise2` calls it four times a sample.
 
 **Done on 2026-12-01, in the working tree of `vendor/porffor` (not committed, on top of `math-at-the-call`).** `InlineCalls.__Math_imul` in `compiler/builtins.js` computes a call of two arguments where it is made. It applies `ToNumber` to each argument in order, takes `ToUint32` of each through codegen's `toUint32`, does one wrapping 32-bit multiply, and reads the result signed. `codegen.js` now passes `toUint32` to the inline forms with the other helpers. It knows that `x | 0` and constants are exact already, so the hash's multiplies come out as one instruction each:

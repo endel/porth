@@ -85,6 +85,8 @@ What to ask for: a small platform header in porffor itself, and a documented set
 
 ### 7. A JS name that is also a C one becomes a MinGW macro
 
+Filed as [CanadaHonk/porffor#501](https://github.com/CanadaHonk/porffor/issues/501).
+
 `render.js` keeps a list of names that C or its library already use (`time`, `daylight`, `environ`, `stat`, `inline`, ...) and writes a JS identifier on that list with an underscore in front: a local `daylight` is `_daylight` in C.
 MinGW's headers define several of those underscored names as macros, so the identifier is replaced before the compiler sees it:
 
@@ -125,6 +127,8 @@ What would give parallelism: the same executable started again as a worker proce
 What to ask for: runtime state held per thread, or failing that, the constraint written down where people compile programs that use workers.
 
 ### 9. Static data addresses are written into every unit
+
+Filed as [CanadaHonk/porffor#502](https://github.com/CanadaHonk/porffor/issues/502), which offers the fork's layout change as a pull request.
 
 Porffor lays out the program's static data (strings, inline cache slots) at fixed addresses, and each unit has them as numbers:
 
