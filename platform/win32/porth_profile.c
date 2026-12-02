@@ -388,6 +388,12 @@ __attribute__((constructor)) static void start(void) {
   if (bench && *bench) bench_unthrottled();
   destination = getenv("PORTH_PROFILE");
   if (!destination || !*destination) return;
+  // a worker's process inherits the variable: its profile goes beside the page's, named for its process, not over it
+  if (getenv("PORTH_WORKER")) {
+    static char named[MAX_PATH];
+    snprintf(named, sizeof(named), "%s.worker-%lu.txt", destination, (unsigned long)GetCurrentProcessId());
+    destination = named;
+  }
   samples = malloc(sizeof(sample) * MAX_SAMPLES);
   if (!samples || !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &main_thread, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
   stack_top = (DWORD64)((NT_TIB *)NtCurrentTeb())->StackBase;
