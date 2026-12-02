@@ -153,3 +153,13 @@ Measured on birds after these changes: a string, a global, a class, a function i
 The cost: the static region has room in it (67 MB of address space below the heap for birds, where it was 14), and a build's output depends on the builds before it, so two checkouts of the same source can lay out their data differently.
 
 What to ask for: the layout file or something like it upstream, or addresses fixed by the linker, such as a symbol for each unit's data and offsets from it.
+
+### 10. A closure's environment can be collected while its functions run
+
+porth's worker message decoder was a function whose inner closures (`read`, `u32`, `string`) shared its locals: the bytes, a `DataView`, the position, the list of objects seen. Decoding a nested message (`{ map: Map { k: { deep: [ 1, 'two', null ] } } }`) four levels deep, the page crashed calling a value that was the number 1.0: `#builtin_anonymous14` (the first entry of `porf_invoke_fn`) reading `MEM + 0x3ff00018`, 0x3ff00000 being the high word of 1.0. The likeliest reading: a collection during the decode freed the shared environment, the `new Array(3)` for `[ 1, 'two', null ]` reused its memory, and the `1` landed where `read` was.
+
+It was the same crash at the same address every time with any extra environment variable set (`FOO=1`), and absent without one: the variables' strings move when the collector runs, not what it misses. The heap was small, so every collection was a full mark-sweep with conservative scanning of the stack and registers. The card-marking of minor collections is not involved.
+
+Status: worked around in porth (`e9ef218`). The decoder is a class with fields, like the encoder, which has not crashed in 40 runs. Not reduced to a repro outside porth yet: the workers check (`examples/checks/workers.js`) at `371b532`, built and run with `PORTH_DEBUG=1`, crashes every time; a `--debug` build names the stack (porth prints it on Windows since `e9ef218`).
+
+What to ask for: a look at how an arrow function's environment is kept reachable while the arrows that share it call each other (a tail call from the outer function leaves only the inner frames' `u32 env` parameters on the stack).
