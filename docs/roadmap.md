@@ -46,7 +46,13 @@ game, and the GL work porth does on its main thread that Chrome does in its GPU 
 4. **The executable's size**: birds 46.9 MB to 68.6 MB with the inlining (porf_callN at every call site, array access
    outside loops, property read hits). Worth a look at which inlining pays for its bytes.
 5. **porffor, past cheap fixes: now the whole of the gap.** birds at 2.6 times V8 on the fair benchmark above; the
-   three.js scene at 3 times V8 (23.5 ms against 7.9), its small vector methods at 15 to 30 times. Cache hits are as cheap as they will get; what is left needs types known (type feedback from a
+   three.js scene at 3 times V8 (23.5 ms against 7.9), its small vector methods at 15 to 30 times. Tried on birds'
+   profile (porffor branch `perf/typed-array-sites`, 62b2e608, not in porth's build): typed arrays inline in the shared
+   dispatch and Float32Array at unknown sites, wide dynamic calls (over 6 arguments) through per-function thunks. Each
+   twice as fast or more in a microbenchmark (a 7-argument method call 22.6 ns to 11.4, V8 0.9; a Float32Array read
+   in a loop 5.7 to 1.9, V8 0.9), birds 19.36 ms a frame to 19.11, inside its spread, for 4.2 MB more. A method call
+   with up to 6 arguments costs 8 ns against V8's 0.7 even so: the gap is spread over every operation, and what closes
+   it is code that knows its types, not faster dispatch. Cache hits are as cheap as they will get; what is left needs types known (type feedback from a
    run, inlining a method at a site that always calls the same one).
 
 The goal: a game runs at a higher frame rate, and answers input sooner, as a porth build than in Chrome on the same
