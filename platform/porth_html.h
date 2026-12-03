@@ -16,9 +16,10 @@ int porth_html_patch(int id, const char *inner);
 /** Sets the style attribute of the element numbered id, its styles computed again in place (no markup made again): 1
  * when it did, 0 when it could not (no such element, or one in an SVG). Laid out at the next porth_html_update. */
 int porth_html_style(int id, const char *text);
-/** Lays the document out again when parts of it were made again (porth_html_patch) or the size changed, and paints it:
- * 1 when anything was painted. */
-int porth_html_update(double width, double height, double scale);
+/** Lays the document out again when parts of it were made again (porth_html_patch) or the size changed, and paints it
+ * (only where it changed, when it can; canvases: the canvases in the page drawn on since they were painted): 1 when
+ * anything was painted. */
+int porth_html_update(double width, double height, double scale, const int *canvases, int count);
 /** Paints the laid-out document again: a :hover changed, or what animates moved. */
 // canvases: whether a canvas in the page was drawn on since it was painted (a partial paint paints them too)
 int porth_html_repaint(const int *canvases, int count);

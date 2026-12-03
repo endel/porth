@@ -197,10 +197,12 @@ export const htmlStyle = (id, text) => {
   return out === 1;
 };
 
-/** Lays out the document again where parts were made again or the size changed, and paints it: whether anything shows. */
-export const htmlUpdate = (width, height, scale) => {
+/** Lays out the document again where parts were made again or the size changed, and paints it where it changed, with
+ * the canvases in it drawn on since (an Int32Array of their ids): whether anything shows. */
+export const htmlUpdate = (width, height, scale, canvases) => {
   let out = 0;
-  Porffor.c`out = porth_html_update(NUM(width), NUM(height), NUM(scale));`;
+  const count = canvases.length;
+  Porffor.c`out = porth_html_update(NUM(width), NUM(height), NUM(scale), (const int *)PW_VIEW(canvases), (int)NUM(count));`;
   return out === 1;
 };
 

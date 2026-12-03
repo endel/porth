@@ -21,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "porth_svg.h"
@@ -389,6 +390,19 @@ class container : public litehtml::document_container {
     plutovg_rect_t dst;
     plutovg_matrix_map_rect(&xf, &src, &dst);
     return litehtml::position(dst.x, dst.y, dst.w, dst.h);
+  }
+  // the part of the page a partial paint paints, in CSS pixels (all of it when whole): litehtml culls what it draws by
+  // its clip, but not positioned elements, which a game's HUD is made of, so a canvas's 188 pixels square in birds drew
+  // all of the HUD's text and shadows, clipped away (1.2 ms a frame). What lies wholly outside it is not drawn
+  bool area_all = true;
+  litehtml::position area;
+  // whether a box, grown by margin (its shadows, its glyphs' overhang), is drawn where the transforms put it wholly
+  // outside the area painted
+  bool outside(const litehtml::position &p, float margin) const {
+    if (area_all) return false;
+    const litehtml::position b = transformed(litehtml::position(p.x - margin, p.y - margin, p.width + 2 * margin, p.height + 2 * margin));
+    return (float)b.x > (float)(area.x + area.width) || (float)b.y > (float)(area.y + area.height) || (float)(b.x + b.width) < (float)area.x ||
+      (float)(b.y + b.height) < (float)area.y;
   }
 
   ~container() override { clear_images(); }
@@ -861,6 +875,11 @@ class container : public litehtml::document_container {
     if (!f || !f->face) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
+    if (!area_all) {
+      float reach = f->size + 2;
+      for (const auto &s : f->shadows) reach = std::max(reach, f->size + std::fabs(s.x) + std::fabs(s.y) + 2 * s.blur + 2);
+      if (outside(pos, reach)) return;
+    }
     plutovg_canvas_save(c);
     apply_clip(c, clip);
     const float baseline = pos.y + f->ascent;
@@ -967,6 +986,7 @@ class container : public litehtml::document_container {
 
   void draw_image(litehtml::uint_ptr, const litehtml::background_layer &layer, const std::string &url, const std::string &, const litehtml::clipping *clip) override {
     if (url.empty() || layer.origin_box.width.value() <= 0 || layer.origin_box.height.value() <= 0) return;
+    if (outside(layer.clip_box, 1)) return;
     html_image *img = image(url);
     // the window's canvas: what was painted there before it, cleared to show it (it is under the overlay)
     if (img->window) {
@@ -1058,7 +1078,7 @@ class container : public litehtml::document_container {
 
   void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position &pos, const litehtml::web_color &color, const litehtml::clipping *clip) override {
     auto *img = (html_image *)id;
-    if (!img || pos.width.value() <= 0 || pos.height.value() <= 0) return;
+    if (!img || pos.width.value() <= 0 || pos.height.value() <= 0 || outside(pos, 1)) return;
     // currentColor is the element's colour: parsed again when that changes, and rasterized again
     const uint32_t rgb = ((uint32_t)color.red << 16) | ((uint32_t)color.green << 8) | color.blue;
     if (!img->source.empty() && img->styled.empty() && rgb != img->color) {
@@ -1090,7 +1110,7 @@ class container : public litehtml::document_container {
   // --- backgrounds
 
   void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::web_color &col, const litehtml::clipping *clip) override {
-    if (col.alpha == 0) return;
+    if (col.alpha == 0 || outside(layer.clip_box, 1)) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     plutovg_canvas_save(c);
@@ -1116,6 +1136,7 @@ class container : public litehtml::document_container {
   }
 
   void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::background_layer::linear_gradient &g, const litehtml::clipping *clip) override {
+    if (outside(layer.clip_box, 1)) return;
     auto s = stops(g);
     if (s.empty()) return;
     plutovg_canvas_t *c = cv();
@@ -1130,6 +1151,7 @@ class container : public litehtml::document_container {
   }
 
   void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::background_layer::radial_gradient &g, const litehtml::clipping *clip) override {
+    if (outside(layer.clip_box, 1)) return;
     auto s = stops(g);
     if (s.empty() || g.radius.x <= 0 || g.radius.y <= 0) return;
     plutovg_canvas_t *c = cv();
@@ -1150,6 +1172,7 @@ class container : public litehtml::document_container {
 
   // plutovg has no conic gradient: the colours' mean stands in
   void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::background_layer::conic_gradient &g, const litehtml::clipping *clip) override {
+    if (outside(layer.clip_box, 1)) return;
     if (g.color_points.empty()) return;
     float r = 0, gr = 0, b = 0, a = 0;
     for (const auto &p : g.color_points) {
@@ -1168,7 +1191,7 @@ class container : public litehtml::document_container {
   void draw_borders(litehtml::uint_ptr, const litehtml::borders &bd, const litehtml::position &p, bool, const litehtml::clipping *clip) override {
     auto width = [](const litehtml::border &b) -> float { return b.style > litehtml::border_style_hidden && b.color.alpha > 0 ? (float)b.width : 0.f; };
     const float t = width(bd.top), r = width(bd.right), b = width(bd.bottom), l = width(bd.left);
-    if (t <= 0 && r <= 0 && b <= 0 && l <= 0) return;
+    if ((t <= 0 && r <= 0 && b <= 0 && l <= 0) || outside(p, 1)) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     plutovg_canvas_save(c);
@@ -1224,7 +1247,7 @@ class container : public litehtml::document_container {
 
   // a shadow, blurred as a browser blurs one (paint_blurred): outside the box for an outer one, inside for inset
   void draw_box_shadow(litehtml::uint_ptr, const litehtml::position &box, const litehtml::border_radiuses &radius, const litehtml::shadow_paint &s, const litehtml::clipping *clip) override {
-    if (s.color.alpha == 0) return;
+    if (s.color.alpha == 0 || outside(box, std::fabs((float)s.x) + std::fabs((float)s.y) + std::fabs((float)s.spread) + 2 * (float)s.blur + 2)) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     plutovg_canvas_save(c);
@@ -1285,6 +1308,7 @@ class container : public litehtml::document_container {
   // --- markers and controls
 
   void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker &m, const litehtml::clipping *clip) override {
+    if (outside(m.pos, 2)) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     plutovg_canvas_save(c);
@@ -1621,6 +1645,8 @@ struct transform_box {
   // where litehtml laid it out with all in it, which can be outside its border box
   litehtml::position bounds;
   bool painted = false;
+  // made for a transition or an animation of its transforms, not for a transform of its own
+  bool moving = false;
 };
 std::vector<transform_box> transform_boxes;
 std::unordered_map<const litehtml::element *, int> transform_index;
@@ -1912,7 +1938,7 @@ void set_marker(const litehtml::element::ptr &el, int index) {
 
 // the elements with a ratio or a transform, once the page is parsed. A transformed element masks itself with a marker
 // image, which makes it a stacking context as a transform does, and has push_mask called around all it paints
-void collect_boxes(const litehtml::element::ptr &el) {
+void collect_box(const litehtml::element::ptr &el) {
   static const litehtml::string_id ratio_key = litehtml::_id(ratio_property);
   if (auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el)) {
     litehtml::css_token_vector tokens;
@@ -1930,6 +1956,9 @@ void collect_boxes(const litehtml::element::ptr &el) {
     const std::string value = compose_transform(transform_parts(tag.get()));
     set_marker(el, value.empty() ? -1 : add_transform_box(el, tag.get(), value));
   }
+}
+void collect_boxes(const litehtml::element::ptr &el) {
+  collect_box(el);
   for (const auto &child : el->children()) collect_boxes(child);
 }
 
@@ -2141,23 +2170,37 @@ std::map<std::tuple<const html_font *, float, std::string>, std::unique_ptr<html
 
 // every element's font, the one litehtml made for it or a copy with the letter-spacing and text-shadow it inherits or
 // sets: litehtml lays text out and has it drawn with the element's font
-void apply_text_styles(const litehtml::element::ptr &el, const text_style &inherited) {
+// an element's letter-spacing and text shadows, from those its parent's text has
+text_style own_text_style(const litehtml::element::ptr &el, litehtml::html_tag *tag, const text_style &inherited) {
   static const litehtml::string_id spacing_key = litehtml::_id(spacing_property), shadow_key = litehtml::_id(shadow_property);
-  auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
-  if (!tag) return;
   text_style own = inherited;
   litehtml::css_token_vector tokens;
   const float font_size = el->css().get_font_size();
-  const std::string spacing = tag->get_custom_property(spacing_key, tokens) ? trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true))) : "";
+  const std::string spacing = tag->get_custom_property(spacing_key, tokens) ? trim(resolve_vars(tag, litehtml::get_repr(tokens, 0, -1, true))) : "";
   if (spacing != inherited.spacing_text) {
     own.spacing_text = spacing;
     own.spacing = spacing.empty() || lower(spacing) == "normal" ? 0 : transform_length(spacing, 0, font_size);
   }
-  const std::string shadow = tag->get_custom_property(shadow_key, tokens) ? trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true))) : "";
+  const std::string shadow = tag->get_custom_property(shadow_key, tokens) ? trim(resolve_vars(tag, litehtml::get_repr(tokens, 0, -1, true))) : "";
   if (shadow != inherited.shadow_text) {
     own.shadow_text = shadow;
     own.shadows = parse_text_shadows(shadow, font_size);
   }
+  return own;
+}
+
+// the text style an element's text has, from the page's root down to it
+text_style text_style_at(const litehtml::element::ptr &el) {
+  if (!el) return text_style();
+  const text_style inherited = text_style_at(el->parent());
+  auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
+  return tag ? own_text_style(el, tag.get(), inherited) : inherited;
+}
+
+void apply_text_styles(const litehtml::element::ptr &el, const text_style &inherited) {
+  auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
+  if (!tag) return;
+  const text_style own = own_text_style(el, tag.get(), inherited);
   if (auto *now = (html_font *)el->css().get_font()) {
     const html_font *base = now->base ? now->base : now;
     const html_font *want = base;
@@ -2555,6 +2598,17 @@ double elapsed(double start, double now) {
   return fixed ? std::atof(fixed) / 1000 : now - start;
 }
 
+// whether an element's transitions or animations move its transforms (it is given a transform box for them)
+bool moves_transforms(const motion &m) {
+  if (std::any_of(m.transitions.begin(), m.transitions.end(), [](const running_transition &t) { return t.property > 0; })) return true;
+  for (const auto &a : m.animations) {
+    for (const auto &frame : keyframes[a.spec.name]) {
+      for (const auto &value : frame.values) if (value.first != "opacity" && std::find(std::begin(moving), std::end(moving), value.first) != std::end(moving)) return true;
+    }
+  }
+  return false;
+}
+
 bool covers(const std::string &property, int k) {
   if (property == "all") return true;
   if (property == moving[k]) return true;
@@ -2563,9 +2617,26 @@ bool covers(const std::string &property, int k) {
 
 // the elements' animation and transition properties, read again (after a parse, or :hover): an animation that is
 // new starts now, one still named runs on; a value that changed under a transition moves from what was shown
-void collect_motion(const litehtml::element::ptr &el, const motion_values &inherited, double now) {
+const std::vector<litehtml::string_id> &motion_keys() {
   static std::vector<litehtml::string_id> keys;
   if (keys.empty()) for (const char *name : animation_properties) keys.push_back(litehtml::_id(name));
+  return keys;
+}
+
+// the animation and transition values an element has, its own or inherited (as custom properties, they inherit)
+motion_values motion_values_at(const litehtml::element::ptr &el) {
+  motion_values values;
+  auto tag = el ? std::dynamic_pointer_cast<litehtml::html_tag>(el) : nullptr;
+  if (!tag) return values;
+  litehtml::css_token_vector tokens;
+  for (int k = 0; k < motion_property_count; k++) {
+    if (tag->get_custom_property(motion_keys()[k], tokens)) values[k] = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
+  }
+  return values;
+}
+
+void collect_motion(const litehtml::element::ptr &el, const motion_values &inherited, double now) {
+  const auto &keys = motion_keys();
   auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
   if (!tag) return;
   motion_values values, own;
@@ -2638,15 +2709,10 @@ void collect_motion(const litehtml::element::ptr &el, const motion_values &inher
       el->css().set_opacity(0.9999f);
       m.applied_opacity = 0.9999f;
     }
-    if (!m.transitions.empty() || !m.animations.empty()) {
-      // a transform box, to move it, when what moves touches its transforms
-      bool transforms = std::any_of(m.transitions.begin(), m.transitions.end(), [](const running_transition &t) { return t.property > 0; });
-      for (const auto &a : m.animations) {
-        for (const auto &frame : keyframes[a.spec.name]) {
-          for (const auto &value : frame.values) transforms = transforms || (value.first != "opacity" && std::find(std::begin(moving), std::end(moving), value.first) != std::end(moving));
-        }
-      }
-      if (transforms && !transform_index.count(el.get())) set_marker(el, add_transform_box(el, tag.get(), compose_transform(parts)));
+    // a transform box, to move it, when what moves touches its transforms
+    if (moves_transforms(m) && !transform_index.count(el.get())) {
+      set_marker(el, add_transform_box(el, tag.get(), compose_transform(parts)));
+      transform_boxes.back().moving = true;
     }
   }
   for (const auto &child : el->children()) collect_motion(child, values, now);
@@ -2814,9 +2880,14 @@ void restyle_svgs();
 // PORTH_DEBUG: what recollect's steps took, in all, in ns: boxes, text styles, motions, svgs
 uint64_t recollect_ns[4] = {};
 
+// the elements whose content was made again or whose style was set since the page was last laid out: where porth
+// collects again (recollect_parts), not the whole page
+std::vector<litehtml::element::ptr> changed_roots;
+
 void recollect() {
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
   const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
+  changed_roots.clear();
   reset_ratios();
   ratio_boxes.clear();
   transform_boxes.clear();
@@ -2966,12 +3037,12 @@ std::string styled_svg(const std::string &source) {
   return out;
 }
 
-// every inline SVG's markup written again with its elements' styles, and parsed again where that changed
-void restyle_svgs() {
-  for (auto &[id, img] : svg_images) {
-    if (!numbered.count(id) || img->source.empty()) continue;
+// an inline SVG's markup written again with its elements' styles, and parsed again where that changed
+void restyle_svg(int id, html_image *img) {
+  {
+    if (!numbered.count(id) || img->source.empty()) return;
     const std::string markup = styled_svg(img->source);
-    if (markup == img->styled) continue;
+    if (markup == img->styled) return;
     std::vector<svg_noise> noises;
     std::string text = porth_svg_prepare(markup, noises);
     if (NSVGimage *svg = nsvgParse(text.data(), "px", 96)) {
@@ -2984,6 +3055,11 @@ void restyle_svgs() {
     }
     img->styled = markup;
   }
+}
+
+// every inline SVG's
+void restyle_svgs() {
+  for (auto &[id, img] : svg_images) restyle_svg(id, img);
 }
 
 
@@ -3267,9 +3343,149 @@ void dump_page(const char *html) {
   }
 }
 
+// porth's collecting after parts were made again or styles set (porth_html_patch, porth_html_style), in those elements
+// only: in birds the whole page's took 4.6 ms when its clock's text changed. Ratios and transforms are collected again
+// in them and kept elsewhere, all in the page's order (an outer transform's before those in it, the last on top for
+// the pointer); text styles and motions start from what the part's parent has; only the SVGs in them are restyled
+void recollect_parts() {
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
+  const auto attached = [](litehtml::element::ptr e) {
+    while (e->parent()) e = e->parent();
+    return e == doc->root();
+  };
+  // the outermost of them still in the page
+  std::unordered_set<const litehtml::element *> in_page;
+  for (const auto &r : changed_roots) if (attached(r)) in_page.insert(r.get());
+  std::vector<litehtml::element::ptr> roots;
+  for (const auto &r : changed_roots) {
+    if (!in_page.count(r.get()) || std::find(roots.begin(), roots.end(), r) != roots.end()) continue;
+    bool nested = false;
+    for (auto e = r->parent(); e && !nested; e = e->parent()) nested = in_page.count(e.get()) > 0;
+    if (!nested) roots.push_back(r);
+  }
+  changed_roots.clear();
+  std::unordered_set<const litehtml::element *> root_set;
+  for (const auto &r : roots) root_set.insert(r.get());
+  const auto inside = [&](litehtml::element::ptr e) {
+    for (; e; e = e->parent()) if (root_set.count(e.get())) return true;
+    return false;
+  };
+
+  reset_ratios();
+  std::unordered_map<const litehtml::element *, std::vector<ratio_box>> kept_ratios;
+  for (const auto &b : ratio_boxes) kept_ratios[b.el.get()].push_back(b);
+  std::unordered_map<const litehtml::element *, std::pair<transform_box, int>> kept_transforms;
+  for (int i = 0; i < (int)transform_boxes.size(); i++) kept_transforms.emplace(transform_boxes[i].el.get(), std::make_pair(transform_boxes[i], i));
+  ratio_boxes.clear();
+  transform_boxes.clear();
+  transform_index.clear();
+  const auto walk = [&](const auto &self, const litehtml::element::ptr &el, bool in) -> void {
+    in = in || root_set.count(el.get()) > 0;
+    if (in) collect_box(el);
+    else {
+      const auto r = kept_ratios.find(el.get());
+      if (r != kept_ratios.end()) for (const auto &b : r->second) ratio_boxes.push_back(b);
+      auto k = kept_transforms.find(el.get());
+      // one made for a transition or an animation that has ended goes, as a whole collect would not make it again
+      if (k != kept_transforms.end() && k->second.first.moving) {
+        const char *number = el->get_attr("data-porth");
+        const auto m = number ? motions.find(std::atoi(number)) : motions.end();
+        if (m == motions.end() || !moves_transforms(m->second)) {
+          set_marker(el, -1);
+          k = kept_transforms.end();
+        }
+      }
+      if (k != kept_transforms.end()) {
+        const int index = (int)transform_boxes.size();
+        transform_boxes.push_back(k->second.first);
+        transform_index[el.get()] = index;
+        // its marker names its place in the list
+        if (index != k->second.second) set_marker(el, index);
+      }
+    }
+    for (const auto &child : el->children()) self(self, child, in);
+  };
+  if (doc->root()) walk(walk, doc->root(), false);
+  const uint64_t t1 = debug ? SDL_GetTicksNS() : 0;
+  for (const auto &r : roots) apply_text_styles(r, text_style_at(r->parent()));
+  const uint64_t t2 = debug ? SDL_GetTicksNS() : 0;
+  const double now = motion_now();
+  for (const auto &r : roots) collect_motion(r, motion_values_at(r->parent()), now);
+  // those of elements no longer in the page
+  for (auto it = motions.begin(); it != motions.end();) {
+    if (!numbered.count(it->first)) it = motions.erase(it);
+    else ++it;
+  }
+  const uint64_t t3 = debug ? SDL_GetTicksNS() : 0;
+  for (auto &[id, img] : svg_images) {
+    const auto found = numbered.find(id);
+    if (found != numbered.end() && inside(found->second)) restyle_svg(id, img);
+  }
+  if (debug) {
+    recollect_ns[0] += t1 - t0;
+    recollect_ns[1] += t2 - t1;
+    recollect_ns[2] += t3 - t2;
+    recollect_ns[3] += SDL_GetTicksNS() - t3;
+  }
+}
+
+// PORTH_COLLECT_CHECK=1: the whole page collected again after each collect of parts, and what differs said: the
+// transforms and ratios (by element), each element's font (its letter-spacing and shadows), the motions. An animated
+// transform's value is the frame's, which porth_html_tick sets on either from what the motion has: not compared
+void check_collect() {
+  struct state {
+    std::map<const litehtml::element *, std::pair<std::string, std::string>> transforms;
+    std::map<const litehtml::element *, std::vector<float>> ratios;
+    std::map<const litehtml::element *, litehtml::uint_ptr> fonts;
+    std::map<int, std::string> motions;
+  };
+  const auto take = [] {
+    state s;
+    std::unordered_set<const litehtml::element *> animated;
+    for (const auto &[id, m] : motions) animated.insert(m.el.get());
+    for (const auto &t : transform_boxes) s.transforms[t.el.get()] = { animated.count(t.el.get()) ? "" : t.value, t.origin };
+    for (const auto &b : ratio_boxes) s.ratios[b.el.get()].push_back(b.ratio);
+    const auto fonts = [&](const auto &self, const litehtml::element::ptr &el) -> void {
+      s.fonts[el.get()] = el->css().get_font();
+      for (const auto &child : el->children()) self(self, child);
+    };
+    if (doc->root()) fonts(fonts, doc->root());
+    for (const auto &[id, m] : motions) s.motions[id] = m.animations_written + "|" + std::to_string(m.transitions.size()) + "|" + std::to_string(m.base_opacity);
+    return s;
+  };
+  const state part = take();
+  recollect();
+  const state whole = take();
+  static uint64_t checks = 0, bad = 0, last = 0;
+  checks++;
+  std::string what;
+  if (part.transforms != whole.transforms) what += " transforms";
+  if (part.ratios != whole.ratios) what += " ratios";
+  if (part.fonts != whole.fonts) what += " fonts";
+  if (part.motions != whole.motions) what += " motions";
+  if (!what.empty()) {
+    bad++;
+    fprintf(stderr, "porth: collecting parts differs from collecting the page in its%s (%zu/%zu transforms, %zu/%zu motions)\n", what.c_str(),
+      part.transforms.size(), whole.transforms.size(), part.motions.size(), whole.motions.size());
+  }
+  const uint64_t now = SDL_GetTicksNS();
+  if (now - last > 1000000000ull) {
+    fprintf(stderr, "porth: collects of parts checked %llu, %llu differed\n", (unsigned long long)checks, (unsigned long long)bad);
+    last = now;
+  }
+}
+
 }  // namespace
 
 extern "C" {
+
+// below, with the partial paints: where the page changed, painted again alone (porth_html_update)
+void note_change(const litehtml::element::ptr &el);
+bool paint_changed();
+void forget_changes();
+void check_whole(const char *what);
+int repaint_canvases(const int *canvases, int count);
 
 int porth_html_render(const char *html, double width, double height, double scale) {
   if (!page) page = new container;
@@ -3280,6 +3496,7 @@ int porth_html_render(const char *html, double width, double height, double scal
   page->width = (float)width;
   page->height = (float)height;
   page->scale = (float)scale;
+  forget_changes();
   const bool fresh = !doc || last_html != html;
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
   const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
@@ -3319,9 +3536,11 @@ int porth_html_patch(int id, const char *inner) {
   const std::string markup = prepare_page(inner);
   if (markup.find("<style") != std::string::npos || markup.find("<link") != std::string::npos) return 0;
   const litehtml::element::ptr el = found->second;
+  note_change(el);
   unnumber(el);
   doc->append_children_from_string(*el, markup.c_str(), true);
   for (const auto &child : el->children()) number_elements(child);
+  changed_roots.push_back(el);
   // the last text is not what the document holds now: the next whole page is parsed, not compared with it
   last_html.clear();
   parts_changed = true;
@@ -3353,6 +3572,7 @@ int porth_html_style(int id, const char *text) {
     for (const auto &child : e->children()) self(self, child);
   };
   save(save, el);
+  note_change(el);
   const size_t children = el->children().size();
   el->set_attr("style", css.c_str());
   el->refresh_styles();
@@ -3361,6 +3581,7 @@ int porth_html_style(int id, const char *text) {
   for (const auto &[e, display] : displays) rebuild = rebuild || e->css().get_display() != display;
   // the render tree made again, with nothing appended
   if (rebuild) doc->append_children_from_string(*el, "", false);
+  changed_roots.push_back(el);
   last_html.clear();
   parts_changed = true;
   styled++;
@@ -3368,9 +3589,10 @@ int porth_html_style(int id, const char *text) {
   return 1;
 }
 
-int porth_html_update(double width, double height, double scale) {
+int porth_html_update(double width, double height, double scale, const int *canvases, int count) {
   if (!page || !doc) return 0;
-  // painted whole below
+  // a :hover restyled the page since it was painted (restyle): painted whole below
+  const bool restyled = repaint_all;
   motion_changed.clear();
   repaint_all = false;
   const bool resized = page->width != (float)width || page->height != (float)height || page->scale != (float)scale;
@@ -3380,7 +3602,16 @@ int porth_html_update(double width, double height, double scale) {
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
   static uint64_t parsed = 0;
   const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
-  if (parts_changed) recollect();
+  // PORTH_COLLECT_WHOLE=1 collects over the whole page, as before; PORTH_COLLECT_CHECK=1 does after each collect of parts
+  // too, and says what differs
+  static const bool whole = getenv("PORTH_COLLECT_WHOLE") != nullptr, check = getenv("PORTH_COLLECT_CHECK") != nullptr;
+  if (parts_changed) {
+    if (whole || changed_roots.empty()) recollect();
+    else {
+      recollect_parts();
+      if (check) check_collect();
+    }
+  }
   const uint64_t t1 = debug ? SDL_GetTicksNS() : 0;
   if (parts_changed || resized) {
     layout();
@@ -3389,7 +3620,15 @@ int porth_html_update(double width, double height, double scale) {
   parts_changed = false;
   const uint64_t t2 = debug ? SDL_GetTicksNS() : 0;
   tick_motions();
-  visible = paint();
+  // PORTH_REPAINT_WHOLE=1 paints the whole page, as before; PORTH_REPAINT_CHECK=1 paints it whole after each partial
+  // paint too, and says where the two differ
+  static const bool paint_whole = getenv("PORTH_REPAINT_WHOLE") != nullptr, paint_check = getenv("PORTH_REPAINT_CHECK") != nullptr;
+  if (!resized && !restyled && !paint_whole && paint_changed()) {
+    // the canvases drawn on since, where they are, as a partial paint of animations does
+    if (count > 0) repaint_canvases(canvases, count);
+    if (paint_check) check_whole("changes");
+  } else visible = paint();
+  forget_changes();
   if (debug) {
     // the parts' parsing, since the last update, with the collecting after it
     note_layout(patch_parse_ns - parsed + (t1 - t0), t2 - t1, SDL_GetTicksNS() - t2, 0);
@@ -3524,7 +3763,10 @@ bool paint_moved() {
   page->reset_opacity();
   page->reset_transforms();
   const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
+  page->area_all = false;
+  page->area = litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
   doc->draw((litehtml::uint_ptr)page->main, 0, 0, &drawn);
+  page->area_all = true;
   plutovg_canvas_restore(page->main);
   page->recording = true;
   mark_dirty(x0, y0, x1, y1);
@@ -3559,6 +3801,158 @@ void check_whole(const char *what) {
     fprintf(stderr, "porth: partial paints checked %llu, %llu differed\n", (unsigned long long)checks, (unsigned long long)bad);
     last = now;
   }
+}
+
+// --- what changed, painted again alone: where each element was drawn is noted before the first part or style of a
+// frame (its own boxes, its shadows, through its transforms), and compared after the page is laid out again. Painted
+// again: where the elements made again or restyled were and are drawn, with all in them, and where any other element
+// moved. Whole when a canvas moved (its rectangle is kept from a whole paint), when animations moved too, or when that
+// is most of the page
+
+// an element's own boxes where they are drawn, in CSS pixels, with its shadows; false when it has none
+bool own_drawn(const litehtml::element::ptr &el, plutovg_rect_t &out) {
+  const litehtml::position box = page_box(el);
+  if ((float)box.width <= 0 && (float)box.height <= 0) return false;
+  float m = 2;
+  for (const auto &s : el->css().get_box_shadows()) {
+    if (!s.inset) m = std::max(m, std::fabs(s.x.val()) + std::fabs(s.y.val()) + std::fabs(s.spread.val()) + 1.5f * std::fabs(s.blur.val()) + 2);
+  }
+  if (const auto *f = (const html_font *)el->css().get_font()) {
+    for (const auto &s : f->shadows) m = std::max(m, std::fabs(s.x) + std::fabs(s.y) + 1.5f * s.blur + 2);
+  }
+  const plutovg_rect_t r = { (float)box.x - m, (float)box.y - m, (float)box.width + 2 * m, (float)box.height + 2 * m };
+  const int t = transform_of(el);
+  if (t >= 0) plutovg_matrix_map_rect(&transform_boxes[t].matrix, &r, &out);
+  else out = r;
+  return true;
+}
+
+struct drawn_element {
+  const litehtml::element *el;
+  plutovg_rect_t rect;
+  bool canvas;
+};
+// by number, where each element was drawn before this frame's first change; the rectangles to paint again so far
+std::unordered_map<int, drawn_element> drawn_before;
+bool drawn_known = false, damage_all = false;
+std::vector<plutovg_rect_t> damage;
+std::vector<litehtml::element::ptr> damaged_roots;
+
+void forget_changes() {
+  drawn_before.clear();
+  drawn_known = damage_all = false;
+  damage.clear();
+  damaged_roots.clear();
+}
+
+bool is_canvas(const litehtml::element::ptr &el) {
+  const char *tag = el->get_tagName();
+  return tag && std::strcmp(tag, "canvas") == 0;
+}
+
+void note_change(const litehtml::element::ptr &el) {
+  if (damage_all) return;
+  if (!visible || !page || !page->surface) {
+    damage_all = true;
+    return;
+  }
+  if (!drawn_known) {
+    drawn_known = true;
+    for (const auto &[id, e] : numbered) {
+      drawn_element d{ e.get(), {}, is_canvas(e) };
+      if (own_drawn(e, d.rect)) drawn_before.emplace(id, d);
+    }
+  }
+  plutovg_rect_t r;
+  if (!drawn_rect(el, r)) damage_all = true;
+  else damage.push_back(r);
+  damaged_roots.push_back(el);
+}
+
+bool paint_changed() {
+  if (damage_all || !drawn_known || !motion_changed.empty() || !visible || !page->surface) return false;
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
+  for (const auto &el : damaged_roots) {
+    plutovg_rect_t r;
+    if (!drawn_rect(el, r)) return false;
+    damage.push_back(r);
+  }
+  const auto differs = [](const plutovg_rect_t &a, const plutovg_rect_t &b) {
+    return std::fabs(a.x - b.x) > 0.01f || std::fabs(a.y - b.y) > 0.01f || std::fabs(a.w - b.w) > 0.01f || std::fabs(a.h - b.h) > 0.01f;
+  };
+  size_t seen = 0;
+  for (const auto &[id, e] : numbered) {
+    plutovg_rect_t now;
+    const bool drawn = own_drawn(e, now);
+    const auto before = drawn_before.find(id);
+    if (before != drawn_before.end() && before->second.el == e.get()) {
+      seen++;
+      if (drawn && !differs(now, before->second.rect)) continue;
+      if (before->second.canvas) return false;
+      damage.push_back(before->second.rect);
+    } else if (before != drawn_before.end()) {
+      // its number names another element now: where the old one was, too
+      seen++;
+      if (before->second.canvas) return false;
+      damage.push_back(before->second.rect);
+    }
+    if (drawn) {
+      if (is_canvas(e)) return false;
+      damage.push_back(now);
+    }
+  }
+  // those gone from the page
+  if (seen < drawn_before.size()) {
+    for (const auto &[id, d] : drawn_before) {
+      const auto found = numbered.find(id);
+      if (found != numbered.end()) continue;
+      if (d.canvas) return false;
+      damage.push_back(d.rect);
+    }
+  }
+  float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
+  for (const auto &r : damage) ux0 = std::min(ux0, r.x), uy0 = std::min(uy0, r.y), ux1 = std::max(ux1, r.x + r.w), uy1 = std::max(uy1, r.y + r.h);
+  const float s = page->scale;
+  const int sw = plutovg_surface_get_width(page->surface), sh = plutovg_surface_get_height(page->surface);
+  const int x0 = std::max(0, (int)std::floor(ux0 * s)), y0 = std::max(0, (int)std::floor(uy0 * s));
+  const int x1 = std::min(sw, (int)std::ceil(ux1 * s)), y1 = std::min(sh, (int)std::ceil(uy1 * s));
+  if (x1 <= x0 || y1 <= y0) return true;
+  // most of the page: painted whole
+  if ((int64_t)(x1 - x0) * (y1 - y0) * 2 > (int64_t)sw * sh) return false;
+  const int stride = plutovg_surface_get_stride(page->surface);
+  unsigned char *data = plutovg_surface_get_data(page->surface);
+  for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
+  page->recording = false;
+  plutovg_canvas_save(page->main);
+  plutovg_canvas_new_path(page->main);
+  plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
+  plutovg_canvas_clip(page->main);
+  page->reset_opacity();
+  page->reset_transforms();
+  const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
+  page->area_all = false;
+  page->area = litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
+  doc->draw((litehtml::uint_ptr)page->main, 0, 0, &drawn);
+  page->area_all = true;
+  plutovg_canvas_restore(page->main);
+  page->recording = true;
+  mark_dirty(x0, y0, x1, y1);
+  if (debug) {
+    // PORTH_DEBUG: what painting a change alone costs, once a second
+    static uint64_t last = 0, spent = 0, times = 0, area = 0;
+    const uint64_t now = SDL_GetTicksNS();
+    spent += now - t0;
+    times++;
+    area += (uint64_t)(x1 - x0) * (y1 - y0);
+    if (now - last > 1000000000ull) {
+      fprintf(stderr, "porth: changes painted alone %llu times, %.2f ms each, %.1f%% of the page each time\n", (unsigned long long)times, spent / 1e6 / times,
+        100.0 * area / times / ((double)sw * sh));
+      last = now;
+      spent = times = area = 0;
+    }
+  }
+  return true;
 }
 
 int porth_html_repaint(const int *canvases, int count) {
@@ -3603,7 +3997,10 @@ int repaint_canvases(const int *canvases, int count) {
     page->reset_opacity();
     page->reset_transforms();
     const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
+    page->area_all = false;
+    page->area = litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
     doc->draw((litehtml::uint_ptr)page->main, 0, 0, &drawn);
+    page->area_all = true;
     plutovg_canvas_restore(page->main);
     mark_dirty(x0, y0, x1, y1);
     any = true;

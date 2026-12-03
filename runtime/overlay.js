@@ -325,7 +325,7 @@ export const overlayFrame = () => {
     for (let i = 0; i < styled.length && made; i++) made = htmlStyle(styled[i]._porthId, styles[i]);
     lastText = '';
     if (made) {
-      shown = htmlUpdate(width, height, scale);
+      shown = htmlUpdate(width, height, scale, changedCanvases);
       sweepNodes();
     } else {
       // an element porth_html.cpp would not make again: the page, whole
@@ -334,7 +334,7 @@ export const overlayFrame = () => {
     }
     laidOut = true;
   } else if (resized) {
-    shown = htmlUpdate(width, height, scale);
+    shown = htmlUpdate(width, height, scale, changedCanvases);
     laidOut = true;
   }
   if (laidOut) {
