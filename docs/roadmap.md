@@ -108,6 +108,15 @@ own script. In that order:
    and presenting 0.6. Next: tracking the DOM's changes instead of writing it out each frame (style and text writes
    are plain property sets in runtime/dom.js today, with no hook), and the minimap's canvas composited by the GPU
    rather than painted into the overlay. Runs vary by 10 to 20% between flights.
+
+   **Open: a collector crash in `--symbols` builds.** birds built with `porth build --symbols` crashes in about 1 run
+   in 6 of 6000 to 7000 frames, always in `porf_gc_scan_body` reading a 1 MB-aligned address past the heap's pages
+   (0x4427..., 0x444b..., 0x4453..., 0x4454...00000), from whatever allocation triggered the collection. It is not
+   today's compiler work: this morning's porffor (aa7fa332) built with `--symbols` crashed in 3 of 15 runs. Plain
+   release builds did not crash in about 70 runs across every commit of perf/new-instance, the head included.
+   `--symbols` adds unwind tables and debug info, which changes the code's registers and frames: likely a root the
+   collector's conservative scan misses, or an object it scans that no longer lives. To look at next, as it can hit a
+   release build whose code happens to be laid out so.
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").
