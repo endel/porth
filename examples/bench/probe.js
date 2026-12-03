@@ -9,7 +9,8 @@
   let counting = after === '';
   const wall = performance.now.bind(performance), raf = requestAnimationFrame.bind(window);
   let clock = 0, queue = [], scheduled = false, nextHandle = 1, seen = 0, firstFrame = 0, began = 0, done = false;
-  const cancelled = new Set(), script = [];
+  const cancelled = new Set(), script = [], intervals = [];
+  let windowAt = 0;
   performance.now = () => clock > 0 ? clock : wall();
 
   const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
@@ -32,15 +33,23 @@
       counting = true;
     }
     seen++;
+    window.__porthSeen = seen;
     if (seen === 1) firstFrame = end;
-    if (seen === warmup) began = end;
+    if (seen === warmup) began = windowAt = end;
     if (seen > warmup && !done) {
       script.push(end - start);
+      // the frames as they went, 600 at a time: [ ms a frame, ms of script ]
+      if (script.length % 600 === 0) {
+        let sum = 0;
+        for (let k = script.length - 600; k < script.length; k++) sum += script[k];
+        intervals.push([ (end - windowAt) / 600, sum / 600 ]);
+        windowAt = end;
+      }
       if (script.length === frames) {
         done = true;
         const gl = document.createElement('canvas').getContext('webgl2'), info = gl && gl.getExtension('WEBGL_debug_renderer_info');
         const result = {
-          script: summary(script), frameInterval: (end - began) / frames, firstFrame,
+          script: summary(script), frameInterval: (end - began) / frames, firstFrame, timeline: intervals,
           width: innerWidth, height: innerHeight, scale: devicePixelRatio, isolated: crossOriginIsolated,
           renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '', agent: navigator.userAgent,
           // the page measured: a page that reloaded itself (a game's recovery after a lost GPU device) says so in its address

@@ -478,6 +478,17 @@ const tick = () => {
       if (benchScript.length === benchFrames) {
         console.error(`porth: bench ${benchFrames} frames after ${benchWarmup}: ${benchLine('script', benchScript)}`);
         console.error(`porth: bench ${benchLine('script and present', benchWhole)}`);
+        // the frames as they went, 600 at a time: a game's scene changes as it plays, and two runs compare moment by moment
+        let timeline = '';
+        for (let i = 0; i + 600 <= benchWhole.length; i += 600) {
+          let script = 0, whole = 0;
+          for (let k = i; k < i + 600; k++) {
+            script += benchScript[k];
+            whole += benchWhole[k];
+          }
+          timeline += ` ${(whole / 600).toFixed(1)}(${(script / 600).toFixed(1)})`;
+        }
+        console.error(`porth: bench every 600 frames, ms a frame (script):${timeline}`);
         quit();
       }
     }

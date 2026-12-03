@@ -5,6 +5,8 @@
 // Prints the script time per frame (mean, median, p95, p99, worst) and the frame interval, as PORTH_BENCH does
 // natively. --browser <path> picks the browser (default: Chrome, else Edge); --seconds <n> gives up after n;
 // --after <selector> counts the warm-up from the first frame the selector matches (PORTH_BENCH_AFTER natively);
+// --cpuprofile 600-1800,7200-8400 profiles the page's main thread over those frames (counted as the warm-up is) and
+// prints each window's functions by their own time;
 // --flag <switch> passes the browser a switch of its own (repeatable): --flag --force_high_performance_gpu draws on a
 // laptop's discrete GPU, as a native build that honours the page's powerPreference does.
 import { spawn, spawnSync } from 'node:child_process';
@@ -86,10 +88,44 @@ await page('Page.enable');
 await page('Page.addScriptToEvaluateOnNewDocument', { source: probe });
 await page('Page.navigate', { url });
 
+// the profiled windows: [ from, to ] in the probe's frames, taken in turn
+const windows = (option('cpuprofile', '') || '').split(',').filter(Boolean).map(w => w.split('-').map(Number));
+const summarize = (profile, label) => {
+  const self = new Map(), byId = new Map(profile.nodes.map(n => [ n.id, n ]));
+  const counts = new Map();
+  for (const id of profile.samples) counts.set(id, (counts.get(id) ?? 0) + 1);
+  let total = 0;
+  for (const [ id, n ] of counts) {
+    const f = byId.get(id).callFrame, name = `${f.functionName || '(anonymous)'} ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
+    self.set(name, (self.get(name) ?? 0) + n);
+    total += n;
+  }
+  console.log(`browser: profile of frames ${label}, ${total} samples, by own time:`);
+  for (const [ name, n ] of [ ...self ].sort((a, b) => b[1] - a[1]).slice(0, 30)) console.log(`  ${(100 * n / total).toFixed(1).padStart(5)}%  ${name}`);
+};
+let profiling = null;
+const profileStep = async () => {
+  if (windows.length === 0) return;
+  const { result: r } = await page('Runtime.evaluate', { expression: 'window.__porthSeen ?? 0', returnByValue: true });
+  const seen = r.value;
+  if (!profiling && seen >= windows[0][0]) {
+    await page('Profiler.enable');
+    await page('Profiler.setSamplingInterval', { interval: 250 });
+    await page('Profiler.start');
+    profiling = windows[0];
+  } else if (profiling && seen >= profiling[1]) {
+    const { profile } = await page('Profiler.stop');
+    summarize(profile, profiling.join('-'));
+    windows.shift();
+    profiling = null;
+  }
+};
+
 const started = Date.now();
 let result = null;
 while (!result && Date.now() - started < seconds * 1000) {
-  await new Promise(resolve => setTimeout(resolve, 1000));
+  await new Promise(resolve => setTimeout(resolve, windows.length > 0 ? 200 : 1000));
+  try { await profileStep(); } catch {}
   try {
     const { result: r } = await page('Runtime.evaluate', { expression: 'window.__porthBench ?? null', returnByValue: true });
     result = r.value;
@@ -106,3 +142,4 @@ console.log(`browser: ${path.basename(browser)}, ${result.renderer}, ${result.wi
 if (result.url && result.url !== url) console.log(`browser: the page measured was ${result.url}, not the one asked for`);
 console.log(`browser: bench ${frames} frames after ${warmup}: script mean ${f(s.mean)} ms, median ${f(s.median)}, p95 ${f(s.p95)}, p99 ${f(s.p99)}, worst ${f(s.worst)}`);
 console.log(`browser: frame interval ${f(result.frameInterval)} ms (${(1000 / result.frameInterval).toFixed(1)} fps)`);
+if (result.timeline) console.log(`browser: bench every 600 frames, ms a frame (script): ${result.timeline.map(([ frame, script ]) => `${frame.toFixed(1)}(${script.toFixed(1)})`).join(' ')}`);

@@ -5,20 +5,33 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
-**Where to pick up (2026-12-03, night).** birds in flight, on the same birds source, porth before today (a9bbfdf, built
-again) and now (702727d) taking turns: 24.97, 22.93, 23.02 ms a frame before; 20.30, 18.94, 22.24 now: **3.2 ms a
-frame less (13%)**, 2.6 of it outside the page's callbacks (3.65 ms to 1.02) and 0.5 of script. Edge reported its
-WebGL renderer in 9 of its 17 runs today: 11.2 to 21.8 ms, 17.6 on average (18.4 without the 11.2). porth's nine
-runs now: 18.2 to 22.2, 20.1 on average: 9 to 14% behind Edge, from 29 to 35% before (23.6). Edge's 8 runs with no
-renderer reported range from 7.5 to 18.2 ms; at 7 to 8 they cannot be drawing the scene: all left out.
-Whole frames swing by 2 to 3 ms on porth's side and 5 on Edge's between runs: birds takes the island's hour from
-`Date.now()` (or its server), which neither harness steps, so each run flies at another time of day; and birds' working
-tree changes during a session (the user's uncommitted work), so a "before" build has to be made again from the same
-source, not reused. What does not swing is the time outside the page's callbacks: porth 1.0 to 1.2 ms now, Edge 0.6
-to 1.0. Measuring birds fairly needs its island's hour fixed (a change to birds, or many runs taking turns). The machine
-ran slower all day than the night before (Edge 15.2 then), so compare within a round, never across days. porffor's
-work is on its branch `perf/new-instance` (51297dde, local, not pushed), which porth's `vendor/porffor` points at,
-uncommitted.
+**Where to pick up (2026-12-03, morning after).** **On a fair benchmark, birds runs about 2.6 times faster in Edge
+than as a porth build** (Edge 7 to 8 ms a frame, porth 19 to 21, both on the RTX 3070). Every comparison before this
+one, the roadmap's included, measured different scenes, and none of its "porth near or ahead of V8" holds:
+- **birds picks its quality from the GPU it finds.** Edge drew on the laptop's Intel UHD and got the medium preset at
+  pacing level 1 (85% resolution, fewer dabs, a shorter view); porth drew on the RTX 3070 and got high (MSAA, the far
+  view) at level 0. Pin it on both: `?quality=medium&pace=0&renderer=webgl&res=1`.
+- **Edge on the Intel UHD lost its GPU device** in most runs, and birds reloaded itself at its lightest settings
+  (`?recovered=1`): those were the 7 to 13 ms runs. `bench-url.mjs --flag --force_high_performance_gpu` puts Edge on
+  the RTX 3070, as porth is; the probe now reports the address it measured.
+- **The warm-up counted from the page's first frame,** so each side measured another moment of the flight (Edge's frame
+  12000 against porth's 6000): `--after` / `PORTH_BENCH_AFTER` count from the HUD shown
+  (`#hud:not([style*=none])`).
+- **In an automated Edge birds' AudioContext never starts** (no gesture), and setting an AudioParam's `value` each frame
+  (birds' `placeEars`, nine of them) piles up automation events: Edge's frames grew by 1 ms every 600, 6.5 to 22.4
+  over 150 s (`setTargetAtTime` 3% of its time early, 20% late), while porth stayed flat. With
+  `--flag --autoplay-policy=no-user-gesture-required` the context runs, as in play, and Edge stays at 7 to 8.
+- Also pinned: `offline=1` (no server setting the hour), `tod=0.5` (noon), porth's window at Edge's viewport
+  (`PORTH_WINDOW_SIZE=1258x790`). `--cpuprofile a-b,c-d` profiles Edge's main thread over frames; both sides print
+  a timeline (every 600 frames).
+
+The fair run, 9000 frames from the HUD shown: Edge 16.4 (loading), then 7.0 to 8.9 ms a frame (script 6.2 to 7.2);
+porth 26 (loading), then 18.9 to 21.9 (script 18.2 to 21.2). Edge's profile is birds' own code (`Bird.write` 7%,
+`noise2` 5%, `pack.put` 4%), as porth's is (`Bird.write` 17%, terrain heights 12%, property caches 14%, ANGLE on the
+main thread 9%, the collector 5%): the gap is porffor's compiled JavaScript against V8's, about 2.6 times on this
+game, and the GL work porth does on its main thread that Chrome does in its GPU process. Today's overlay work took
+3.2 ms a frame off birds (13%) and is real; the goal needs the compiler.
+
 1. **Done: the page tracked, not written out** (commits 4f542f6, 7d7d5eb; docs/research/dom-change-tracking.md, "Built").
    The DOM marks what it changes; a frame with no mark writes nothing (birds: 5 frames in 6), one with marks makes the
    marked elements' content again by number or sets their style in place, then collects and paints only there. What
@@ -32,8 +45,8 @@ uncommitted.
    before it finds a release build.
 4. **The executable's size**: birds 46.9 MB to 68.6 MB with the inlining (porf_callN at every call site, array access
    outside loops, property read hits). Worth a look at which inlining pays for its bytes.
-5. **porffor, past cheap fixes**: the three.js scene is at 3 times V8 (23.5 ms against 7.9), its small vector methods
-   at 15 to 30 times. Cache hits are as cheap as they will get; what is left needs types known (type feedback from a
+5. **porffor, past cheap fixes: now the whole of the gap.** birds at 2.6 times V8 on the fair benchmark above; the
+   three.js scene at 3 times V8 (23.5 ms against 7.9), its small vector methods at 15 to 30 times. Cache hits are as cheap as they will get; what is left needs types known (type feedback from a
    run, inlining a method at a site that always calls the same one).
 
 The goal: a game runs at a higher frame rate, and answers input sooner, as a porth build than in Chrome on the same
