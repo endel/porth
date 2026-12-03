@@ -98,3 +98,22 @@ a double (`i * 8` with `i` read from `w.count`) converted and checked to be an i
 converted with saturation, where V8 keeps `i` an int32 and indexes directly. Integer ranges (int32 locals from int32
 reads, `x | 0`, small counters) are the third piece. Each piece is worth a fraction; together they are what
 reaching V8 on this code takes.
+
+## Reusing reads: what soundness needs (worked out, not built)
+
+Caching `obj.p` within a function and reusing it is safe only while nothing could have changed it. In porffor's
+code generator: entries scoped by `collect` (every branch body, conditional and logical operand goes through it,
+so an entry made inside one is dropped at its end), all entries dropped at loop entry (`inferLoopStart`) and after
+any call, and per property name after a store to it (a store through an unknown key drops all). The reuse itself
+guarded at run time by "the first read was an inline own data hit", so a getter still runs each time. What the code
+generator cannot see is user code run from inside an operation: a getter reached through `get_ic`, `valueOf` from
+arithmetic on an object, a proxy trap. Any of those can change a cached property. The sound version needs a
+run-time counter bumped on entry to every compiled function and checked at reuse, so a reuse costs about two
+compares against an inline hit's ten-odd instructions: worth it at megamorphic sites (a whole `get_ic` call each)
+and little elsewhere.
+
+## Also tried that night
+
+- Branch hints (porffor `render.js`, `perf/math-storage` 8c9d1088): a select or `if` whose one side calls a builtin
+  or a shared dispatch is marked unlikely with `__builtin_expect`. `pack.put` 743 ms to 656; birds about 3% (12.34
+  against 12.68 ms a frame, 4 seeded runs each, faster in 3 of 4 pairs).
