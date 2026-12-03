@@ -5,8 +5,15 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
-**Where to pick up (2026-12-03, morning after).** **On a fair benchmark, birds runs about 2.6 times faster in Edge
-than as a porth build** (Edge 7 to 8 ms a frame, porth 19 to 21, both on the RTX 3070). Every comparison before this
+**Where to pick up (2026-12-03, later).** **On a fair benchmark, birds runs about 2 times faster in Edge than as a
+porth build: Edge 6.2 to 7.5 ms a frame, porth 13.5 to 16.9, both on the RTX 3070.** One more thing differed below:
+porth ran with its default save, which holds the island as earlier play left it (its revival, more animals and plants),
+where Edge's fresh profile starts it new: `PORTH_DATA=<an empty dir>` for each run (porth then 13.5 to 16.9 ms, from
+19 to 21). `PORTH_BENCH_EPOCH` / `--epoch` keep `Date.now()` at one moment on both sides (birds' offline world clock,
+its weather and season, start there; it changed neither side's figures). By what birds does, porth against Edge in ms
+a frame: the game's update 6.8 against 3.5, the render 3.6 against 1.2, `Bird.write` 2.2 against 1.0, the animals 2.5
+against 0.9, and GL in ANGLE on porth's main thread 1.8 against about 0.3 (Chrome's GPU process does the rest). One
+fresh-save run in five ended silently mid-flight (the collector crash below, likely). Earlier in the morning: Every comparison before this
 one, the roadmap's included, measured different scenes, and none of its "porth near or ahead of V8" holds:
 - **birds picks its quality from the GPU it finds.** Edge drew on the laptop's Intel UHD and got the medium preset at
   pacing level 1 (85% resolution, fewer dabs, a shorter view); porth drew on the RTX 3070 and got high (MSAA, the far

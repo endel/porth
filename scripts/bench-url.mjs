@@ -7,6 +7,7 @@
 // --after <selector> counts the warm-up from the first frame the selector matches (PORTH_BENCH_AFTER natively);
 // --cpuprofile 600-1800,7200-8400 profiles the page's main thread over those frames (counted as the warm-up is) and
 // prints each window's functions by their own time;
+// --epoch <ms> keeps Date.now() there (PORTH_BENCH_EPOCH natively);
 // --flag <switch> passes the browser a switch of its own (repeatable): --flag --force_high_performance_gpu draws on a
 // laptop's discrete GPU, as a native build that honours the page's powerPreference does.
 import { spawn, spawnSync } from 'node:child_process';
@@ -41,7 +42,8 @@ const browser = (() => {
 const probe = fs.readFileSync(path.join(root, 'examples/bench/probe.js'), 'utf8')
   .replace(`params.get('frames') ?? 600`, `params.get('frames') ?? ${frames}`)
   .replace(`params.get('warmup') ?? 180`, `params.get('warmup') ?? ${warmup}`)
-  .replace(`params.get('after') ?? ''`, `params.get('after') ?? ${JSON.stringify(option('after', ''))}`);
+  .replace(`params.get('after') ?? ''`, `params.get('after') ?? ${JSON.stringify(option('after', ''))}`)
+  .replace(`params.get('epoch') ?? 0`, `params.get('epoch') ?? ${Number(option('epoch', 0))}`);
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'porth-bench-'));
 const child = spawn(browser, [
@@ -102,6 +104,21 @@ const summarize = (profile, label) => {
   }
   console.log(`browser: profile of frames ${label}, ${total} samples, by own time:`);
   for (const [ name, n ] of [ ...self ].sort((a, b) => b[1] - a[1]).slice(0, 30)) console.log(`  ${(100 * n / total).toFixed(1).padStart(5)}%  ${name}`);
+  // and anywhere on the stack, each function once a sample
+  const parent = new Map();
+  for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
+  const inclusive = new Map();
+  for (const [ id, n ] of counts) {
+    const seen = new Set();
+    for (let x = id; x !== undefined; x = parent.get(x)) {
+      const fr = byId.get(x).callFrame, name = `${fr.functionName || '(anonymous)'} ${fr.url.split('/').pop().split('?')[0]}`;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      inclusive.set(name, (inclusive.get(name) ?? 0) + n);
+    }
+  }
+  console.log(`browser: profile of frames ${label}, anywhere on the stack:`);
+  for (const [ name, n ] of [ ...inclusive ].sort((a, b) => b[1] - a[1]).slice(0, 70)) console.log(`  ${(100 * n / total).toFixed(1).padStart(5)}%  ${name}`);
 };
 let profiling = null;
 const profileStep = async () => {

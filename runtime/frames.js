@@ -29,6 +29,12 @@ const benchFrames = Number(process.env.PORTH_BENCH ?? 0), benchWarmup = Number(p
 // PORTH_BENCH_AFTER=<selector>: the warm-up counted from the first frame the selector matches (a game's HUD shown once it
 // is in play), as scripts/bench-url.mjs --after counts it in a browser: the two load in different numbers of frames
 const benchAfter = process.env.PORTH_BENCH_AFTER ?? '';
+// PORTH_BENCH_EPOCH=<ms>: Date.now() stays there, as scripts/bench-url.mjs --epoch keeps it in a browser: a game whose
+// world runs from the wall clock (its weather, its season) then plays the same on both sides, whenever each runs
+if (benchFrames > 0 && process.env.PORTH_BENCH_EPOCH) {
+  const epoch = Number(process.env.PORTH_BENCH_EPOCH);
+  Date.now = () => epoch;
+}
 let benchSeen = 0, benchCounting = benchAfter === '';
 const fpsCap = benchFrames > 0 ? '0' : process.env.PORTH_MAX_FPS;
 const displayInterval = () => fpsCap === undefined ? 1000 / maxFps() : Number(fpsCap) > 0 ? 1000 / Number(fpsCap) : 0;

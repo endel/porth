@@ -6,6 +6,9 @@
   // the warm-up counted from the first frame a selector matches (a game's HUD shown once it is in play), not from the
   // page's first frame: a browser and a native build load in different numbers of frames
   const after = params.get('after') ?? '';
+  // Date.now() kept at an epoch (PORTH_BENCH_EPOCH natively): a world run from the wall clock plays the same each run
+  const epoch = Number(params.get('epoch') ?? 0);
+  if (epoch > 0) Date.now = () => epoch;
   let counting = after === '';
   const wall = performance.now.bind(performance), raf = requestAnimationFrame.bind(window);
   let clock = 0, queue = [], scheduled = false, nextHandle = 1, seen = 0, firstFrame = 0, began = 0, done = false;
