@@ -273,6 +273,80 @@ static void program_bounds(void) {
   exe_hi = exe_lo + headers->OptionalHeader.SizeOfImage;
 }
 
+// PORTH_PROFILE_SAMPLES=<file>: the samples as an LLVM text sample profile, what clang's -fprofile-sample-use reads
+// (porth build with PORTH_PGO=<file>): each function's samples by line, counted from the function's first line, from
+// a --symbols build of the same source. Lines in another file than the function's (porf.h's inline helpers) are left
+// out: the format would need them as inlined callsites
+typedef struct { int fn; int offset; unsigned long long count; } line_count;
+static void write_sample_profile(int count) {
+  const char *path = getenv("PORTH_PROFILE_SAMPLES");
+  // the page's process only: workers' processes inherit the variable
+  if (!path || !*path || !sym_from_addr || getenv("PORTH_WORKER")) return;
+  HMODULE dbghelp = GetModuleHandleA("dbghelp.dll");
+  BOOL (WINAPI *line_from_addr)(HANDLE, DWORD64, DWORD *, IMAGEHLP_LINE64 *) = dbghelp ? (void *)GetProcAddress(dbghelp, "SymGetLineFromAddr64") : NULL;
+  if (!line_from_addr) return;
+  enum { CAP = 1 << 20 };
+  line_count *lines = calloc(CAP, sizeof(line_count));
+  // a function's first line and file, by name index
+  int *first_line = calloc(MAX_NAMES, sizeof(int));
+  char (*first_file)[260] = calloc(MAX_NAMES, 260);
+  if (!lines || !first_line || !first_file) return;
+  unsigned long long kept = 0, dropped = 0;
+  for (int i = 0; i < count; i++) {
+    const sample *s = &samples[i];
+    if (s->depth < 1) continue;
+    const DWORD64 at = s->frames[0];
+    if (at < exe_lo || at >= exe_hi) continue;
+    const int fn = name_of(at);
+    if (first_line[fn] == 0) {
+      union { SYMBOL_INFO info; char room[sizeof(SYMBOL_INFO) + 256]; } symbol;
+      memset(&symbol, 0, sizeof(symbol));
+      symbol.info.SizeOfStruct = sizeof(SYMBOL_INFO);
+      symbol.info.MaxNameLen = 255;
+      DWORD64 off = 0;
+      IMAGEHLP_LINE64 start;
+      memset(&start, 0, sizeof(start));
+      start.SizeOfStruct = sizeof(start);
+      DWORD disp = 0;
+      first_line[fn] = -1;
+      if (sym_from_addr(GetCurrentProcess(), at, &off, &symbol.info) && line_from_addr(GetCurrentProcess(), symbol.info.Address, &disp, &start)) {
+        first_line[fn] = (int)start.LineNumber;
+        snprintf(first_file[fn], 260, "%s", start.FileName);
+      }
+    }
+    IMAGEHLP_LINE64 line;
+    memset(&line, 0, sizeof(line));
+    line.SizeOfStruct = sizeof(line);
+    DWORD disp = 0;
+    if (first_line[fn] <= 0 || !line_from_addr(GetCurrentProcess(), at, &disp, &line) || strcmp(line.FileName, first_file[fn]) != 0 || (int)line.LineNumber < first_line[fn]) {
+      dropped++;
+      continue;
+    }
+    const int offset = (int)line.LineNumber - first_line[fn];
+    unsigned h = ((unsigned)fn * 2654435761u ^ (unsigned)offset * 40503u) & (CAP - 1);
+    while (lines[h].count && (lines[h].fn != fn || lines[h].offset != offset)) h = (h + 1) & (CAP - 1);
+    lines[h].fn = fn;
+    lines[h].offset = offset;
+    lines[h].count++;
+    kept++;
+  }
+  FILE *out = fopen(path, "wb");
+  if (!out) return;
+  for (int fn = 0; fn < name_count; fn++) {
+    if (first_line[fn] <= 0) continue;
+    unsigned long long total = 0, head = 0;
+    for (unsigned h = 0; h < CAP; h++) if (lines[h].count && lines[h].fn == fn) {
+      total += lines[h].count;
+      if (lines[h].offset == 0) head = lines[h].count;
+    }
+    if (total == 0) continue;
+    fprintf(out, "%s:%llu:%llu\n", names[fn].name, total, head ? head : 1);
+    for (unsigned h = 0; h < CAP; h++) if (lines[h].count && lines[h].fn == fn) fprintf(out, " %d: %llu\n", lines[h].offset, lines[h].count);
+  }
+  fclose(out);
+  fprintf(stderr, "porth: sample profile %s: %llu samples by line, %llu outside their function's file\n", path, kept, dropped);
+}
+
 static void report(void) {
   stopping = 1;
   WaitForSingleObject(sampler, 2000);
@@ -281,6 +355,8 @@ static void report(void) {
   if (!out) out = stderr;
   load_symbols(out);
   if (!make_names()) return;
+  // before the tables sort the names
+  write_sample_profile(count);
   // PORTH_PROFILE_CALLERS=object_get: who called the functions with that in their name, and for how much of the time.
   // PORTH_PROFILE_CALLERS=icSlow,object_get: who called them through others with the second part in theirs
   static char wanted[100];

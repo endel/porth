@@ -30,6 +30,7 @@ pub fn build(b: *std.Build) void {
     const resources = b.option([]const u8, "resources", "Resource script compiled into a Windows executable: its icon");
     const dawn = b.option([]const u8, "dawn", "Directory of a Dawn build (include/, lib/libwebgpu_dawn.a): links WebGPU");
     const openxr = b.option([]const u8, "openxr", "Directory of Khronos's OpenXR-SDK (include/, src/loader): links WebXR");
+    const pgo = b.option([]const u8, "pgo", "A sample profile (PORTH_PROFILE_SAMPLES) the program's units are compiled with: clang's -fprofile-sample-use");
     const lto = b.option(std.zig.LtoMode, "lto", "Link-time optimization: thin or full (porffor's builtins inlined into the program's units)");
 
     // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
@@ -97,6 +98,8 @@ pub fn build(b: *std.Build) void {
         "-fno-math-errno",
     }) catch @panic("OOM");
     // the program's units only: the C library built as bitcode loses symbols the link then asks for
+    // samples are matched to code by line: the units carry line tables (stripped from a release program at its link)
+    if (pgo) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-sample-use={s}", .{file}), "-gline-tables-only" }) catch @panic("OOM");
     if (lto) |mode| if (mode != .none) c_flags.append(b.allocator, if (mode == .thin) "-flto=thin" else "-flto") catch @panic("OOM");
     // No unwind tables, except where a profile walks stacks by them: PORTH_PROFILE on Windows reads each frame's
     // caller from its function's entry in .pdata, and a function without one sends the walk astray

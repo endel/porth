@@ -1030,6 +1030,8 @@ const link = (units, angle, dawn, openxr) => {
       ...(process.env.PORTH_CPU ? [ `-Dcpu=${process.env.PORTH_CPU}` ] : []),
       // PORTH_LTO=thin (or full): link-time optimization, porffor's builtins inlined across units
       ...(process.env.PORTH_LTO ? [ `-Dlto=${process.env.PORTH_LTO}` ] : []),
+      // PORTH_PGO=<file>: a sample profile written by a --symbols build's PORTH_PROFILE_SAMPLES, compiled into the units
+      ...(process.env.PORTH_PGO ? [ `-Dpgo=${path.resolve(process.env.PORTH_PGO)}` ] : []),
       // PORTH_UNWIND=0: a --symbols build without unwind tables, its code the plain build's (to name where that faults)
       ...(process.env.PORTH_UNWIND ? [ `-Dunwind=${process.env.PORTH_UNWIND === '0' ? 'false' : 'true'}` ] : []),
       ...(options.symbols ? [ '-Dsymbols' ] : []),
