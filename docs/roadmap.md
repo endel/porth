@@ -5,6 +5,32 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
+**Where to pick up (2026-12-03, evening).** **On the same scene and the same GPU, birds runs about 1.7 times faster
+in Edge than as a porth build: Edge's frames 7.7 ms apart (130 fps, 4.5 ms of them its script), porth's 12.3 to 13.8
+ms with the GL thread.** What changed today:
+- **The same scene on both sides:** `--seed <n>` (bench-url) and `PORF_RANDOM_SEED=<n>` (native) draw `Math.random`
+  from one generator (mulberry32), so birds spawns in the same meadow in Edge and natively (`--screenshot` shows
+  Edge's), and native runs of one build spread 0.8 ms instead of 3.5. Compare porth's "script and present" with Edge's
+  frame interval. Recipe: memory `birds-fair-benchmark`; seed 7.
+- **GL on its own thread, built** (`PORTH_GL_THREAD=1`, opt-in; docs/research/gl-thread.md, "Built"): ANGLE off the
+  page's thread; birds 16.1 to 14.2 ms a frame (alternating, unseeded), the triangle, cubes and check pages drawing the
+  same bytes. Not yet the default: run it more widely first.
+- **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
+  `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
+  symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
+  locals written from `Math.*` calls stored as doubles or ints (`hash2`, `noise2` are now plain arithmetic);
+  directly called functions returning only numbers return an f64; the inline cache reading its second word. Each is
+  within the run-to-run spread (3% at most). The second-word change was aimed by a counter of `get_ic`'s outcomes
+  that counted the island's generation at load too, where those sites are hot: count only the measured frames.
+- **A collector crash, found:** about one run in four (varying by build) ends in `porf_gc_scan_body` (silently
+  before: the GL driver replaces porth's crash filter; `PORTH_CRASH_FIRST=1` reports it). A function object was
+  freed while an old ten-key object (shape 4057, made early in the run) still held it; its block now holds a number
+  (15.0), whose upper word the collector follows as the function's env. porffor's branch has the diagnostics
+  (`PORF_GC_NO_MINOR`, `PORF_GC_NURSERY`, a report naming the holder and its keys). Fix it before trusting runs.
+- **What is left is porffor's compiled code**, spread across birds: property reads, calls, boxed values. No single
+  change found today moves birds by more than the noise; the plan's item on type-specialized code generation is the
+  route, weeks of work.
+
 **Two answers to "does birds beat Chrome", both measured 2026-12-03 with the same game settings** (offline,
 `quality=medium&pace=0&renderer=webgl&res=1&tod=0.5`, a fresh save, `Date.now()` frozen, audio running, counted from the
 HUD shown):
