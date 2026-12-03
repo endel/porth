@@ -117,3 +117,13 @@ and little elsewhere.
 - Branch hints (porffor `render.js`, `perf/math-storage` 8c9d1088): a select or `if` whose one side calls a builtin
   or a shared dispatch is marked unlikely with `__builtin_expect`. `pack.put` 743 ms to 656; birds about 3% (12.34
   against 12.68 ms a frame, 4 seeded runs each, faster in 3 of 4 pairs).
+- Profile-guided optimization of the C, from samples (porth f4b8064: `PORTH_PROFILE_SAMPLES` writes a clang sample
+  profile from a --symbols build, `PORTH_PGO` builds with it; zig has no instrumented-PGO runtime): no gain on
+  birds. Script 11.7 to 12.3 ms a frame with it against 11.0 to 12.1 without (seeded, the runs that finished). The
+  profile drops samples in porf.h's inlined helpers and has no call or branch counts, which is most of what PGO
+  uses; instrumented PGO would need an LLVM toolchain beside zig.
+- Frame times beyond the mean (the same alternating runs against Edge): p99 19 ms in porth against 9 in Edge,
+  worst 55 to 62 against 21 to 25 (porth's look like full collections). porth does not win on consistency either.
+- Benchmarks on this machine are shared: other sessions' birds benchmarks (a headless Playwright Edge from
+  scripts/bench/bench.mjs) ran during some of these rounds and doubled porth's frames; scratch quiet.sh now waits for
+  them, but one starting mid-run still spoils it.
