@@ -9,6 +9,18 @@
   // Date.now() kept at an epoch (PORTH_BENCH_EPOCH natively): a world run from the wall clock plays the same each run
   const epoch = Number(params.get('epoch') ?? 0);
   if (epoch > 0) Date.now = () => epoch;
+  // Math.random from a seed (PORF_RANDOM_SEED natively, the same generator: mulberry32): a game that places things at
+  // random places them the same each run, and the same as a native build does
+  const seed = params.get('seed') ?? '';
+  if (seed !== '') {
+    let state = Number(seed) >>> 0;
+    Math.random = () => {
+      let t = state = (state + 0x6D2B79F5) | 0;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
   let counting = after === '';
   const wall = performance.now.bind(performance), raf = requestAnimationFrame.bind(window);
   let clock = 0, queue = [], scheduled = false, nextHandle = 1, seen = 0, firstFrame = 0, began = 0, done = false;

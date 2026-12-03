@@ -8,6 +8,7 @@
 // --cpuprofile 600-1800,7200-8400 profiles the page's main thread over those frames (counted as the warm-up is) and
 // prints each window's functions by their own time;
 // --epoch <ms> keeps Date.now() there (PORTH_BENCH_EPOCH natively);
+// --screenshot <file.png> saves the page once measured; --seed <n> draws Math.random from mulberry32 seeded with n (PORF_RANDOM_SEED=<n> natively, the same numbers);
 // --flag <switch> passes the browser a switch of its own (repeatable): --flag --force_high_performance_gpu draws on a
 // laptop's discrete GPU, as a native build that honours the page's powerPreference does.
 import { spawn, spawnSync } from 'node:child_process';
@@ -43,7 +44,8 @@ const probe = fs.readFileSync(path.join(root, 'examples/bench/probe.js'), 'utf8'
   .replace(`params.get('frames') ?? 600`, `params.get('frames') ?? ${frames}`)
   .replace(`params.get('warmup') ?? 180`, `params.get('warmup') ?? ${warmup}`)
   .replace(`params.get('after') ?? ''`, `params.get('after') ?? ${JSON.stringify(option('after', ''))}`)
-  .replace(`params.get('epoch') ?? 0`, `params.get('epoch') ?? ${Number(option('epoch', 0))}`);
+  .replace(`params.get('epoch') ?? 0`, `params.get('epoch') ?? ${Number(option('epoch', 0))}`)
+  .replace(`params.get('seed') ?? ''`, `params.get('seed') ?? ${JSON.stringify(option('seed', ''))}`);
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'porth-bench-'));
 const child = spawn(browser, [
@@ -147,6 +149,13 @@ while (!result && Date.now() - started < seconds * 1000) {
     const { result: r } = await page('Runtime.evaluate', { expression: 'window.__porthBench ?? null', returnByValue: true });
     result = r.value;
   } catch {}
+}
+// --screenshot <file.png>: the page as the measured frames left it, to see the scene the two sides drew
+if (result && option('screenshot')) {
+  try {
+    const { data } = await page('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(option('screenshot'), Buffer.from(data, 'base64'));
+  } catch (e) { console.error(`no screenshot: ${e.message}`); }
 }
 socket.close();
 stop();

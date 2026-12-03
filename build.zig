@@ -30,6 +30,7 @@ pub fn build(b: *std.Build) void {
     const resources = b.option([]const u8, "resources", "Resource script compiled into a Windows executable: its icon");
     const dawn = b.option([]const u8, "dawn", "Directory of a Dawn build (include/, lib/libwebgpu_dawn.a): links WebGPU");
     const openxr = b.option([]const u8, "openxr", "Directory of Khronos's OpenXR-SDK (include/, src/loader): links WebXR");
+    const lto = b.option(std.zig.LtoMode, "lto", "Link-time optimization: thin or full (porffor's builtins inlined into the program's units)");
 
     // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
     const ios = os == .ios;
@@ -95,9 +96,12 @@ pub fn build(b: *std.Build) void {
         // nothing reads errno after a math call: without it sqrt is an instruction, not a call into the C library
         "-fno-math-errno",
     }) catch @panic("OOM");
+    // the program's units only: the C library built as bitcode loses symbols the link then asks for
+    if (lto) |mode| if (mode != .none) c_flags.append(b.allocator, if (mode == .thin) "-flto=thin" else "-flto") catch @panic("OOM");
     // No unwind tables, except where a profile walks stacks by them: PORTH_PROFILE on Windows reads each frame's
     // caller from its function's entry in .pdata, and a function without one sends the walk astray
-    if (symbols and os == .windows) {
+    // -Dunwind=false keeps a symbols build's code the plain build's, to name where that one faults
+    if (b.option(bool, "unwind", "Unwind tables (default: with symbols on Windows)") orelse (symbols and os == .windows)) {
         c_flags.appendSlice(b.allocator, &.{"-fasynchronous-unwind-tables"}) catch @panic("OOM");
     } else {
         c_flags.appendSlice(b.allocator, &.{ "-fno-unwind-tables", "-fno-asynchronous-unwind-tables" }) catch @panic("OOM");

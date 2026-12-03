@@ -1026,6 +1026,12 @@ const link = (units, angle, dawn, openxr) => {
       ...(triple === triples[hostOs] && hostOs !== 'windows' ? [] : [ `-Dtarget=${triple}` ]),
       `-Droot=${root}`, `-Dname=${name}`, `-Dunits=${units}`, `-Dunit-list=${unitList}`,
       ...(options.release ? [ '-Drelease' ] : []),
+      // PORTH_CPU=x86_64_v2: the CPU the program may assume, past the target's baseline (zig's -Dcpu)
+      ...(process.env.PORTH_CPU ? [ `-Dcpu=${process.env.PORTH_CPU}` ] : []),
+      // PORTH_LTO=thin (or full): link-time optimization, porffor's builtins inlined across units
+      ...(process.env.PORTH_LTO ? [ `-Dlto=${process.env.PORTH_LTO}` ] : []),
+      // PORTH_UNWIND=0: a --symbols build without unwind tables, its code the plain build's (to name where that faults)
+      ...(process.env.PORTH_UNWIND ? [ `-Dunwind=${process.env.PORTH_UNWIND === '0' ? 'false' : 'true'}` ] : []),
       ...(options.symbols ? [ '-Dsymbols' ] : []),
       ...(angle ? [ `-Dangle=${angle}` ] : []),
       ...(options.wasm ? [ '-Dwasm' ] : []),

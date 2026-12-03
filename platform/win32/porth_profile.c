@@ -384,9 +384,18 @@ static void bench_unthrottled(void) {
   if (set) set(GetCurrentProcess(), 4, &state, sizeof(state));
 }
 
+// PORTH_CRASH_FIRST=1: a fault reported where it happens, before the faulting code's own handlers run, and whatever
+// unhandled-exception filter a library put in porth's place (a crash that otherwise ends the program silently)
+static LONG WINAPI first_fault(EXCEPTION_POINTERS *info) {
+  const DWORD code = info->ExceptionRecord->ExceptionCode;
+  if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_ILLEGAL_INSTRUCTION) return crashed(info);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
 __attribute__((constructor)) static void start(void) {
   main_id = GetCurrentThreadId();
   SetUnhandledExceptionFilter(crashed);
+  if (getenv("PORTH_CRASH_FIRST")) AddVectoredExceptionHandler(0, first_fault);
   const char *bench = getenv("PORTH_BENCH");
   if (bench && *bench) bench_unthrottled();
   destination = getenv("PORTH_PROFILE");

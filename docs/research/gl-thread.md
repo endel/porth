@@ -1,8 +1,34 @@
 # GL off the main thread
 
-A plan, written 2026-12-03 from birds' profiles and porth's GL layer; nothing of it is built. For the roadmap's speed
+Planned and built 2026-12-03 (steps 1 to 3 below, opt-in with `PORTH_GL_THREAD=1`; see "Built"). For the roadmap's speed
 work: on the fair benchmark (same RTX 3070, birds' settings pinned, docs/roadmap.md) birds runs about 2 times faster
 in Edge, and one part of that is GL.
+
+## Built (2026-12-03)
+
+`PORTH_GL_THREAD=1` runs it; without it nothing changes (`porth_gl` holds the driver's functions as before).
+
+- `platform/porth_glq.c`: the ring (16 MB; a copy over 1 MB in an allocation of its own), the GL thread (spins
+  briefly, then sleeps on a semaphore the page's thread signals only when it sees it sleeping), waits, and the frame
+  pacing (`PORTH_GL_FRAMES`, default 1: the page's thread runs at most one present ahead).
+- `platform/porth_glq_stubs.h`, written by `scripts/gen-gl-loader.js`: a stub per entry point. 108 queue their values;
+  55 copy the memory they read (uniforms, buffer and texture uploads with the size from the tracked unpack state,
+  deletes, draw buffers, clears, invalidates); 83 wait for the GL thread (every get, create, gen, is, `GetError`,
+  `Finish`, `ReadPixels`, shader sources). The unpack state `glGetIntegerv` answers from the queue; on the GL thread
+  a stub calls the driver directly.
+- porth.c: the frame end (canvas blit, overlay draw, `SDL_GL_SwapWindow`) and the overlay upload (a copy of the part
+  painted) each one command; swap interval and `PORTH_DUMP`'s compose run there and wait.
+- `PORTH_GL_THREAD_STATS=1` prints, every 600 frames, how long the page's thread waited and on which calls. birds in
+  flight waits on none (`GenBuffers`, `GenVertexArrays`, uniform lookups at load only).
+
+Checked: the triangle and cubes examples and the HTML and DOM-change check pages draw the same bytes with and without
+it (`PORTH_BENCH=5000 PORTH_BENCH_WARMUP=0 PORTH_BENCH_START=5000`, frames 60, 120, 400, 777); minecraft (random
+worlds) and birds draw correctly.
+
+Measured, birds on the fair benchmark, alternating on one build, 4 runs each: script and present 16.1 ms a frame
+without, 14.2 with (present on the page's thread 0.9 to 0.25 ms, ANGLE gone from its profile), and the spread between
+runs much smaller. Not yet: IDs handed out without waiting (step 4: no wait is left in birds' frames to save),
+`PORTH_GL_SYNC` (without `PORTH_GL_THREAD` is the same), XR (keeps GL on the main thread: don't set it with XR).
 
 ## Why
 
