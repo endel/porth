@@ -483,6 +483,19 @@ class container : public litehtml::document_container {
     for (; i < map.size(); i++) mix(map[i]);
     return hash;
   }
+  // a shadow named by its caller (text: its string and font), with what the blur makes of it
+  static uint64_t named_shadow_key(uint64_t named, int w, int h, float k, float sigma, const litehtml::web_color &col, float a) {
+    uint64_t hash = named ^ 0x9e3779b97f4a7c15ull;
+    const auto mix = [&](uint64_t v) { hash = (hash ^ v) * 0x100000001b3ull; hash ^= hash >> 29; };
+    uint32_t kb, sb, ab;
+    std::memcpy(&kb, &k, 4);
+    std::memcpy(&sb, &sigma, 4);
+    std::memcpy(&ab, &a, 4);
+    mix((uint64_t)w << 32 | (uint32_t)h);
+    mix((uint64_t)kb << 32 | sb);
+    mix((uint64_t)ab << 32 | (uint32_t)col.red << 16 | (uint32_t)col.green << 8 | col.blue);
+    return hash;
+  }
   static void keep_shadow(uint64_t key, plutovg_surface_t *s, size_t bytes) {
     static const size_t budget = (size_t)32 << 20;
     auto &kept = kept_shadows();
@@ -502,7 +515,8 @@ class container : public litehtml::document_container {
   // add_shape adds the shape, in page coordinates, to a canvas's path; bounds is around it. The blur is made at the
   // canvas's own scale, in a surface of its own, and drawn as an image
   template <typename Shape>
-  void paint_blurred(plutovg_canvas_t *c, const litehtml::position &bounds, float blur, const litehtml::web_color &col, plutovg_fill_rule_t rule, Shape add_shape) {
+  // named: a caller that can name its shape by what it is drawn from (0 if not) has it found without drawing it
+  void paint_blurred(plutovg_canvas_t *c, const litehtml::position &bounds, float blur, const litehtml::web_color &col, plutovg_fill_rule_t rule, Shape add_shape, uint64_t named = 0) {
     plutovg_matrix_t m;
     plutovg_canvas_get_matrix(c, &m);
     const float k = std::max(0.01f, std::sqrt(std::fabs(m.a * m.d - m.b * m.c))), sigma = blur / 2 * k;
@@ -518,6 +532,17 @@ class container : public litehtml::document_container {
     const int pad = (int)std::ceil(sigma * 3) + 1;
     const int w = (int)std::ceil((float)bounds.width * k) + 2 * pad, h = (int)std::ceil((float)bounds.height * k) + 2 * pad;
     if (w <= 0 || h <= 0 || (int64_t)w * h > 16 * 1024 * 1024) return;
+    const float a = col.alpha / 255.f * alpha;
+    if (named) {
+      const uint64_t key = named_shadow_key(named, w, h, k, sigma, col, a);
+      const auto found = kept_shadows().find(key);
+      if (found != kept_shadows().end()) {
+        found->second.used = ++kept_shadow_clock;
+        draw_shadow(c, found->second.surface, bounds, k, pad, w, h);
+        return;
+      }
+      named = key;
+    }
     plutovg_surface_t *s = plutovg_surface_create(w, h);
     if (!s) return;
     plutovg_canvas_t *t = plutovg_canvas_create(s);
@@ -535,8 +560,7 @@ class container : public litehtml::document_container {
     const int stride = plutovg_surface_get_stride(s);
     std::vector<uint8_t> map((size_t)w * h);
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) map[(size_t)y * w + x] = (uint8_t)(*(uint32_t *)(data + (size_t)y * stride + x * 4) >> 24);
-    const float a = col.alpha / 255.f * alpha;
-    const uint64_t key = shadow_key(map, w, h, sigma, col, a);
+    const uint64_t key = named ? named : shadow_key(map, w, h, sigma, col, a);
     const auto found = kept_shadows().find(key);
     if (found != kept_shadows().end()) {
       // made before: drawn as it was
@@ -554,6 +578,11 @@ class container : public litehtml::document_container {
       }
       keep_shadow(key, s, (size_t)stride * h);
     }
+    draw_shadow(c, s, bounds, k, pad, w, h);
+    plutovg_surface_destroy(s);
+  }
+  // a shadow's surface (made at the canvas's scale k, padded) drawn around bounds
+  static void draw_shadow(plutovg_canvas_t *c, plutovg_surface_t *s, const litehtml::position &bounds, float k, int pad, int w, int h) {
     plutovg_matrix_t tm;
     plutovg_matrix_init_translate(&tm, (float)bounds.x, (float)bounds.y);
     plutovg_matrix_scale(&tm, 1 / k, 1 / k);
@@ -562,7 +591,6 @@ class container : public litehtml::document_container {
     plutovg_canvas_new_path(c);
     plutovg_canvas_rect(c, (float)bounds.x - pad / k, (float)bounds.y - pad / k, w / k, h / k);
     plutovg_canvas_fill(c);
-    plutovg_surface_destroy(s);
   }
 
   // a rounded rectangle added to the current path
@@ -813,6 +841,21 @@ class container : public litehtml::document_container {
     return at - x;
   }
 
+  // a text shadow's shape, named by what draws it: the string, the face (kept for the program's life) at its size and
+  // spacing. Where the text sits in its shadow's surface is fixed by the bounds draw_text gives, whatever its place
+  static uint64_t text_name(const html_font *f, const char *text) {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    const auto mix = [&](uint64_t v) { hash = (hash ^ v) * 0x100000001b3ull; hash ^= hash >> 29; };
+    mix((uint64_t)(uintptr_t)f->face);
+    uint32_t sb, pb;
+    std::memcpy(&sb, &f->size, 4);
+    std::memcpy(&pb, &f->spacing, 4);
+    mix((uint64_t)sb << 32 | pb);
+    for (const char *p = text; *p; p++) mix((uint8_t)*p);
+    mix(0xff);
+    return hash | 1;
+  }
+
   void draw_text(litehtml::uint_ptr, const char *text, litehtml::uint_ptr font, litehtml::web_color col, const litehtml::position &pos, const litehtml::clipping *clip) override {
     auto *f = (html_font *)font;
     if (!f || !f->face) return;
@@ -827,7 +870,7 @@ class container : public litehtml::document_container {
       if (tint.alpha == 0) continue;
       const float x = pos.x + shadow->x, y = baseline + shadow->y, reach = f->size;
       const litehtml::position bounds(x - reach, pos.y + shadow->y - reach, pos.width + 2 * reach, f->ascent + f->descent + 2 * reach);
-      paint_blurred(c, bounds, shadow->blur, tint, PLUTOVG_FILL_RULE_NON_ZERO, [&](plutovg_canvas_t *t) { add_text(t, f, text, x, y); });
+      paint_blurred(c, bounds, shadow->blur, tint, PLUTOVG_FILL_RULE_NON_ZERO, [&](plutovg_canvas_t *t) { add_text(t, f, text, x, y); }, text_name(f, text));
     }
     color(c, col);
     plutovg_canvas_new_path(c);

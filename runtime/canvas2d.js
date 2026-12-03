@@ -56,16 +56,15 @@ const setPatternKept = (id, pixels, w, h, key) => {
   Porffor.c`porth_canvas_pattern_kept((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), NUM(key));`;
 };
 // pixels that never change (an image's, a bitmap's, a pattern's copy) get a key once, which porth_canvas.c keeps
-// their converted surface by; never reused, so a buffer freed and another at its address can't share one
-const pixelKeys = new WeakMap();
+// their converted surface by; never reused, so a buffer freed and another at its address can't share one. Kept on
+// what holds the pixels, with them (an <img> given another src has other pixels, and another key)
 let nextPixelKey = 1;
-const pixelKey = pixels => {
-  let key = pixelKeys.get(pixels);
-  if (key === undefined) {
-    key = nextPixelKey++;
-    pixelKeys.set(pixels, key);
+const pixelKey = (owner, pixels) => {
+  if (owner._keyedPixels !== pixels) {
+    owner._keyedPixels = pixels;
+    owner._pixelKey = nextPixelKey++;
   }
-  return key;
+  return owner._pixelKey;
 };
 const selectFont = (id, family, size, bold, italic) => {
   let out = 0;
@@ -374,7 +373,7 @@ class CanvasRenderingContext2D {
   }
   _paint(id, style) {
     if (style instanceof CanvasGradient) setGradient(id, style._radial ? 1 : 0, style._geometry, style._pack(), style._stops.length);
-    else if (style instanceof CanvasPattern) setPatternKept(id, style._pixels, style._width, style._height, pixelKey(style._pixels));
+    else if (style instanceof CanvasPattern) setPatternKept(id, style._pixels, style._width, style._height, pixelKey(style, style._pixels));
     else {
       const color = parseColor(style);
       op(id, COLOR, color[0], color[1], color[2], color[3], 0, 0);
@@ -560,7 +559,7 @@ class CanvasRenderingContext2D {
     const pixels = sourcePixels(source);
     if (pixels === null || !w || !h) return;
     // an image's or a bitmap's pixels never change: converted once
-    if (source.naturalWidth > 0 || source instanceof globalThis.ImageBitmap) drawPixelsKept(this._draw(), pixels, w, h, pixelKey(pixels), box());
+    if (source.naturalWidth > 0 || source instanceof globalThis.ImageBitmap) drawPixelsKept(this._draw(), pixels, w, h, pixelKey(source, pixels), box());
       else drawPixels(this._draw(), pixels, w, h, box());
   }
   createPattern(source) {
