@@ -11,6 +11,7 @@
 #include <SDL3/SDL_timer.h>
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -398,6 +399,45 @@ class container : public litehtml::document_container {
   litehtml::position area;
   // whether a box, grown by margin (its shadows, its glyphs' overhang), is drawn where the transforms put it wholly
   // outside the area painted
+  // a canvas's square painted in parts (repaint_canvases keeps what is under a canvas and what is over it, to draw only
+  // the canvas each time it changes): the canvas, the part painted (1 under, 2 over), whether its draw was reached,
+  // whether another canvas is drawn there (then nothing is kept), and its draw as it was made, to make it again alone
+  int split_canvas = 0, split_part = 0;
+  bool split_passed = false, split_other = false;
+  struct canvas_draw {
+    plutovg_matrix_t matrix;
+    std::vector<std::pair<litehtml::position, litehtml::border_radiuses>> clips;
+    litehtml::background_layer layer;
+    float bx = 0, by = 0, bw = 0, bh = 0, alpha = 1;
+    int iw = 0, ih = 0;
+    bool tiled = false, drawn = false;
+  } split_draw;
+  // whether a draw is left out of the part being painted: under, what comes after the canvas; over, what comes before
+  bool split_skip() const { return split_part == 1 ? split_passed : split_part == 2 && !split_passed; }
+  // the canvas's draw made again, its pixels as they are now
+  void replay_canvas(plutovg_surface_t *px) {
+    const canvas_draw &d = split_draw;
+    plutovg_canvas_t *c = main;
+    plutovg_canvas_save(c);
+    plutovg_canvas_set_matrix(c, &d.matrix);
+    for (const auto &[pos, radius] : d.clips) {
+      rounded(c, pos, radius);
+      plutovg_canvas_clip(c);
+    }
+    clip_layer(c, d.layer);
+    plutovg_matrix_t m;
+    plutovg_matrix_init_translate(&m, d.bx, d.by);
+    plutovg_matrix_scale(&m, d.bw / d.iw, d.bh / d.ih);
+    plutovg_canvas_set_texture(c, px, d.tiled ? PLUTOVG_TEXTURE_TYPE_TILED : PLUTOVG_TEXTURE_TYPE_PLAIN, d.alpha, &m);
+    plutovg_canvas_new_path(c);
+    const litehtml::background_layer &layer = d.layer;
+    if (d.tiled) plutovg_canvas_rect(c, layer.clip_box.x, layer.clip_box.y, layer.clip_box.width, layer.clip_box.height);
+      else plutovg_canvas_rect(c, std::max<float>(d.bx, layer.origin_box.x), std::max<float>(d.by, layer.origin_box.y),
+        std::min<float>(d.bx + d.bw, layer.origin_box.x + layer.origin_box.width) - std::max<float>(d.bx, layer.origin_box.x),
+        std::min<float>(d.by + d.bh, layer.origin_box.y + layer.origin_box.height) - std::max<float>(d.by, layer.origin_box.y));
+    plutovg_canvas_fill(c);
+    plutovg_canvas_restore(c);
+  }
   bool outside(const litehtml::position &p, float margin) const {
     if (area_all) return false;
     const litehtml::position b = transformed(litehtml::position(p.x - margin, p.y - margin, p.width + 2 * margin, p.height + 2 * margin));
@@ -872,7 +912,7 @@ class container : public litehtml::document_container {
 
   void draw_text(litehtml::uint_ptr, const char *text, litehtml::uint_ptr font, litehtml::web_color col, const litehtml::position &pos, const litehtml::clipping *clip) override {
     auto *f = (html_font *)font;
-    if (!f || !f->face) return;
+    if (!f || !f->face || split_skip()) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     if (!area_all) {
@@ -988,6 +1028,9 @@ class container : public litehtml::document_container {
     if (url.empty() || layer.origin_box.width.value() <= 0 || layer.origin_box.height.value() <= 0) return;
     if (outside(layer.clip_box, 1)) return;
     html_image *img = image(url);
+    const bool split_target = split_part != 0 && img->canvas != 0 && img->canvas == split_canvas;
+    if (split_part != 0 && img->canvas != 0 && !split_target) split_other = true;
+    if (!split_target && split_skip()) return;
     // the window's canvas: what was painted there before it, cleared to show it (it is under the overlay)
     if (img->window) {
       plutovg_canvas_t *c = cv();
@@ -1024,9 +1067,25 @@ class container : public litehtml::document_container {
     }
     plutovg_surface_t *px = pixels(img, (int)std::ceil(bw * scale), (int)std::ceil(bh * scale));
     if (img->canvas && recording) canvas_rects.emplace_back(img->canvas, transformed(layer.origin_box));
-    if (!px) return;
     plutovg_canvas_t *c = cv();
-    if (!c) return;
+    // the canvas whose square is painted in parts: drawn in neither, its draw noted in the part under it
+    if (split_target) {
+      if (split_part == 1 && !split_passed) {
+        canvas_draw &d = split_draw;
+        d.drawn = px && c;
+        plutovg_canvas_get_matrix(main, &d.matrix);
+        d.clips.clear();
+        litehtml::clipping::apply(clip, [&d](const litehtml::position &pos, const litehtml::border_radiuses &radius) { d.clips.emplace_back(pos, radius); });
+        d.layer = layer;
+        d.bx = bx, d.by = by, d.bw = bw, d.bh = bh, d.alpha = alpha;
+        d.iw = px ? plutovg_surface_get_width(px) : 0;
+        d.ih = px ? plutovg_surface_get_height(px) : 0;
+        d.tiled = layer.repeat != litehtml::background_repeat_no_repeat;
+      }
+      split_passed = true;
+      return;
+    }
+    if (!px || !c) return;
     plutovg_canvas_save(c);
     apply_clip(c, clip);
     clip_layer(c, layer);
@@ -1078,7 +1137,7 @@ class container : public litehtml::document_container {
 
   void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position &pos, const litehtml::web_color &color, const litehtml::clipping *clip) override {
     auto *img = (html_image *)id;
-    if (!img || pos.width.value() <= 0 || pos.height.value() <= 0 || outside(pos, 1)) return;
+    if (!img || pos.width.value() <= 0 || pos.height.value() <= 0 || split_skip() || outside(pos, 1)) return;
     // currentColor is the element's colour: parsed again when that changes, and rasterized again
     const uint32_t rgb = ((uint32_t)color.red << 16) | ((uint32_t)color.green << 8) | color.blue;
     if (!img->source.empty() && img->styled.empty() && rgb != img->color) {
@@ -1110,7 +1169,7 @@ class container : public litehtml::document_container {
   // --- backgrounds
 
   void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::web_color &col, const litehtml::clipping *clip) override {
-    if (col.alpha == 0 || outside(layer.clip_box, 1)) return;
+    if (col.alpha == 0 || split_skip() || outside(layer.clip_box, 1)) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     plutovg_canvas_save(c);
@@ -1136,7 +1195,7 @@ class container : public litehtml::document_container {
   }
 
   void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::background_layer::linear_gradient &g, const litehtml::clipping *clip) override {
-    if (outside(layer.clip_box, 1)) return;
+    if (split_skip() || outside(layer.clip_box, 1)) return;
     auto s = stops(g);
     if (s.empty()) return;
     plutovg_canvas_t *c = cv();
@@ -1151,7 +1210,7 @@ class container : public litehtml::document_container {
   }
 
   void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::background_layer::radial_gradient &g, const litehtml::clipping *clip) override {
-    if (outside(layer.clip_box, 1)) return;
+    if (split_skip() || outside(layer.clip_box, 1)) return;
     auto s = stops(g);
     if (s.empty() || g.radius.x <= 0 || g.radius.y <= 0) return;
     plutovg_canvas_t *c = cv();
@@ -1172,7 +1231,7 @@ class container : public litehtml::document_container {
 
   // plutovg has no conic gradient: the colours' mean stands in
   void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer &layer, const litehtml::background_layer::conic_gradient &g, const litehtml::clipping *clip) override {
-    if (outside(layer.clip_box, 1)) return;
+    if (split_skip() || outside(layer.clip_box, 1)) return;
     if (g.color_points.empty()) return;
     float r = 0, gr = 0, b = 0, a = 0;
     for (const auto &p : g.color_points) {
@@ -1191,7 +1250,7 @@ class container : public litehtml::document_container {
   void draw_borders(litehtml::uint_ptr, const litehtml::borders &bd, const litehtml::position &p, bool, const litehtml::clipping *clip) override {
     auto width = [](const litehtml::border &b) -> float { return b.style > litehtml::border_style_hidden && b.color.alpha > 0 ? (float)b.width : 0.f; };
     const float t = width(bd.top), r = width(bd.right), b = width(bd.bottom), l = width(bd.left);
-    if ((t <= 0 && r <= 0 && b <= 0 && l <= 0) || outside(p, 1)) return;
+    if ((t <= 0 && r <= 0 && b <= 0 && l <= 0) || split_skip() || outside(p, 1)) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     plutovg_canvas_save(c);
@@ -1247,7 +1306,7 @@ class container : public litehtml::document_container {
 
   // a shadow, blurred as a browser blurs one (paint_blurred): outside the box for an outer one, inside for inset
   void draw_box_shadow(litehtml::uint_ptr, const litehtml::position &box, const litehtml::border_radiuses &radius, const litehtml::shadow_paint &s, const litehtml::clipping *clip) override {
-    if (s.color.alpha == 0 || outside(box, std::fabs((float)s.x) + std::fabs((float)s.y) + std::fabs((float)s.spread) + 2 * (float)s.blur + 2)) return;
+    if (s.color.alpha == 0 || split_skip() || outside(box, std::fabs((float)s.x) + std::fabs((float)s.y) + std::fabs((float)s.spread) + 2 * (float)s.blur + 2)) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     plutovg_canvas_save(c);
@@ -1308,7 +1367,7 @@ class container : public litehtml::document_container {
   // --- markers and controls
 
   void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker &m, const litehtml::clipping *clip) override {
-    if (outside(m.pos, 2)) return;
+    if (split_skip() || outside(m.pos, 2)) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     plutovg_canvas_save(c);
@@ -1331,6 +1390,7 @@ class container : public litehtml::document_container {
   }
 
   void stroke_marker(const litehtml::position &pos, const litehtml::web_color &col, const litehtml::clipping *clip, bool check) {
+    if (split_skip()) return;
     plutovg_canvas_t *c = cv();
     if (!c) return;
     plutovg_canvas_save(c);
@@ -2909,9 +2969,26 @@ void recollect() {
 
 // after litehtml computed some elements' styles again (:hover), which drops what porth set on them: the boxes collected
 // again, and the page laid out
+// each canvas's square as it is under the canvas and over it (repaint_canvases, below), while the page there stays as it is
+struct canvas_cache {
+  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  std::vector<uint32_t> under, over;
+  container::canvas_draw draw;
+  bool kept = false;
+};
+std::unordered_map<int, canvas_cache> canvas_caches;
+
+// the page changed in these device pixels (or all, with no arguments): what was kept there is not
+void forget_canvases(int x0 = INT_MIN, int y0 = INT_MIN, int x1 = INT_MAX, int y1 = INT_MAX) {
+  for (auto &[id, cache] : canvas_caches) {
+    if (cache.kept && cache.x0 < x1 && x0 < cache.x1 && cache.y0 < y1 && y0 < cache.y1) cache.kept = false;
+  }
+}
+
 void restyle() {
   if (!doc || !doc->root()) return;
   repaint_all = true;
+  forget_canvases();
   recollect();
   layout();
 }
@@ -3497,6 +3574,7 @@ int porth_html_render(const char *html, double width, double height, double scal
   page->height = (float)height;
   page->scale = (float)scale;
   forget_changes();
+  forget_canvases();
   const bool fresh = !doc || last_html != html;
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
   const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
@@ -3627,7 +3705,10 @@ int porth_html_update(double width, double height, double scale, const int *canv
     // the canvases drawn on since, where they are, as a partial paint of animations does
     if (count > 0) repaint_canvases(canvases, count);
     if (paint_check) check_whole("changes");
-  } else visible = paint();
+  } else {
+    forget_canvases();
+    visible = paint();
+  }
   forget_changes();
   if (debug) {
     // the parts' parsing, since the last update, with the collecting after it
@@ -3770,6 +3851,7 @@ bool paint_moved() {
   plutovg_canvas_restore(page->main);
   page->recording = true;
   mark_dirty(x0, y0, x1, y1);
+  forget_canvases(x0, y0, x1, y1);
   return true;
 }
 
@@ -3938,6 +4020,7 @@ bool paint_changed() {
   plutovg_canvas_restore(page->main);
   page->recording = true;
   mark_dirty(x0, y0, x1, y1);
+  forget_canvases(x0, y0, x1, y1);
   if (debug) {
     // PORTH_DEBUG: what painting a change alone costs, once a second
     static uint64_t last = 0, spent = 0, times = 0, area = 0;
@@ -3961,13 +4044,86 @@ int porth_html_repaint(const int *canvases, int count) {
   // whole after each partial paint too, and says where the two differ
   static const bool whole = getenv("PORTH_REPAINT_WHOLE") != nullptr, check = getenv("PORTH_REPAINT_CHECK") != nullptr;
   const bool partial = !whole && paint_moved();
-  if (!partial) visible = paint();
+  if (!partial) {
+    forget_canvases();
+    visible = paint();
+  }
   // a whole paint draws the canvases as they are; a partial one, where they are, if they were drawn on
   else if (count > 0) repaint_canvases(canvases, count);
   if (partial && check) check_whole("animations");
   motion_changed.clear();
   repaint_all = false;
   return visible ? 1 : 0;
+}
+
+// --- each canvas's square as it is under the canvas and over it, kept while the page there stays as it is: a canvas
+// drawn on each frame (birds' minimap) is then its pixels between the two, not the page painted again around it
+
+// the square of a canvas painted with only the part under it (1) or over it (2), into its rows of pixels
+bool paint_part(int id, int part, int x0, int y0, int x1, int y1, std::vector<uint32_t> &out) {
+  const float s = page->scale;
+  const int stride = plutovg_surface_get_stride(page->surface);
+  unsigned char *data = plutovg_surface_get_data(page->surface);
+  for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
+  plutovg_canvas_save(page->main);
+  plutovg_canvas_new_path(page->main);
+  plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
+  plutovg_canvas_clip(page->main);
+  page->reset_opacity();
+  page->reset_transforms();
+  const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
+  page->area_all = false;
+  page->area = litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
+  page->split_canvas = id;
+  page->split_part = part;
+  page->split_passed = page->split_other = false;
+  doc->draw((litehtml::uint_ptr)page->main, 0, 0, &drawn);
+  page->split_part = 0;
+  page->area_all = true;
+  plutovg_canvas_restore(page->main);
+  const int w = x1 - x0;
+  out.resize((size_t)w * (y1 - y0));
+  for (int y = y0; y < y1; y++) std::memcpy(&out[(size_t)(y - y0) * w], data + (size_t)y * stride + (size_t)x0 * 4, (size_t)w * 4);
+  return page->split_passed && !page->split_other;
+}
+
+// a canvas's square from what is kept: under it, the canvas drawn again with its pixels now, over it
+void compose_canvas(const canvas_cache &cache, plutovg_surface_t *px) {
+  const int stride = plutovg_surface_get_stride(page->surface), w = cache.x1 - cache.x0;
+  unsigned char *data = plutovg_surface_get_data(page->surface);
+  for (int y = cache.y0; y < cache.y1; y++) std::memcpy(data + (size_t)y * stride + (size_t)cache.x0 * 4, &cache.under[(size_t)(y - cache.y0) * w], (size_t)w * 4);
+  if (cache.draw.drawn && px) {
+    const float s = page->scale;
+    plutovg_canvas_save(page->main);
+    plutovg_canvas_new_path(page->main);
+    plutovg_canvas_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, (cache.y1 - cache.y0) / s);
+    plutovg_canvas_clip(page->main);
+    page->split_draw = cache.draw;
+    page->replay_canvas(px);
+    plutovg_canvas_restore(page->main);
+  }
+  // premultiplied: over + under * (1 - over's alpha), in plutovg's arithmetic (its BYTE_MUL). Within a rounding step of
+  // drawing what is over the canvas onto it, which composes each element in turn
+  const auto byte_mul = [](uint32_t x, uint32_t a) {
+    uint32_t lo = (x & 0xff00ff) * a;
+    lo = ((lo + ((lo >> 8) & 0xff00ff) + 0x800080) >> 8) & 0xff00ff;
+    uint32_t hi = ((x >> 8) & 0xff00ff) * a;
+    hi = (hi + ((hi >> 8) & 0xff00ff) + 0x800080) & 0xff00ff00;
+    return hi | lo;
+  };
+  for (int y = cache.y0; y < cache.y1; y++) {
+    uint32_t *row = (uint32_t *)(data + (size_t)y * stride) + cache.x0;
+    const uint32_t *top = &cache.over[(size_t)(y - cache.y0) * w];
+    for (int x = 0; x < w; x++) {
+      const uint32_t o = top[x], a = o >> 24;
+      if (a == 0) continue;
+      if (a == 255) {
+        row[x] = o;
+        continue;
+      }
+      row[x] = o + byte_mul(row[x], 255 - a);
+    }
+  }
 }
 
 int repaint_canvases(const int *canvases, int count) {
@@ -3989,19 +4145,35 @@ int repaint_canvases(const int *canvases, int count) {
     const int x0 = std::max(0, (int)std::floor(rx * s)), y0 = std::max(0, (int)std::floor(ry * s));
     const int x1 = std::min(sw, (int)std::ceil((rx + rw) * s)), y1 = std::min(sh, (int)std::ceil((ry + rh) * s));
     if (x1 <= x0 || y1 <= y0) continue;
-    for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
-    plutovg_canvas_save(page->main);
-    plutovg_canvas_new_path(page->main);
-    plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-    plutovg_canvas_clip(page->main);
-    page->reset_opacity();
-    page->reset_transforms();
-    const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
-    page->area_all = false;
-    page->area = litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-    doc->draw((litehtml::uint_ptr)page->main, 0, 0, &drawn);
-    page->area_all = true;
-    plutovg_canvas_restore(page->main);
+    // PORTH_CANVAS_WHOLE=1 paints the square again each time, as before
+    static const bool whole = getenv("PORTH_CANVAS_WHOLE") != nullptr;
+    plutovg_surface_t *px = porth_canvas_surface(id);
+    canvas_cache &cache = canvas_caches[id];
+    const bool fits = cache.kept && cache.x0 == x0 && cache.y0 == y0 && cache.x1 == x1 && cache.y1 == y1 &&
+      (!cache.draw.drawn || (px && plutovg_surface_get_width(px) == cache.draw.iw && plutovg_surface_get_height(px) == cache.draw.ih));
+    if (!fits && !whole) {
+      // what is under it and what is over it, painted once: kept unless another canvas is drawn there too
+      cache.x0 = x0, cache.y0 = y0, cache.x1 = x1, cache.y1 = y1;
+      cache.kept = paint_part(id, 1, x0, y0, x1, y1, cache.under);
+      cache.draw = page->split_draw;
+      cache.kept = paint_part(id, 2, x0, y0, x1, y1, cache.over) && cache.kept;
+    }
+    if (cache.kept && !whole) compose_canvas(cache, px);
+    else {
+      for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
+      plutovg_canvas_save(page->main);
+      plutovg_canvas_new_path(page->main);
+      plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
+      plutovg_canvas_clip(page->main);
+      page->reset_opacity();
+      page->reset_transforms();
+      const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
+      page->area_all = false;
+      page->area = litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
+      doc->draw((litehtml::uint_ptr)page->main, 0, 0, &drawn);
+      page->area_all = true;
+      plutovg_canvas_restore(page->main);
+    }
     mark_dirty(x0, y0, x1, y1);
     any = true;
     if (debug) {

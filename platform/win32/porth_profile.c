@@ -224,10 +224,13 @@ static int name_of(DWORD64 address) {
   return index;
 }
 
+// PORTH_PROFILE_TOP=200: how many functions each list shows (45), down to a thousandth of the time
 static void table(FILE *out, const char *title, int (*order)(const void *, const void *), size_t field, unsigned long long total) {
   qsort(names, name_count, sizeof(entry), order);
   fprintf(out, "\n%s\n", title);
-  for (int i = 0; i < name_count && i < 45; i++) {
+  const char *top_text = getenv("PORTH_PROFILE_TOP");
+  const int top = top_text && atoi(top_text) > 0 ? atoi(top_text) : 45;
+  for (int i = 0; i < name_count && i < top; i++) {
     const unsigned long long cycles = *(unsigned long long *)((char *)&names[i] + field);
     if (cycles * 1000 < total) break;
     fprintf(out, "  %5.1f%%  %s\n", 100.0 * cycles / total, names[i].name);
