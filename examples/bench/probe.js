@@ -3,6 +3,10 @@
 (() => {
   const params = new URLSearchParams(location.search);
   const frames = Number(params.get('frames') ?? 600), warmup = Number(params.get('warmup') ?? 180);
+  // the warm-up counted from the first frame a selector matches (a game's HUD shown once it is in play), not from the
+  // page's first frame: a browser and a native build load in different numbers of frames
+  const after = params.get('after') ?? '';
+  let counting = after === '';
   const wall = performance.now.bind(performance), raf = requestAnimationFrame.bind(window);
   let clock = 0, queue = [], scheduled = false, nextHandle = 1, seen = 0, firstFrame = 0, began = 0, done = false;
   const cancelled = new Set(), script = [];
@@ -23,6 +27,10 @@
     queue = [];
     for (const [ handle, callback ] of callbacks) if (!cancelled.delete(handle)) callback(clock);
     const end = wall();
+    if (!counting) {
+      if (!document.querySelector(after)) return;
+      counting = true;
+    }
     seen++;
     if (seen === 1) firstFrame = end;
     if (seen === warmup) began = end;
@@ -35,6 +43,8 @@
           script: summary(script), frameInterval: (end - began) / frames, firstFrame,
           width: innerWidth, height: innerHeight, scale: devicePixelRatio, isolated: crossOriginIsolated,
           renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '', agent: navigator.userAgent,
+          // the page measured: a page that reloaded itself (a game's recovery after a lost GPU device) says so in its address
+          url: location.href,
         };
         // posted to scripts/bench.js's server; on another server (scripts/bench-url.mjs injects this) read from here
         window.__porthBench = result;

@@ -26,6 +26,10 @@ if (!uncaught) process.on('unhandledRejection', reason => console.error('Uncaugh
 // PORTH_BENCH=1200 measures that many frames and exits: no cap, and the page's clock steps 1/60 s a frame
 // whatever the frame took, so two runs of a page that moves by its clock draw the same frames
 const benchFrames = Number(process.env.PORTH_BENCH ?? 0), benchWarmup = Number(process.env.PORTH_BENCH_WARMUP ?? 180);
+// PORTH_BENCH_AFTER=<selector>: the warm-up counted from the first frame the selector matches (a game's HUD shown once it
+// is in play), as scripts/bench-url.mjs --after counts it in a browser: the two load in different numbers of frames
+const benchAfter = process.env.PORTH_BENCH_AFTER ?? '';
+let benchSeen = 0, benchCounting = benchAfter === '';
 const fpsCap = benchFrames > 0 ? '0' : process.env.PORTH_MAX_FPS;
 const displayInterval = () => fpsCap === undefined ? 1000 / maxFps() : Number(fpsCap) > 0 ? 1000 / Number(fpsCap) : 0;
 // the real clock, for what frames cost, once the page's has been replaced
@@ -466,7 +470,9 @@ const tick = () => {
     present();
     statPresent += wallClock() - swapAt;
     shownDraws = drawCount();
-    if (benchFrames > 0 && presented > benchWarmup) {
+    if (benchFrames > 0 && !benchCounting && document.querySelector(benchAfter) !== null) benchCounting = true;
+    if (benchCounting) benchSeen++;
+    if (benchFrames > 0 && benchSeen > benchWarmup) {
       benchScript.push(worked);
       benchWhole.push(wallClock() - began);
       if (benchScript.length === benchFrames) {

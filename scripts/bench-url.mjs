@@ -3,7 +3,10 @@
 // frame. For pages served elsewhere, a game on its dev server:
 //   node scripts/bench-url.mjs 'http://127.0.0.1:5290/?autostart=1' --frames 600 --warmup 2500
 // Prints the script time per frame (mean, median, p95, p99, worst) and the frame interval, as PORTH_BENCH does
-// natively. --browser <path> picks the browser (default: Chrome, else Edge); --seconds <n> gives up after n.
+// natively. --browser <path> picks the browser (default: Chrome, else Edge); --seconds <n> gives up after n;
+// --after <selector> counts the warm-up from the first frame the selector matches (PORTH_BENCH_AFTER natively);
+// --flag <switch> passes the browser a switch of its own (repeatable): --flag --force_high_performance_gpu draws on a
+// laptop's discrete GPU, as a native build that honours the page's powerPreference does.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,13 +38,14 @@ const browser = (() => {
 // the probe reads frames and warmup from the page's query: set them as globals it falls back to
 const probe = fs.readFileSync(path.join(root, 'examples/bench/probe.js'), 'utf8')
   .replace(`params.get('frames') ?? 600`, `params.get('frames') ?? ${frames}`)
-  .replace(`params.get('warmup') ?? 180`, `params.get('warmup') ?? ${warmup}`);
+  .replace(`params.get('warmup') ?? 180`, `params.get('warmup') ?? ${warmup}`)
+  .replace(`params.get('after') ?? ''`, `params.get('after') ?? ${JSON.stringify(option('after', ''))}`);
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'porth-bench-'));
 const child = spawn(browser, [
   `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
-  '--window-size=1280,880', '--window-position=40,40', 'about:blank',
+  '--window-size=1280,880', '--window-position=40,40', ...args.flatMap((x, i) => args[i - 1] === '--flag' ? [ x ] : []), 'about:blank',
 ], { stdio: 'ignore' });
 // its helper processes too: on Windows they outlive the one started, and each names its profile
 const stop = () => {
@@ -99,5 +103,6 @@ if (!result) {
 }
 const s = result.script, f = x => x.toFixed(2);
 console.log(`browser: ${path.basename(browser)}, ${result.renderer}, ${result.width}x${result.height}`);
+if (result.url && result.url !== url) console.log(`browser: the page measured was ${result.url}, not the one asked for`);
 console.log(`browser: bench ${frames} frames after ${warmup}: script mean ${f(s.mean)} ms, median ${f(s.median)}, p95 ${f(s.p95)}, p99 ${f(s.p99)}, worst ${f(s.worst)}`);
 console.log(`browser: frame interval ${f(result.frameInterval)} ms (${(1000 / result.frameInterval).toFixed(1)} fps)`);

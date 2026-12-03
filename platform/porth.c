@@ -228,6 +228,9 @@ int porth_open(const char *title, double w, double h, int antialias) {
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+  // PORTH_GL_NO_ERROR=1: a context that does not check calls (KHR_no_error): ANGLE skips validating each one, and
+  // getError says nothing is wrong
+  if (getenv("PORTH_GL_NO_ERROR")) SDL_GL_SetAttribute(SDL_GL_CONTEXT_NO_ERROR, 1);
 
   // the window's framebuffer is single-sampled, and an antialiased canvas has a multisampled buffer of its own:
   // a canvas at another size than the window (any page that leaves devicePixelRatio alone on a scaled display)
