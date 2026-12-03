@@ -5,6 +5,17 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
+**Two answers to "does birds beat Chrome", both measured 2026-12-03 with the same game settings** (offline,
+`quality=medium&pace=0&renderer=webgl&res=1&tod=0.5`, a fresh save, `Date.now()` frozen, audio running, counted from the
+HUD shown):
+- **Each on the GPU it takes on this laptop by default: porth wins.** porth honours birds' `powerPreference:
+  'high-performance'` and draws on the RTX 3070: 13.2 to 17.0 ms a frame (59 to 76 fps) in every run. Edge puts WebGL on
+  the integrated Intel UHD: in 6 of 7 runs it lost its GPU device and birds reloaded itself at `quality=low`
+  (`?recovered=1`); the one run that held drew 37.3 ms a frame (27 fps), 7 ms of it script and the rest waiting on the
+  GPU. This is what a player on this laptop gets from each, and an advantage of being native, not of porffor.
+- **Both on the RTX 3070 (`--flag --force_high_performance_gpu`): Edge is about 2 times faster** (below). What closes that
+  is porffor's compiled code (about 1.7 times slower than V8 across birds) and GL on porth's main thread.
+
 **Where to pick up (2026-12-03, later).** **On a fair benchmark, birds runs about 2 times faster in Edge than as a
 porth build: Edge 6.2 to 7.5 ms a frame, porth 13.5 to 16.9, both on the RTX 3070.** One more thing differed below:
 porth ran with its default save, which holds the island as earlier play left it (its revival, more animals and plants),
