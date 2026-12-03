@@ -5,19 +5,18 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
-**Where to pick up (2026-12-03).** birds in flight: script 13.3 ms a frame against Edge's 14.5, frames 17.6 ms against
-15.2 (the measurements and how to take them are under step 3 below). porffor's work is on its branch
-`perf/new-instance` (51297dde, local, not pushed), which porth's `vendor/porffor` points at, uncommitted. In order:
-1. **The page written out every frame** (about 1 ms of birds' frame): runtime/overlay.js writes the whole DOM as HTML
-   each frame to see whether it changed. Track changes instead: a version runtime/dom.js bumps on every mutation the
-   page's text depends on (child lists, attributes, `id`, `classList`, text `data`, inline style fields, `cssText`,
-   a canvas's size and context), and the overlay writes only when it moved. Style fields and text `data` are plain
-   properties today. A check mode (write anyway, and say when the text changed but the version did not) before
-   trusting it, on birds and the examples. **Researched: docs/research/dom-change-tracking.md** (how browser engines,
-   React Native, Lynx and Flutter track changes; what React, Solid 2.0, Svelte, Vue and Preact write; the hooks dom.js
-   needs and the gaps it has today; litehtml's subtree relayout; an order of work). Its steps 1 and 2 are this item.
-2. **The minimap painted into the overlay** (1.1 ms a frame): a canvas in the page drawn on each frame is composited
-   on the CPU with what is over it. The GPU could draw it as a layer of its own.
+**Where to pick up (2026-12-03, evening).** birds in flight, three runs each in the same hour: porth 20.4 ms a frame
+against Edge's 18.7 (9% behind, from 25% this morning: 22.9 against 18.4); script 18.7 against 18.0. The machine ran
+slower all day than the night before (Edge 15.2 then), so compare within a round, never across days. porffor's work is
+on its branch `perf/new-instance` (51297dde, local, not pushed), which porth's `vendor/porffor` points at, uncommitted.
+1. **Done: the page tracked, not written out** (commits 4f542f6, 7d7d5eb; docs/research/dom-change-tracking.md, "Built").
+   The DOM marks what it changes; a frame with no mark writes nothing (birds: 5 frames in 6), one with marks makes the
+   marked elements' content again by number or sets their style in place, then collects and paints only there. What
+   porth spends outside the page's callbacks (the page's elements and presenting) went from 4.0 ms a frame to 1.6;
+   Edge spends 0.6. Left of it: a class or attribute change still makes the parent's content again (litehtml
+   keeps selector matches private); layout is still the whole page's (0.4 ms a change).
+2. **The minimap painted into the overlay** (0.6 ms a frame, from 1.1 with the culling of 7d7d5eb): a canvas in the
+   page drawn on each frame is composited on the CPU with what is over it. The GPU could draw it as a layer of its own.
 3. **The collector crash in `--symbols` builds** (below, under step 3's birds numbers): from before this work; find it
    before it finds a release build.
 4. **The executable's size**: birds 46.9 MB to 68.6 MB with the inlining (porf_callN at every call site, array access
@@ -130,6 +129,21 @@ own script. In that order:
    are plain property sets in runtime/dom.js today, with no hook), and the minimap's canvas composited by the GPU
    rather than painted into the overlay. Runs vary by 10 to 20% between flights.
 
+   **The DOM's changes tracked (2026-12-03).** The machine ran about 15 to 30% slower than the night before (the same
+   builds, on AC, the screensaver off, nothing else busy), so each change was measured against the build before it in
+   the same round, alternating, then Edge three times. Frames, ms (script in brackets):
+
+   | birds in flight, 1200 frames after 6000 | round 1 | round 3 |
+   |---|---|---|
+   | porth before (e1b9077's overlay) | 22.6, 23.3 (18.9, 19.1) | |
+   | marks: nothing written without a change, parts and styles by number (4f542f6) | 19.6, 19.4 (17.3, 16.6) | 21.2, 22.8, 21.6 (18.9, 20.0, 19.3) |
+   | collecting and painting only where it changed, culling (7d7d5eb) | | 20.8, 20.0, 20.2 (19.1, 18.4, 18.7) |
+   | Edge 158, same scene | 18.4 (17.8) | 19.7, 18.3, 18.2 (18.9, 17.7, 17.5) |
+
+   The marks took script time down too (about 2 ms in round 1): the page written out each frame had been 95K
+   characters of garbage for the collector. Edge's runs vary the most (one of 11.2 ms and one of 7.6, both left out:
+   the second had no WebGL renderer). Its time outside the page's callbacks is about 0.6 ms a frame; porth's 1.6.
+
    **Open: a collector crash in `--symbols` builds.** birds built with `porth build --symbols` crashes in about 1 run
    in 6 of 6000 to 7000 frames, always in `porf_gc_scan_body` reading a 1 MB-aligned address past the heap's pages
    (0x4427..., 0x444b..., 0x4453..., 0x4454...00000), from whatever allocation triggered the collection. It is not
@@ -142,7 +156,8 @@ own script. In that order:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").
    - The page is written out as text each frame to see whether it changed (2 ms for birds' HUD): a change counter the
-     DOM bumps, or accessors on `element.style`, would skip a frame with no change.
+     DOM bumps, or accessors on `element.style`, would skip a frame with no change. **Done 2026-12-03** (see "Where to
+     pick up").
    - A change paints the whole overlay again, and so does each frame of an animation or a transition: paint only the
      part that changed, and give an element whose opacity or transform moves a texture of its own that the GPU moves
      each frame without a repaint, as a browser's compositor does.

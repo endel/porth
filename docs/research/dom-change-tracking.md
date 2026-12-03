@@ -20,6 +20,43 @@ A check mode keeps writing the whole page and proves that the operations reprodu
 Blink, Lynx's main thread and Flutter all work this way. Mutation logs appear only where two threads have to be kept
 apart, and none of these systems diffs serialized text.
 
+## Built (2026-12-03)
+
+Steps 1 and 2 of section 6.7, and most of step 3:
+
+- **Marks.** `runtime/dom-changes.js` holds the version, the list and `touch`. The hooks are in `runtime/dom.js` (child
+  lists, `_clear`, a text node's `data`, `setAttribute`/`removeAttribute`, `_flag`, `id`, `classList`, `dataset`, image
+  `src`, canvas size and `getContext`) and `runtime/frames.js` (the window's canvas). Each compares before it marks.
+- **Inline style** (6.3) is `runtime/style.js`: one store (`_v`), an accessor per property generated with literal names
+  by `scripts/gen-style.js` (276, litehtml's list and porth's), `setProperty` by either name, `cssText` replacing,
+  `el.style = text`. A setter costs about 30 ns against 8 for a plain field, at any depth of the prototype chain;
+  `obj[key] =` and `Object.assign` reach it. `dataset` is a `Proxy` over the `data-*` attributes (120 ns a read).
+- **The frame** (`runtime/overlay.js`). No mark: nothing written. Otherwise each marked element's content is written and
+  made again by number (`porth_html_patch`), and an element whose style alone changed has it set in place
+  (`porth_html_style`, litehtml's `:hover` recipe: `refresh_styles`, `compute_styles`, the render tree made again only
+  when a `display` changed). A changed attribute or class still makes the parent's content again (step 3's ATTRS is
+  not done: litehtml keeps an element's selector matches private). A stylesheet, the head, the body's or the root's
+  own content, a table, an SVG, or most of the page: written whole.
+- **Natively, after a change.** porth's collecting (boxes, text styles, motions, SVGs) runs only in the changed elements
+  (`recollect_parts`), other elements' boxes kept in the page's order. The paint covers only where the changed
+  elements were and are drawn and where any other element moved (`paint_changed`). Every draw callback skips what lies
+  outside a partial paint's area: litehtml culls by its clip, but not positioned elements, which is most of a HUD.
+- **Checks.** `PORTH_DOM_CHECK=1` (6.6, the text side: misses, wrong operations, over-marking, untracked style fields),
+  `PORTH_DOM_WHOLE=1` (whole on every change, for frames to compare), `PORTH_COLLECT_CHECK=1` (a whole collect after
+  each partial one, compared), `PORTH_REPAINT_CHECK=1` (partial paints of changes too). The native comparison of
+  `dump_boxes` in 6.6 was not built: comparing frames drawn from parts and drawn whole covers it for a page that draws
+  the same each run (`examples/checks/dom-changes.js`).
+
+What birds showed: in flight the page changes in about 1 frame in 6 (the clock's text and class, gauges' custom
+properties, the sky's `--shade`, a subtitle list). Before, every frame wrote 95K characters; now about 0.015 ms a frame
+goes to writing. A frame with a change cost 8 ms natively (litehtml 0.3, porth's collecting 4.6, layout 0.4, paint
+2.7); collecting is now 0.2 ms. The minimap's repaint each frame went from 1.2 ms to 0.6 with the culling.
+
+Left, in order of payoff: ATTRS natively (re-matching an element's selectors, which needs a litehtml method or porth's
+own element classes from `create_element`); layout from a relayout boundary (litehtml's `relayout_after_style_change`
+is private); the minimap's canvas drawn by the GPU as a layer of its own; rebuilding part of the render tree;
+`MutationObserver` on the hooks.
+
 ## 1. What porth does now
 
 - **Writing.** `runtime/overlay.js` `overlayFrame` writes out the whole document every frame, about 95K characters for
