@@ -14,7 +14,8 @@ HUD shown):
   (`?recovered=1`); the one run that held drew 37.3 ms a frame (27 fps), 7 ms of it script and the rest waiting on the
   GPU. This is what a player on this laptop gets from each, and an advantage of being native, not of porffor.
 - **Both on the RTX 3070 (`--flag --force_high_performance_gpu`): Edge is about 2 times faster** (below). What closes that
-  is porffor's compiled code (about 1.7 times slower than V8 across birds) and GL on porth's main thread.
+  is porffor's compiled code (about 1.7 times slower than V8 across birds) and GL on porth's main thread. The GL thread is planned in docs/research/gl-thread.md (up to 1.5 ms of
+  porth's 13.8; with porffor 1.7 times faster still about 7.9 against 6.8: the compiler needs about 2 times).
 
 **Where to pick up (2026-12-03, later).** **On a fair benchmark, birds runs about 2 times faster in Edge than as a
 porth build: Edge 6.2 to 7.5 ms a frame, porth 13.5 to 16.9, both on the RTX 3070.** One more thing differed below:

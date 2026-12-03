@@ -1,0 +1,90 @@
+# GL off the main thread
+
+A plan, written 2026-12-03 from birds' profiles and porth's GL layer; nothing of it is built. For the roadmap's speed
+work: on the fair benchmark (same RTX 3070, birds' settings pinned, docs/roadmap.md) birds runs about 2 times faster
+in Edge, and one part of that is GL.
+
+## Why
+
+Chrome's page thread does not run ANGLE: its WebGL calls go into a command buffer that the GPU process executes, in
+parallel. porth calls ANGLE directly on the page's thread, so ANGLE's validation, its translation to D3D11 and the
+driver's work under it are part of every frame.
+
+birds in flight, fresh save, porth's profile (`--symbols`): ANGLE and what it calls are 13% of the main thread, about
+1.8 ms of a 13.8 ms frame:
+
+| | share of porth's main thread |
+|---|---|
+| `GL_DrawElementsInstanced` | 5.0% |
+| `EGL_SwapBuffers` (into DXGI) | 4.2% |
+| `GL_DrawElements` | 1.2% |
+| `GL_BindVertexArray` | 1.1% |
+| `GL_TexSubImage2D` | 0.5% |
+
+Edge's page thread spends about 0.3 ms on the same calls (`bindVertexArray` 2.5%, `drawElementsInstanced` 0.8%,
+`bufferSubData` 0.9% of 6.8 ms): writing them into its buffer. A GL thread would save porth up to about 1.5 ms a frame,
+11% of it. That alone does not reach Edge (about 12.3 ms against 6.8); porffor's compiled code is the rest (about 1.7 to
+2 times V8 across birds), but no route reaches Edge without this too.
+
+## What porth's GL layer is
+
+- 246 entry points, each a pointer in `porth_gl` (`platform/porth_gl.h`, `#define glX porth_gl.X`), loaded from ANGLE
+  at start (`platform/porth_gl.c`). The page's WebGL calls reach them from `Porffor.c` blocks in
+  `runtime/webgl2-generated.js` (111) and `runtime/webgl2.js` (61); `runtime/canvas2d.js` uploads canvases.
+- C that calls GL itself: `platform/porth.c` (the window's buffer, the antialiased canvas's resolve, the overlay's
+  upload and draw, present) and `platform/porth_xr_gl.c`. porth.c saves and restores the page's state around its own
+  drawing with 38 `glGetIntegerv` and 3 `glIsEnabled` calls each frame.
+
+The entry points by what a queue must do with them:
+
+- **104 take values only** (enable, bind, uniform scalars, viewport, blend, draw arrays...): queued as they are.
+- **116 take a pointer.** Of those:
+  - offsets, not memory, when a buffer is bound, as WebGL requires: `DrawElements`, `DrawElementsInstanced`,
+    `DrawRangeElements`, `VertexAttribPointer`, `VertexAttribIPointer`. Queued by value.
+  - data read at the call, which the page may change right after: `BufferData`, `BufferSubData`, `TexImage2D/3D`,
+    `TexSubImage2D/3D`, the compressed forms, `Uniform*v`, `UniformMatrix*`, `VertexAttrib*v`, `ClearBuffer*`,
+    `DrawBuffers`, `InvalidateFramebuffer`, `ShaderSource`, `BindAttribLocation`, `TransformFeedbackVaryings`,
+    `ProgramBinary`, `TexParameter*v`, `SamplerParameter*v`, `Delete*`. Copied into the queue; a texture's size from
+    its width, height, depth, format, type and the unpack state porth tracks.
+  - written by the call: every `Get*`, `ReadPixels`, `Gen*`, `GetProgramBinary`. A round trip.
+- **26 return a value** (`Create*`, `Get*Location`, `Is*`, `GetError`, `CheckFramebufferStatus`, `FenceSync`,
+  `ClientWaitSync`, `MapBufferRange`...): a round trip.
+
+## The design
+
+1. **One GL thread** owns the EGL context and the window's surface. The page's thread writes commands into a ring of
+   a few megabytes: an opcode, the arguments, copied data inline (large uploads in a side allocation freed when
+   executed). One producer, one consumer, no lock but the ring's two indices; the GL thread sleeps on an event when the
+   ring is empty.
+2. **Generated stubs.** `scripts/gen-gl-loader.js` already writes `porth_gl`: it writes a queue stub per entry point
+   too, from the classification above, with a size function for each pointer it copies. `porth_gl`'s pointers become
+   the stubs; the GL thread calls the loaded functions.
+3. **Round trips** flush the ring and wait for the GL thread to run the call. They must stay rare in a frame: WebGL's
+   `getError` answered from an error porth tracks where it can (or queued and read at the next sync), `getParameter`
+   from state porth keeps (most of it is), `Gen*` / `Create*` with IDs porth hands out at once and maps to ANGLE's on
+   the GL thread, as Chrome's command buffer does. A page that reads back every frame (`readPixels`) pays a round trip,
+   as in a browser.
+4. **porth.c's frame end becomes one command:** compose the canvas's buffer into the window, draw the overlay, present.
+   Its state saves and restores then happen on the GL thread, with no round trip. The overlay's dirty rectangle is
+   copied into the command (porth_html.cpp paints the next frame meanwhile).
+5. **Pacing:** the GL thread may run one frame behind; `SwapBuffers` blocking on it, as the GPU process does in Chrome.
+   The page's thread waits when the ring is full or two frames are queued.
+6. **What stays synchronous:** XR (`porth_xr_gl.c` shares textures with the headset's runtime), WebGPU (its own
+   device), `PORTH_DUMP` (reads the frame back). Each flushes and waits first.
+
+## Order of work
+
+1. The ring, the GL thread, and stubs for the 104 value-only calls and the five offset calls; every other call a round
+   trip. birds must run unchanged (`PORTH_DUMP` frames, the examples, `tests/css`); measure what the frame saves.
+2. Copies for the data-taking calls; uniforms and buffer uploads first (birds' frame), textures next.
+3. porth.c's frame end as one command.
+4. IDs handed out by porth for `Gen*` / `Create*`, tracked state for `getParameter` / `getError`.
+5. `PORTH_GL_SYNC=1` runs every call at once, as now, to compare frames with.
+
+## Risks
+
+- A page whose calls depend on errors it reads at once (feature probes) gets them from tracked state, which must be
+  exact for what pages probe.
+- Memory a call reads must be copied whole: a wrong size is a crash on the GL thread, far from the call. The stubs'
+  sizes need a check mode that compares each copied size with what ANGLE then reads (or a debug build that validates).
+- SDL's window calls stay on the main thread; only the GL context and present move.
