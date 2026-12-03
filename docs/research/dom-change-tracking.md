@@ -50,12 +50,14 @@ Steps 1 and 2 of section 6.7, and most of step 3:
 What birds showed: in flight the page changes in about 1 frame in 6 (the clock's text and class, gauges' custom
 properties, the sky's `--shade`, a subtitle list). Before, every frame wrote 95K characters; now about 0.015 ms a frame
 goes to writing. A frame with a change cost 8 ms natively (litehtml 0.3, porth's collecting 4.6, layout 0.4, paint
-2.7); collecting is now 0.2 ms. The minimap's repaint each frame went from 1.2 ms to 0.6 with the culling.
+2.7); collecting is now 0.2 ms. The minimap's repaint each frame went from 1.2 ms to 0.6 with the culling, then to
+0.19 with its square kept in two parts (702727d): what is under the canvas and what is over it are painted once, and
+a frame that only drew on the canvas copies the one, draws the canvas, blends the other. That is most of what a GPU
+layer for the canvas would have saved, without one.
 
 Left, in order of payoff: ATTRS natively (re-matching an element's selectors, which needs a litehtml method or porth's
 own element classes from `create_element`); layout from a relayout boundary (litehtml's `relayout_after_style_change`
-is private); the minimap's canvas drawn by the GPU as a layer of its own; rebuilding part of the render tree;
-`MutationObserver` on the hooks.
+is private); rebuilding part of the render tree; `MutationObserver` on the hooks.
 
 ## 1. What porth does now
 

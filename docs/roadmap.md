@@ -5,18 +5,25 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
-**Where to pick up (2026-12-03, evening).** birds in flight, three runs each in the same hour: porth 20.4 ms a frame
-against Edge's 18.7 (9% behind, from 25% this morning: 22.9 against 18.4); script 18.7 against 18.0. The machine ran
-slower all day than the night before (Edge 15.2 then), so compare within a round, never across days. porffor's work is
-on its branch `perf/new-instance` (51297dde, local, not pushed), which porth's `vendor/porffor` points at, uncommitted.
+**Where to pick up (2026-12-03, night).** birds in flight, the build before today, today's and Edge taking turns, three
+times: porth 22.96, 20.14, 20.72 ms a frame before; 19.87, 18.21, 20.63 now; Edge 21.77, 17.54, 12.17. Within a turn
+porth now beat Edge once and trailed by 4% once (the third Edge run reported no WebGL renderer, as all its fastest runs
+today did). Whole frames swing by 2 to 3 ms on porth's side and 5 to 10 on Edge's between runs: birds takes the
+island's hour from `Date.now()` (or its server), which neither harness steps, so each run flies at another time of day.
+What does not swing is the time outside the page's callbacks: porth 3.9 ms a frame before today, 1.1 now; Edge 0.6 to
+1.0. Measuring birds fairly needs its island's hour fixed (a change to birds, or many runs taking turns). The machine
+ran slower all day than the night before (Edge 15.2 then), so compare within a round, never across days. porffor's
+work is on its branch `perf/new-instance` (51297dde, local, not pushed), which porth's `vendor/porffor` points at,
+uncommitted.
 1. **Done: the page tracked, not written out** (commits 4f542f6, 7d7d5eb; docs/research/dom-change-tracking.md, "Built").
    The DOM marks what it changes; a frame with no mark writes nothing (birds: 5 frames in 6), one with marks makes the
    marked elements' content again by number or sets their style in place, then collects and paints only there. What
    porth spends outside the page's callbacks (the page's elements and presenting) went from 4.0 ms a frame to 1.6;
    Edge spends 0.6. Left of it: a class or attribute change still makes the parent's content again (litehtml
    keeps selector matches private); layout is still the whole page's (0.4 ms a change).
-2. **The minimap painted into the overlay** (0.6 ms a frame, from 1.1 with the culling of 7d7d5eb): a canvas in the
-   page drawn on each frame is composited on the CPU with what is over it. The GPU could draw it as a layer of its own.
+2. **Done: the minimap painted into the overlay** (1.1 ms a frame to 0.19: the culling of 7d7d5eb, then its square kept
+   as what is under the canvas and what is over it, 702727d). A GPU layer for the canvas would save the 0.19 and the
+   square's upload.
 3. **The collector crash in `--symbols` builds** (below, under step 3's birds numbers): from before this work; find it
    before it finds a release build.
 4. **The executable's size**: birds 46.9 MB to 68.6 MB with the inlining (porf_callN at every call site, array access
@@ -143,6 +150,22 @@ own script. In that order:
    The marks took script time down too (about 2 ms in round 1): the page written out each frame had been 95K
    characters of garbage for the collector. Edge's runs vary the most (one of 11.2 ms and one of 7.6, both left out:
    the second had no WebGL renderer). Its time outside the page's callbacks is about 0.6 ms a frame; porth's 1.6.
+
+   Then the minimap's square kept (702727d), and a round taking turns (the build before today, today's, Edge, three
+   times), frames in ms, with the time outside the page's callbacks after each:
+
+   | birds in flight, 1200 frames after 6000 | turn 1 | turn 2 | turn 3 |
+   |---|---|---|---|
+   | porth before (e1b9077's overlay) | 22.96 (3.73) | 20.14 (4.37) | 20.72 (3.66) |
+   | porth now (702727d) | 19.87 (1.03) | 18.21 (1.28) | 20.63 (1.05) |
+   | Edge 158 | 21.77 (0.96) | 17.54 (0.89) | 12.17 (0.76, no WebGL renderer reported) |
+
+   A profile of 7d7d5eb's build (`--symbols`, `PORTH_PROFILE_AFTER=150`, `PORTH_PROFILE_TOP=400`), outside the page's
+   callbacks: presenting (`SwapBuffers` into DXGI) 3.4% of the main thread, the page's elements 4.8% (the minimap's
+   square 3.2%, since kept by 702727d; the frames with a change 0.7%; the animations' tick 0.6%). The rest is script:
+   birds' own, its minimap's 2d drawing (`stroke`, `fill`), the collector about 2%. Next for the frame outside
+   script: presenting (0.7 ms against Edge's whole 0.6 to 1.0), then the animations' tick, which goes over all 160
+   motions each frame, settled ones too.
 
    **Open: a collector crash in `--symbols` builds.** birds built with `porth build --symbols` crashes in about 1 run
    in 6 of 6000 to 7000 frames, always in `porf_gc_scan_body` reading a 1 MB-aligned address past the heap's pages
