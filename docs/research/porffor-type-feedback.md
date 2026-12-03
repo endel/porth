@@ -89,3 +89,12 @@ optimizing compiler does with those guards: **reads of the same property of the 
 statements while nothing in between can change it** (a typed array store cannot), and **checks hoisted to where the
 guard already holds**. That is a second piece of work beside step 3, and likely the larger: redundancy elimination on
 porffor's IR, keyed on shapes the profile names.
+
+Then the views hoisted by hand (`const u16 = w.u16` once at the top of `put`): 570 ms to 420 in porth (node 188).
+And with every type known as well (the hoisted views and the parameters annotated, porffor `c` on the .ts, both
+built the same way): 357 ms against 425 untyped. So on this pattern reads reused buy a quarter, known types a sixth
+more, and porth is still 1.9 times node's time: what remains is each typed array store itself, an index computed as
+a double (`i * 8` with `i` read from `w.count`) converted and checked to be an integer, a bounds check, and a value
+converted with saturation, where V8 keeps `i` an int32 and indexes directly. Integer ranges (int32 locals from int32
+reads, `x | 0`, small counters) are the third piece. Each piece is worth a fraction; together they are what
+reaching V8 on this code takes.
