@@ -52,7 +52,13 @@ ms with the GL thread.** What changed today:
   collections happen depends on timing, and every diagnostic that slows the program (the mark verifier, a watch on
   the freed block) moves them and hides the crash. A small program with classes never instantiated, collected many
   times, does not reproduce it. Next would be a collection schedule fixed by allocation count, so a crashing run
-  replays the same way under the verifier.
+  replays the same way under the verifier. Done (`PORF_GC_NO_IDLE=1` with `PORF_GC_NURSERY=16777216`): about half of
+  the seeded runs crash, the rest not (workers' messages still arrive at different moments). The freed function is
+  always a method or an accessor's getter or setter on one of porth's own WebTransport classes' prototypes
+  (runtime/webtransport.js: `WebTransportDatagramDuplexStream`'s `_deliver`, `WebTransportSendStream`'s accessors),
+  made at startup and never used by birds. The mark verifier, which checks data slots only, did not catch it
+  (accessors are type 255 slots it skips): extend it to accessor slots and to minor collections next. Read and found
+  sound: the class method and accessor builtins' barriers, the card scan, the underlying store's minor prefix.
 - **What is left is porffor's compiled code**, spread across birds: property reads, calls, boxed values. No single
   change found today moves birds by more than the noise; the plan's item on type-specialized code generation is the
   route, weeks of work.
