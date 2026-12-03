@@ -5,13 +5,17 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
-**Where to pick up (2026-12-03, night).** birds in flight, the build before today, today's and Edge taking turns, three
-times: porth 22.96, 20.14, 20.72 ms a frame before; 19.87, 18.21, 20.63 now; Edge 21.77, 17.54, 12.17. Within a turn
-porth now beat Edge once and trailed by 4% once (the third Edge run reported no WebGL renderer, as all its fastest runs
-today did). Whole frames swing by 2 to 3 ms on porth's side and 5 to 10 on Edge's between runs: birds takes the
-island's hour from `Date.now()` (or its server), which neither harness steps, so each run flies at another time of day.
-What does not swing is the time outside the page's callbacks: porth 3.9 ms a frame before today, 1.1 now; Edge 0.6 to
-1.0. Measuring birds fairly needs its island's hour fixed (a change to birds, or many runs taking turns). The machine
+**Where to pick up (2026-12-03, night).** birds in flight, on the same birds source, porth before today (a9bbfdf, built
+again) and now (702727d) taking turns: 24.97, 22.93, 23.02 ms a frame before; 20.30, 18.94, 22.24 now: **3.2 ms a
+frame less (13%)**, 2.6 of it outside the page's callbacks (3.65 ms to 1.02) and 0.5 of script. Edge reported its
+WebGL renderer in 9 of its 17 runs today: 11.2 to 21.8 ms, 17.6 on average (18.4 without the 11.2). porth's nine
+runs now: 18.2 to 22.2, 20.1 on average: 9 to 14% behind Edge, from 29 to 35% before (23.6). Edge's 8 runs with no
+renderer reported range from 7.5 to 18.2 ms; at 7 to 8 they cannot be drawing the scene: all left out.
+Whole frames swing by 2 to 3 ms on porth's side and 5 on Edge's between runs: birds takes the island's hour from
+`Date.now()` (or its server), which neither harness steps, so each run flies at another time of day; and birds' working
+tree changes during a session (the user's uncommitted work), so a "before" build has to be made again from the same
+source, not reused. What does not swing is the time outside the page's callbacks: porth 1.0 to 1.2 ms now, Edge 0.6
+to 1.0. Measuring birds fairly needs its island's hour fixed (a change to birds, or many runs taking turns). The machine
 ran slower all day than the night before (Edge 15.2 then), so compare within a round, never across days. porffor's
 work is on its branch `perf/new-instance` (51297dde, local, not pushed), which porth's `vendor/porffor` points at,
 uncommitted.
@@ -156,9 +160,18 @@ own script. In that order:
 
    | birds in flight, 1200 frames after 6000 | turn 1 | turn 2 | turn 3 |
    |---|---|---|---|
-   | porth before (e1b9077's overlay) | 22.96 (3.73) | 20.14 (4.37) | 20.72 (3.66) |
+   | porth before (e1b9077's overlay, built last night from older birds source) | 22.96 (3.73) | 20.14 (4.37) | 20.72 (3.66) |
    | porth now (702727d) | 19.87 (1.03) | 18.21 (1.28) | 20.63 (1.05) |
    | Edge 158 | 21.77 (0.96) | 17.54 (0.89) | 12.17 (0.76, no WebGL renderer reported) |
+
+   birds' source had changed since the first row was built (its uncommitted work, edited during the session), so the
+   round was taken again with a9bbfdf built from today's source:
+
+   | same birds source | turn 1 | turn 2 | turn 3 |
+   |---|---|---|---|
+   | porth before (a9bbfdf) | 24.97 (3.67) | 22.93 (3.56) | 23.02 (3.73) |
+   | porth now (702727d) | 20.30 (1.06) | 18.94 (0.78) | 22.24 (1.23) |
+   | Edge 158 | 18.02 (2.07) | 8.42, no renderer | 7.51, no renderer |
 
    A profile of 7d7d5eb's build (`--symbols`, `PORTH_PROFILE_AFTER=150`, `PORTH_PROFILE_TOP=400`), outside the page's
    callbacks: presenting (`SwapBuffers` into DXGI) 3.4% of the main thread, the page's elements 4.8% (the minimap's
