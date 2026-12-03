@@ -48,6 +48,11 @@ ms with the GL thread.** What changed today:
   script 5.2 to 5.7): **Edge still about 2 times faster by frame interval.** The single earlier Edge run at 7.7 ms was
   its slow end. What remains shows in the C of `Bird.write`: values read from properties have no known type, so
   every `+` allows a string and every operation checks and boxes: the type feedback V8 has.
+- **The crash, still open:** porffor's collector grows its nursery by the wall time between collections, so when
+  collections happen depends on timing, and every diagnostic that slows the program (the mark verifier, a watch on
+  the freed block) moves them and hides the crash. A small program with classes never instantiated, collected many
+  times, does not reproduce it. Next would be a collection schedule fixed by allocation count, so a crashing run
+  replays the same way under the verifier.
 - **What is left is porffor's compiled code**, spread across birds: property reads, calls, boxed values. No single
   change found today moves birds by more than the noise; the plan's item on type-specialized code generation is the
   route, weeks of work.
