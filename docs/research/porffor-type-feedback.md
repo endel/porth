@@ -70,3 +70,22 @@ that were specialized against them.
 
 Weeks of work. What decides whether it pays is step 3: if the pattern programs do not get close to node there, the
 guards cost what they save.
+
+## First test of the premise (2026-12-03): known parameter types are not enough
+
+`pack.put` (examples/.try/pack: 19 numbers into four typed views, 4M calls) as porth builds it on `perf/math-storage`:
+
+| variant | ms | node |
+|---|---|---|
+| a method, `w.put(...)` (parameters jsvals) | 718 | 198 |
+| a function called directly, `put(w, ...)` (porffor's call-site inference makes the numbers f64) | 570 | 189 |
+| the method with TypeScript types trusted (porffor `c` on a .ts; methods keep jsval parameters) | 885 against 935 untyped | |
+
+With every parameter a plain double the function is still 3 times node's time, all of it in its own body (89%): each
+of its 25 typed array stores reads the view again through the property cache, dispatches on the array type,
+converts and validates the index, checks bounds and converts the value. V8 checks the receiver's shape once and the
+views' types once, then stores. So type feedback on values alone would buy about a fifth here; the rest needs what an
+optimizing compiler does with those guards: **reads of the same property of the same object reused across
+statements while nothing in between can change it** (a typed array store cannot), and **checks hoisted to where the
+guard already holds**. That is a second piece of work beside step 3, and likely the larger: redundancy elimination on
+porffor's IR, keyed on shapes the profile names.
