@@ -27,6 +27,19 @@ ms with the GL thread.** What changed today:
   freed while an old ten-key object (shape 4057, made early in the run) still held it; its block now holds a number
   (15.0), whose upper word the collector follows as the function's env. porffor's branch has the diagnostics
   (`PORF_GC_NO_MINOR`, `PORF_GC_NURSERY`, a report naming the holder and its keys). Fix it before trusting runs.
+- **Small programs that copy birds' hot patterns** (examples/.try/dabs, examples/.try/pack, against node) find porffor's
+  losses faster than birds' 7-minute builds: the dab loop (records built from one literal spread with another, eight
+  shapes, read in a for-of) took 2.1 times node's time and `pack.put` (four typed views, a 19-argument method) 4.6
+  times. Fixed on `perf/math-storage`: megamorphic own reads from the shared cache in `get_ic` (dab loop 852 ms to 490,
+  node 400); every number typed array inline at unknown receivers, wide calls through thunks, every store's cache hit
+  inline (`pack.put` 994 to 750, node 200). On birds together about 2% (13.15 against 13.43 ms a frame, seeded, inside
+  the spread) for a 15% bigger program: each pattern is a few percent of birds' frame.
+- **The crash's holder, named:** the stale function is `_deliver` on the prototype of porth's own
+  `WebTransportDatagramDuplexStream` (runtime/webtransport.js; birds offline never uses it): an old prototype, intact,
+  whose method's block was freed and reused. It comes and goes with code layout (a build crashing 4 runs in 4 stopped
+  crashing when `PORF_GC_VERIFY`'s code was added, unused): a read of memory it should not read, or of what is left on
+  the stack, more than a missing barrier (`PORF_GC_NO_MINOR` changed nothing). Next: a build that crashes, then the
+  verifier on it from the first full collection.
 - **What is left is porffor's compiled code**, spread across birds: property reads, calls, boxed values. No single
   change found today moves birds by more than the noise; the plan's item on type-specialized code generation is the
   route, weeks of work.
