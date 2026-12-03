@@ -40,6 +40,14 @@ ms with the GL thread.** What changed today:
   crashing when `PORF_GC_VERIFY`'s code was added, unused): a read of memory it should not read, or of what is left on
   the stack, more than a missing barrier (`PORF_GC_NO_MINOR` changed nothing). Next: a build that crashes, then the
   verifier on it from the first full collection.
+- **Later that night (porffor `perf/math-storage` at 3a5a443f):** the inline property cache never hit for shapes past
+  32767, which birds' hot records have: its word sat in an i32 temporary that C shifted arithmetically (render.js now
+  casts a right shift's operand to the operation's sign). With it and the fixes above, birds' steady-state script
+  went 12.46 to 11.16 ms in the profile (`get_icSlow` 4.2% to 0.7%, the typed array and store helpers gone). Against
+  Edge, alternating, seeded, 3 runs each: porth 12.7 to 13.2 ms a frame, Edge 6.15 to 6.31 (at this display's 165 Hz,
+  script 5.2 to 5.7): **Edge still about 2 times faster by frame interval.** The single earlier Edge run at 7.7 ms was
+  its slow end. What remains shows in the C of `Bird.write`: values read from properties have no known type, so
+  every `+` allows a string and every operation checks and boxes: the type feedback V8 has.
 - **What is left is porffor's compiled code**, spread across birds: property reads, calls, boxed values. No single
   change found today moves birds by more than the noise; the plan's item on type-specialized code generation is the
   route, weeks of work.
