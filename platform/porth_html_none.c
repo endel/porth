@@ -4,6 +4,9 @@
 #include <stddef.h>
 
 int porth_html_render(const char *html, double width, double height, double scale) { (void)html; (void)width; (void)height; (void)scale; return 0; }
+int porth_html_patch(int id, const char *inner) { (void)id; (void)inner; return 0; }
+int porth_html_style(int id, const char *text) { (void)id; (void)text; return 0; }
+int porth_html_update(double width, double height, double scale) { (void)width; (void)height; (void)scale; return 0; }
 int porth_html_repaint(const int *canvases, int count) { (void)canvases; (void)count; return 0; }
 int porth_html_tick(void) { return 0; }
 void porth_html_data(int id, const char *url) { (void)id; (void)url; }

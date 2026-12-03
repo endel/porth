@@ -1,47 +1,28 @@
 // The page's elements, drawn. platform/porth_html.cpp lays the DOM out with litehtml and paints it into an overlay the
-// window shows over the canvas. Each frame the document is written out as HTML, every element numbered (data-porth),
-// with the styles scripts set on elements written into their style attributes; it is laid out and painted again only
-// when that text, or the window, changed. The window's own canvas is under the overlay: it is written as a hole
+// window shows over the canvas. The document is written out as HTML, every element numbered (data-porth), with the
+// styles scripts set on elements written into their style attributes: whole the first time, then only where the DOM
+// marked it changed (runtime/dom-changes.js), the content of each element marked written again and made again by its
+// number. A frame with no change writes nothing. The window's own canvas is under the overlay: it is written as a hole
 // (src="porth-window"), which clears what was painted before it there, the page's background, and leaves what comes
-// after it, the HUD, over it, as a browser paints them. CSS animations
-// and transitions run in porth_html.cpp, which is asked each frame for their values (htmlTick).
+// after it, the HUD, over it, as a browser paints them. CSS animations and transitions run in porth_html.cpp, which is
+// asked each frame for their values (htmlTick).
 //
 // Pointer events go to the element under the pointer when one paints there or is there to be pressed (a button, a
 // link, an input, an image, or anything with a background or a cursor of its own), and to the canvas otherwise: a
 // page's full-window container, transparent, does not take the canvas's clicks. litehtml knows no pointer-events.
-import { htmlRender, htmlRepaint, htmlRepaintCanvases, htmlTick, htmlBox, htmlData, htmlHit, htmlCursor, overlayUpdate } from './native.js';
-import { voidTags, escapeText, escapeAttribute, styleField, layout } from './dom.js';
+//
+// PORTH_DOM_CHECK=1 writes the whole page every frame as well, and says when it changed with no mark, or when the
+// parts written again do not make it (applied to the last frame's text), and how many parts were written for nothing.
+// PORTH_DOM_WHOLE=1 writes and lays out the whole page whenever it changed, as before the marks: a frame to compare
+// with one drawn from the parts (a page that draws the same each run, PORTH_DUMP).
+import { htmlRender, htmlPatch, htmlStyle, htmlUpdate, htmlRepaint, htmlRepaintCanvases, htmlTick, htmlBox, htmlData, htmlHit, htmlCursor, overlayUpdate } from './native.js';
+import { voidTags, escapeText, escapeAttribute, layout } from './dom.js';
+import { changes, STYLE, ATTRS, CONTENT, checking, recentMarks } from './dom-changes.js';
 
 const skipped = new Set([ 'script', 'template', 'noscript', 'iframe', 'video', 'audio', 'object' ]);
 
-// a style field's CSS name: a page's few properties, each worked out once (this runs for every one, every frame)
-const kebabs = new Map();
-const kebab = name => {
-  let out = kebabs.get(name);
-  if (out === undefined) kebabs.set(name, out = name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()));
-  return out;
-};
-
-// a cssText's declarations as [name, field, value], parsed once per text (kept for the last few hundred texts)
-const parsedStyles = new Map();
-const declarations = text => {
-  let out = parsedStyles.get(text);
-  if (out !== undefined) return out;
-  out = [];
-  for (const declaration of text.split(';')) {
-    const colon = declaration.indexOf(':');
-    if (colon < 0) continue;
-    const name = declaration.slice(0, colon).trim();
-    if (name !== '') out.push([ name, styleField(name), declaration.slice(colon + 1).trim() ]);
-  }
-  if (parsedStyles.size >= 512) parsedStyles.clear();
-  parsedStyles.set(text, out);
-  return out;
-};
-
-// the nodes the last text numbered: data-porth="n" is nodes.get(n). A node keeps its number for as long as it lives, so
-// that a change to one part of the page leaves the rest of its text as it was, and porth_html.cpp makes only that part
-// again
+// the nodes written, by number: data-porth="n" is nodes.get(n). A node keeps its number for as long as it lives, so
+// that a part of the page written again leaves the rest as it was
 const nodes = new Map();
 let lastId = 0;
 const number = node => {
@@ -49,24 +30,8 @@ const number = node => {
   nodes.set(id, node);
   return id;
 };
-// the 2d canvases in the page and their drawing counts (canvas2d.js's _version) as written this frame, as [id, version]
-// pairs: only those drawn on since are painted again
-let canvasVersions = [];
-
-// an element's style: what cssText holds, unless a field (what scripts set since) names the same property, then the fields
-const styleText = style => {
-  let out = '';
-  const text = style.cssText;
-  if (typeof text === 'string' && text !== '') {
-    for (const [ name, field, value ] of declarations(text)) if (!(field in style)) out += `${name}:${value};`;
-  }
-  for (const name in style) {
-    if (name === 'cssText') continue;
-    const value = style[name];
-    if ((typeof value === 'string' && value !== '') || typeof value === 'number') out += `${kebab(name)}:${value};`;
-  }
-  return out;
-};
+// the 2d canvases written in the page: each frame, those drawn on since (canvas2d.js's _version) are painted again
+const pageCanvases = new Set();
 
 // a canvas is an image of its pixels (porth_html.cpp makes it an image element that keeps its tag, so rules for canvas
 // apply), at the size CSS gives it: the 2d ones, and the window's as a hole (WebGL's others are not drawn)
@@ -75,8 +40,8 @@ const canvasImage = canvas => {
   const window = canvas._surface === true;
   if (!window && (!context || canvas._contextType !== '2d' || !context._id)) return '';
   const id = number(canvas);
-  if (!window) canvasVersions.push(context._id, context._version);
-  const style = styleText(canvas.style);
+  if (!window) pageCanvases.add(canvas);
+  const style = canvas._style.cssText;
   // its pixel size is its natural size, given as attributes so that a stylesheet's rule sizing it wins, as for a
   // canvas in a browser (an inline size would override the rule)
   let attributes = ` width="${canvas.width}" height="${canvas.height}"`;
@@ -85,7 +50,7 @@ const canvasImage = canvas => {
 };
 
 // a long data: URL (a picture a script made, canvas.toDataURL's) given to porth_html.cpp once and written as
-// porth-data:id, not as the many kilobytes of its text in the page each frame
+// porth-data:id, not as the many kilobytes of its text in the page
 const dataIds = new Map();
 let lastDataId = 0;
 const attributeValue = (name, value) => {
@@ -99,7 +64,7 @@ const attributeValue = (name, value) => {
 };
 
 const write = node => {
-  if (node.nodeType === 3) return escapeText(node.data);
+  if (node.nodeType === 3) return escapeText(node._data);
   if (node.nodeType === 9 || node.nodeType === 11) return writeChildren(node);
   if (node.nodeType !== 1) return '';
   const tag = node.localName;
@@ -107,7 +72,7 @@ const write = node => {
   if (tag === 'canvas') return canvasImage(node);
   if (tag === 'style') {
     let css = '';
-    for (const child of node.childNodes) if (child.nodeType === 3) css += child.data;
+    for (const child of node.childNodes) if (child.nodeType === 3) css += child._data;
     return `<style>${css}</style>`;
   }
   const id = number(node);
@@ -117,7 +82,7 @@ const write = node => {
     const value = node.getAttribute(name);
     if (value !== null) out += ` ${name}="${escapeAttribute(attributeValue(name, String(value)))}"`;
   }
-  const style = styleText(node.style);
+  const style = node._style.cssText;
   if (style !== '') out += ` style="${escapeAttribute(style)}"`;
   out += '>';
   if (voidTags.has(tag)) return out;
@@ -133,7 +98,7 @@ const writeChildren = node => {
 // whether the body holds anything to draw: a page that is only its canvas leaves the overlay alone, and costs nothing
 const drawable = node => {
   for (const child of node.childNodes) {
-    if (child.nodeType === 3 && child.data.trim() !== '') return true;
+    if (child.nodeType === 3 && child._data.trim() !== '') return true;
     if (child.nodeType !== 1) continue;
     const tag = child.localName;
     if (skipped.has(tag) || tag === 'style' || tag === 'link') continue;
@@ -142,63 +107,237 @@ const drawable = node => {
   return false;
 };
 
+// --- what the marks change
+
+// an element the frame writes again, marked with this beside its kinds while the marks are read
+const TARGET = 8;
+// elements whose content litehtml makes otherwise than as the body's, or that are no part of the body: a change in
+// them, or to the body's or the root's own content, writes the page whole (porth_html.cpp's patchable keeps to the same)
+const wholeTags = new Set([ 'html', 'head', 'body', 'svg', 'math', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'colgroup', 'select', 'style', 'title' ]);
+
+const clearMarks = () => {
+  const list = changes.list;
+  for (let i = 0; i < list.length; i++) list[i]._dirty = 0;
+  list.length = 0;
+};
+
+// the elements whose style alone changed, as markedParts last found them: set in place (porth_html.cpp computes their
+// styles again from the rules they matched), no markup made again
+let styled = [];
+
+/** The elements whose content is to be written again for the marks since the last frame, outermost only, or null for
+ * the whole page; and those whose style is set again (styled). Clears the marks. A changed attribute (a class) writes
+ * its element's parent's content again, for now: litehtml matches selectors as it makes an element. */
+const markedParts = () => {
+  const list = changes.list, targets = [], out = [], restyled = [];
+  styled = [];
+  for (let i = 0; i < list.length; i++) {
+    const node = list[i], kind = node._dirty;
+    let target = null;
+    if ((kind & ATTRS) !== 0) target = node.parentNode;
+    else {
+      if ((kind & STYLE) !== 0) restyled.push(node);
+      if ((kind & CONTENT) !== 0) target = node;
+    }
+    if (target !== null && (target._dirty & TARGET) === 0) {
+      target._dirty |= TARGET;
+      targets.push(target);
+    }
+  }
+  let whole = false;
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    if (target.nodeType === 9) {
+      whole = true;
+      break;
+    }
+    if (target.nodeType !== 1) continue;
+    // in the page, in no part written again with it, and drawn
+    let inPage = false, covered = false, hidden = false, context = wholeTags.has(target.localName);
+    for (let x = target.parentNode; x !== null; x = x.parentNode) {
+      if (x.nodeType === 9) {
+        inPage = true;
+        break;
+      }
+      if ((x._dirty & TARGET) !== 0) covered = true;
+      const tag = x.localName;
+      if (skipped.has(tag)) hidden = true;
+      else if (tag !== 'html' && tag !== 'body' && wholeTags.has(tag)) context = true;
+    }
+    if (!inPage || covered || hidden) continue;
+    if (context) {
+      whole = true;
+      break;
+    }
+    // never written: no part of the page (an element in the page is written with the first part around it to change).
+    // A canvas or a void element is written with no content, whatever children a script gave it
+    if (target._porthId === undefined || target.localName === 'canvas' || voidTags.has(target.localName)) continue;
+    out.push(target);
+  }
+  for (let i = 0; i < restyled.length && !whole; i++) {
+    const node = restyled[i];
+    if (node.nodeType !== 1 || node._porthId === undefined) continue;
+    let inPage = false, covered = false, hidden = false, svg = node.localName === 'svg' || node.localName === 'math';
+    for (let x = node.parentNode; x !== null; x = x.parentNode) {
+      if (x.nodeType === 9) {
+        inPage = true;
+        break;
+      }
+      if ((x._dirty & TARGET) !== 0) covered = true;
+      const tag = x.localName;
+      if (skipped.has(tag)) hidden = true;
+      else if (tag === 'svg' || tag === 'math') svg = true;
+    }
+    if (!inPage || covered || hidden) continue;
+    // an SVG is drawn from its markup
+    if (svg) whole = true;
+    else styled.push(node);
+  }
+  for (let i = 0; i < targets.length; i++) targets[i]._dirty = 0;
+  clearMarks();
+  return whole ? null : out;
+};
+
+// the nodes a part written again took out stay numbered here, harmless (porth_html.cpp no longer knows their numbers)
+// until there are many: then those out of the page go
+let nodesKept = 0;
+const sweepNodes = () => {
+  if (nodes.size < nodesKept * 2 + 1024) return;
+  for (const [ id, node ] of [ ...nodes ]) if (!node.isConnected) nodes.delete(id);
+  nodesKept = nodes.size;
+};
+
+// --- the frame
+
 let lastText = '', lastWidth = 0, lastHeight = 0, lastScale = 0;
+// the version the page was last written at: -1, written whole next. lastText is the page as last written whole, while
+// porth_html.cpp holds it ('' once parts were made again): a whole page written the same is not laid out again
+let writtenVersion = -1, wholeLength = 0;
+const everyChange = !!process.env.PORTH_DOM_WHOLE;
+const writeWhole = () => {
+  nodes.clear();
+  pageCanvases.clear();
+  const text = '<!DOCTYPE html>' + write(document.documentElement);
+  wholeLength = text.length;
+  nodesKept = nodes.size;
+  return text;
+};
 // each canvas's version when the page was last painted
 const paintedVersions = new Map();
 
-// PORTH_DEBUG: how long writing the page out takes, and where its text last changed, once a second
+// PORTH_DEBUG: how long writing the page out takes, once a second
 const debug = !!process.env.PORTH_DEBUG;
-let debugSince = 0, debugWrites = 0, debugWriting = 0, debugChange = '';
-const changedAt = (a, b) => {
-  let i = 0;
-  while (i < a.length && i < b.length && a.charCodeAt(i) === b.charCodeAt(i)) i++;
-  return `...${b.slice(Math.max(0, i - 80), i + 60)}...`;
+let debugSince = 0, debugFrames = 0, debugWhole = 0, debugParts = 0, debugStyles = 0, debugPartFrames = 0, debugCharacters = 0, debugWriting = 0;
+const debugNote = () => {
+  const now = performance.now();
+  if (now - debugSince < 1000) return;
+  if (debugFrames > 0) console.error(`porth: page written whole ${debugWhole} times, in ${debugParts} parts and ${debugStyles} styles in ${debugPartFrames} frames (${debugCharacters} characters in all), not at all in ${debugFrames - debugWhole - debugPartFrames} of ${debugFrames} frames; ${(debugWriting / debugFrames).toFixed(3)} ms a frame writing`);
+  debugSince = now;
+  debugFrames = debugWhole = debugParts = debugStyles = debugPartFrames = debugCharacters = debugWriting = 0;
 };
+
 let shown = false, repaint = false;
 
 /** Lays out and paints the page's elements again where they changed: the frame loop calls it before each frame is
  * shown. Whether the overlay changed. */
 export const overlayFrame = () => {
   if (!shown && !drawable(document.body)) {
-    if (lastText === '') return false;
+    clearMarks();
+    if (writtenVersion === -1) return false;
+    writtenVersion = -1;
     lastText = '';
     overlayUpdate();
     return true;
   }
-  nodes.clear();
-  canvasVersions = [];
   const writeAt = debug ? performance.now() : 0;
-  const text = '<!DOCTYPE html>' + write(document.documentElement);
-  if (debug) {
-    const now = performance.now();
-    debugWriting += now - writeAt;
-    debugWrites++;
-    if (text !== lastText && lastText !== '') debugChange = changedAt(lastText, text);
-    if (now - debugSince > 1000) {
-      console.error(`porth: page written ${debugWrites} times, ${text.length} characters, ${(debugWriting / debugWrites).toFixed(2)} ms each${debugChange ? `; it last changed at ${JSON.stringify(debugChange)}` : ''}`);
-      debugSince = now;
-      debugWrites = 0;
-      debugWriting = 0;
-      debugChange = '';
+  const width = globalThis.innerWidth, height = globalThis.innerHeight, scale = globalThis.devicePixelRatio;
+  const resized = width !== lastWidth || height !== lastHeight || scale !== lastScale;
+  lastWidth = width;
+  lastHeight = height;
+  lastScale = scale;
+  // the whole page, written for the check before what changed is
+  const full = checking ? writeWhole() : '';
+  let text = null, parts = null, inners = null, styles = null;
+  if (writtenVersion === -1 || (everyChange && changes.version !== writtenVersion)) {
+    clearMarks();
+    text = full || writeWhole();
+  } else if (changes.version !== writtenVersion) {
+    parts = markedParts();
+    if (parts === null) text = full || writeWhole();
+    else if (parts.length === 0 && styled.length === 0) parts = null;
+    else {
+      styles = styled.map(node => node._style.cssText);
+      inners = [];
+      let length = 0;
+      for (let i = 0; i < parts.length; i++) length += (inners[i] = writeChildren(parts[i])).length;
+      // most of the page: written whole
+      if (length > wholeLength / 2) {
+        text = full || writeWhole();
+        parts = null;
+      }
     }
   }
-  // the canvases drawn on since: only where they are is painted again
-  let changed = [];
-  for (let i = 0; i < canvasVersions.length; i += 2) {
-    const id = canvasVersions[i], version = canvasVersions[i + 1];
+  writtenVersion = changes.version;
+  if (checking && check(full, text, parts, inners, styles)) {
+    text = full;
+    parts = null;
+  }
+  if (debug) {
+    debugFrames++;
+    if (text !== null) {
+      debugWhole++;
+      debugCharacters += text.length;
+    } else if (parts !== null) {
+      debugPartFrames++;
+      debugParts += parts.length;
+      debugStyles += styled.length;
+      for (const inner of inners) debugCharacters += inner.length;
+    }
+    debugWriting += performance.now() - writeAt;
+    debugNote();
+  }
+  // the canvases drawn on since they were painted: only where they are is painted again
+  const changed = [];
+  let gone = null;
+  for (const canvas of pageCanvases) {
+    if (!canvas.isConnected) {
+      (gone ??= []).push(canvas);
+      continue;
+    }
+    const context = canvas._context, id = context._id, version = context._version;
     if (paintedVersions.get(id) !== version) {
       changed.push(id);
       paintedVersions.set(id, version);
     }
   }
+  if (gone !== null) for (const canvas of gone) pageCanvases.delete(canvas);
   const changedCanvases = new Int32Array(changed);
-  const width = globalThis.innerWidth, height = globalThis.innerHeight, scale = globalThis.devicePixelRatio;
-  if (text !== lastText || width !== lastWidth || height !== lastHeight || scale !== lastScale) {
-    lastText = text;
-    lastWidth = width;
-    lastHeight = height;
-    lastScale = scale;
-    shown = htmlRender(text, width, height, scale);
+  let laidOut = false;
+  if (text !== null) {
+    if (text !== lastText || resized) {
+      lastText = text;
+      shown = htmlRender(text, width, height, scale);
+      laidOut = true;
+    }
+  } else if (parts !== null) {
+    let made = true;
+    for (let i = 0; i < parts.length && made; i++) made = htmlPatch(parts[i]._porthId, inners[i]);
+    for (let i = 0; i < styled.length && made; i++) made = htmlStyle(styled[i]._porthId, styles[i]);
+    lastText = '';
+    if (made) {
+      shown = htmlUpdate(width, height, scale);
+      sweepNodes();
+    } else {
+      // an element porth_html.cpp would not make again: the page, whole
+      lastText = writeWhole();
+      shown = htmlRender(lastText, width, height, scale);
+    }
+    laidOut = true;
+  } else if (resized) {
+    shown = htmlUpdate(width, height, scale);
+    laidOut = true;
+  }
+  if (laidOut) {
     repaint = false;
     overlayUpdate();
     return true;
@@ -217,6 +356,134 @@ export const overlayFrame = () => {
     return true;
   }
   return false;
+};
+
+// --- PORTH_DOM_CHECK=1
+
+let lastFull = '', checkFrames = 0, checkChanged = 0, checkParts = 0, checkStyles = 0, checkSame = 0, checkWhole = 0, misses = 0, wrong = 0, reports = 0;
+const untracked = new Set();
+
+// an element as a selector names it
+const describe = node => {
+  if (!node || node.nodeType !== 1) return node ? node.nodeName : '?';
+  const id = node._idValue, classes = node.classList._names;
+  return `<${node.localName}${id ? `#${id}` : ''}${classes.length > 0 ? `.${classes.join('.')}` : ''}>`;
+};
+const kindNames = [ '', 'style', 'attributes', 'style+attributes', 'content', 'content+style', 'content+attributes', 'all' ];
+const lastMarks = () => recentMarks().map(([ what, node, kind ]) => `${what} ${kindNames[kind]} ${describe(node)}`).join(', ') || 'none';
+
+// where two texts first differ, and the numbered element around that place in the second
+const difference = (a, b) => {
+  let i = 0;
+  while (i < a.length && i < b.length && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+  const at = b.lastIndexOf(' data-porth="', i), id = at < 0 ? 0 : parseInt(b.slice(at + 13), 10);
+  return `at ${JSON.stringify(`...${b.slice(Math.max(0, i - 80), i)}|${b.slice(i, i + 60)}...`)} (was ${JSON.stringify(`...${a.slice(i, i + 60)}...`)}), in ${describe(nodes.get(id))}`;
+};
+
+// where a tag that starts at `at` ends: past its '>', which quoted attribute values may hold
+const tagEnd = (text, at) => {
+  let quote = 0;
+  for (let i = at; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (quote !== 0) { if (c === quote) quote = 0; }
+    else if (c === 34 || c === 39) quote = c;
+    else if (c === 62) return i + 1;
+  }
+  return text.length;
+};
+// [ start, end ] of the content of the element numbered id in a page's text, or null
+const contentOf = (text, id) => {
+  const at = text.indexOf(` data-porth="${id}"`);
+  if (at < 0) return null;
+  const open = tagEnd(text, at);
+  let depth = 1, i = open;
+  while (i < text.length) {
+    const lt = text.indexOf('<', i);
+    if (lt < 0) return null;
+    if (text.charCodeAt(lt + 1) === 47) {
+      if (--depth === 0) return [ open, lt ];
+      i = tagEnd(text, lt);
+      continue;
+    }
+    let k = lt + 1;
+    while (k < text.length && /[A-Za-z0-9-]/.test(text[k])) k++;
+    const tag = text.slice(lt + 1, k).toLowerCase();
+    i = tagEnd(text, k);
+    if (tag === 'style') i = tagEnd(text, text.indexOf('</style', i));
+    else if (!voidTags.has(tag)) depth++;
+  }
+  return null;
+};
+
+const report = message => {
+  if (reports++ < 40) console.error(`porth: DOM check: ${message}`);
+};
+
+/** Compares what the frame writes with the whole page: whether it is wrong (the whole page is laid out then). */
+const check = (full, text, parts, inners, styles) => {
+  checkFrames++;
+  let bad = false;
+  if (lastFull !== '' && text === null) {
+    if (parts === null) {
+      if (full !== lastFull) {
+        misses++;
+        bad = true;
+        report(`the page changed with no mark ${difference(lastFull, full)}; the last marks: ${lastMarks()}`);
+      }
+    } else {
+      checkChanged++;
+      // the parts, put in last frame's text in place of what they replace
+      let made = lastFull;
+      for (let i = 0; i < parts.length; i++) {
+        const range = contentOf(made, parts[i]._porthId);
+        if (range === null) {
+          report(`a part written again is not in last frame's page: ${describe(parts[i])} (${parts[i]._porthId})`);
+          bad = true;
+          continue;
+        }
+        if (made.slice(range[0], range[1]) === inners[i]) checkSame++;
+        made = made.slice(0, range[0]) + inners[i] + made.slice(range[1]);
+      }
+      for (let i = 0; i < styled.length; i++) {
+        const at = made.indexOf(` data-porth="${styled[i]._porthId}"`);
+        if (at < 0) {
+          report(`an element whose style was set is not in last frame's page: ${describe(styled[i])} (${styled[i]._porthId})`);
+          bad = true;
+          continue;
+        }
+        // its style attribute, which is written last in its tag
+        const end = tagEnd(made, at), open = made.slice(at, end - 1), was = open.indexOf(' style="');
+        const tag = (was < 0 ? open : open.slice(0, was)) + (styles[i] !== '' ? ` style="${escapeAttribute(styles[i])}"` : '');
+        if (tag === open) checkSame++;
+        made = made.slice(0, at) + tag + made.slice(end - 1);
+      }
+      checkParts += parts.length;
+      checkStyles += styled.length;
+      if (made !== full) {
+        wrong++;
+        bad = true;
+        report(`the parts written again (${parts.map(describe).join(', ')}) and styles set (${styled.map(describe).join(', ')}) do not make the page ${difference(made, full)}; the last marks: ${lastMarks()}`);
+      }
+    }
+  } else if (text !== null) checkWhole++;
+  lastFull = full;
+  // style properties set with no accessor, which are not drawn: once a second or so
+  if (checkFrames % 120 === 1) findUntracked(document.documentElement);
+  if (checkFrames % 600 === 0) console.error(`porth: DOM check: ${checkFrames} frames, ${checkWhole} written whole, ${checkChanged} in parts (${checkParts} parts and ${checkStyles} styles, ${checkSame} of them unchanged), ${misses} changes missed, ${wrong} wrong`);
+  return bad;
+};
+
+const findUntracked = node => {
+  if (node.nodeType !== 1) return;
+  const style = node._style;
+  if (style !== undefined) {
+    for (const name in style) {
+      if (name === '_v' || name === '_owner' || name === '_text' || name === '_source' || untracked.has(name)) continue;
+      untracked.add(name);
+      report(`style.${name} set on ${describe(node)} has no accessor: it is not drawn (scripts/gen-style.js lists them)`);
+    }
+  }
+  for (const child of node.childNodes) findUntracked(child);
 };
 
 // --- sizes as scripts read them (clientWidth, getBoundingClientRect): as the page was laid out, laid out first once a

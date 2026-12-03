@@ -1,6 +1,8 @@
 // the slice of the DOM that rendering code touches: elements, events with bubbling, document and window
 import { decodeImageBytes, encodePng, pngUrl, screenScale, setPointerLock, setFullscreen, safeArea, touchPrimary } from './native.js';
 import { readUrl, fileUrlPath } from './resources.js';
+import { touch, ATTRS, CONTENT } from './dom-changes.js';
+import { CSSStyleDeclaration } from './style.js';
 
 // --- events
 
@@ -95,6 +97,8 @@ export class DOMNode extends DOMEventTarget {
     this.nodeType = nodeType;
     this.parentNode = null;
     this.childNodes = [];
+    // the kinds of change marked on it since the overlay last wrote the page (runtime/dom-changes.js)
+    this._dirty = 0;
   }
   // the child list itself when it holds elements only, as it mostly does
   get children() {
@@ -137,6 +141,7 @@ export class DOMNode extends DOMEventTarget {
     node.parentNode?.removeChild(node);
     this.childNodes.push(node);
     node.parentNode = this;
+    touch(this, CONTENT, 'appendChild');
     return node;
   }
   insertBefore(node, ref) {
@@ -150,11 +155,15 @@ export class DOMNode extends DOMEventTarget {
     if (i === -1) this.childNodes.push(node);
       else this.childNodes.splice(i, 0, node);
     node.parentNode = this;
+    touch(this, CONTENT, 'insertBefore');
     return node;
   }
   removeChild(node) {
     const i = this.childNodes.indexOf(node);
-    if (i !== -1) this.childNodes.splice(i, 1);
+    if (i !== -1) {
+      this.childNodes.splice(i, 1);
+      touch(this, CONTENT, 'removeChild');
+    }
     node.parentNode = null;
     return node;
   }
@@ -183,8 +192,10 @@ export class DOMNode extends DOMEventTarget {
   }
   _clear() {
     const nodes = this.childNodes;
+    if (nodes.length === 0) return;
     for (let i = 0; i < nodes.length; i++) nodes[i].parentNode = null;
     nodes.splice(0, nodes.length);
+    touch(this, CONTENT, 'clear');
   }
   contains(node) {
     for (let x = node; x; x = x.parentNode) if (x === this) return true;
@@ -208,7 +219,7 @@ export class DOMNode extends DOMEventTarget {
   set textContent(value) {
     const text = value === null || value === undefined ? '' : String(value);
     const only = this.childNodes.length === 1 ? this.childNodes[0] : null;
-    // a counter rewritten each frame keeps its one text node
+    // a counter rewritten each frame keeps its one text node (which marks this only when its text changed)
     if (only !== null && only.nodeType === 3 && text !== '') {
       only.data = text;
       return;
@@ -238,18 +249,26 @@ export class DOMNode extends DOMEventTarget {
   getElementsByClassName(name) { return this.querySelectorAll('.' + String(name).trim().split(/\s+/).join('.')); }
 }
 
-/** A text node or a comment. */
+/** A text node or a comment. A text node's change marks its parent's content. */
 export class CharacterData extends DOMNode {
   constructor(nodeName, nodeType, data) {
     super(nodeName, nodeType);
-    this.data = data;
+    this._data = data;
   }
-  get nodeValue() { return this.data; }
-  set nodeValue(value) { this.data = String(value); }
-  get textContent() { return this.data; }
-  set textContent(value) { this.data = String(value); }
-  get length() { return this.data.length; }
-  _shallowClone() { return new CharacterData(this.nodeName, this.nodeType, this.data); }
+  get data() { return this._data; }
+  set data(value) {
+    value = value === null || value === undefined ? '' : String(value);
+    if (value === this._data) return;
+    this._data = value;
+    const parent = this.parentNode;
+    if (parent !== null && this.nodeType === 3) touch(parent, CONTENT, 'data');
+  }
+  get nodeValue() { return this._data; }
+  set nodeValue(value) { this.data = value; }
+  get textContent() { return this._data; }
+  set textContent(value) { this.data = value; }
+  get length() { return this._data.length; }
+  _shallowClone() { return new CharacterData(this.nodeName, this.nodeType, this._data); }
 }
 
 // what append() and its kin take: nodes, and strings as text
@@ -422,7 +441,7 @@ const pseudoMatches = (node, name, argument) => {
 const matchesChecks = (node, checks) => {
   for (let i = 0; i < checks.length; i++) {
     const check = checks[i], kind = check[0];
-    if (kind === '#') { if (node.id !== check[1]) return false; }
+    if (kind === '#') { if (node._idValue !== check[1]) return false; }
     else if (kind === '.') { if (!node.classList.contains(check[1])) return false; }
     else if (kind === '[') { if (!attributeMatches(node.getAttribute(check[1]), check[2], check[3])) return false; }
     else if (kind === ':') { if (!pseudoMatches(node, check[1], check[2])) return false; }
@@ -679,8 +698,8 @@ const parseMarkup = (parent, html, foreign) => {
 };
 
 const serialize = node => {
-  if (node.nodeType === 3) return escapeText(node.data);
-  if (node.nodeType === 8) return `<!--${node.data}-->`;
+  if (node.nodeType === 3) return escapeText(node._data);
+  if (node.nodeType === 8) return `<!--${node._data}-->`;
   if (node.nodeType !== 1) return serializeChildren(node);
   const tag = node.localName;
   let out = '<' + tag;
@@ -688,7 +707,7 @@ const serialize = node => {
   out += '>';
   if (voidTags.has(tag)) return out;
   if (tag === 'script' || tag === 'style') {
-    for (const child of node.childNodes) if (child.nodeType === 3) out += child.data;
+    for (const child of node.childNodes) if (child.nodeType === 3) out += child._data;
   } else out += serializeChildren(node);
   return `${out}</${tag}>`;
 };
@@ -700,48 +719,44 @@ const serializeChildren = node => {
 
 // --- elements
 
-// element.style: properties are plain fields, nothing lays out from them
-class CSSStyleDeclaration {
-  setProperty(name, value) { this[name] = String(value); }
-  getPropertyValue(name) { return this[name] ?? ''; }
-  removeProperty(name) {
-    const old = this[name] ?? '';
-    delete this[name];
-    return old;
-  }
-}
-
-// a CSS property's name as a style field: background-color is backgroundColor, a custom property its own name
-export const styleField = name => name.startsWith('--') ? name : name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
-
-// a style attribute: kept whole as cssText, where getComputedStyle reads it, and as a field per declaration
-const setStyleText = (style, text) => {
-  style.cssText = text;
-  for (const declaration of text.split(';')) {
-    const colon = declaration.indexOf(':');
-    if (colon < 0) continue;
-    const name = declaration.slice(0, colon).trim();
-    if (name === '') continue;
-    style[styleField(name)] = declaration.slice(colon + 1).trim();
-  }
-};
+// element.style: runtime/style.js. An attribute's or class's change marks the element's attributes (ATTRS), for
+// runtime/overlay.js: each mutation below compares, and marks only what changed
 
 /** element.classList: the names className reads and writes. */
 class DOMTokenList {
-  constructor() {
+  constructor(owner) {
     this._names = [];
+    this._owner = owner;
   }
+  _changed() { touch(this._owner, ATTRS, 'class'); }
   get length() { return this._names.length; }
   get value() { return this._names.join(' '); }
-  set value(text) { this._names = String(text).split(/\s+/).filter(x => x !== ''); }
+  set value(text) {
+    const names = String(text).split(/\s+/).filter(x => x !== ''), old = this._names;
+    this._names = names;
+    if (names.length !== old.length) return this._changed();
+    for (let i = 0; i < names.length; i++) if (names[i] !== old[i]) return this._changed();
+  }
   item(i) { return this._names[i] ?? null; }
   contains(name) { return this._names.includes(name); }
-  add(...names) { for (const name of names) if (!this._names.includes(name)) this._names.push(name); }
+  add(...names) {
+    let added = false;
+    for (const name of names) {
+      if (this._names.includes(name)) continue;
+      this._names.push(name);
+      added = true;
+    }
+    if (added) this._changed();
+  }
   remove(...names) {
+    let removed = false;
     for (const name of names) {
       const i = this._names.indexOf(name);
-      if (i !== -1) this._names.splice(i, 1);
+      if (i === -1) continue;
+      this._names.splice(i, 1);
+      removed = true;
     }
+    if (removed) this._changed();
   }
   toggle(name, force) {
     const on = force === undefined ? !this._names.includes(name) : !!force;
@@ -752,7 +767,10 @@ class DOMTokenList {
   replace(old, name) {
     const i = this._names.indexOf(old);
     if (i === -1) return false;
-    this._names[i] = name;
+    if (name !== old) {
+      this._names[i] = name;
+      this._changed();
+    }
     return true;
   }
   forEach(callback) { this._names.slice().forEach((name, i) => callback(name, i, this)); }
@@ -760,6 +778,39 @@ class DOMTokenList {
   [Symbol.iterator]() { return this._names[Symbol.iterator](); }
   toString() { return this._names.join(' '); }
 }
+
+// element.dataset: the data-* attributes, read and written through (made on first use: few elements are asked)
+const dataNames = new Map();
+const dataName = key => {
+  let out = dataNames.get(key);
+  if (out === undefined) dataNames.set(key, out = 'data-' + key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()));
+  return out;
+};
+const dataKey = name => name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+const datasetHandler = {
+  get(target, key) {
+    if (typeof key !== 'string') return undefined;
+    return target.element._attributes.get(dataName(key));
+  },
+  set(target, key, value) {
+    if (typeof key === 'string') target.element.setAttribute(dataName(key), value);
+    return true;
+  },
+  has(target, key) { return typeof key === 'string' && target.element._attributes.has(dataName(key)); },
+  deleteProperty(target, key) {
+    if (typeof key === 'string') target.element.removeAttribute(dataName(key));
+    return true;
+  },
+  ownKeys(target) {
+    const out = [];
+    for (const name of target.element._attributes.keys()) if (name.startsWith('data-')) out.push(dataKey(name));
+    return out;
+  },
+  getOwnPropertyDescriptor(target, key) {
+    const value = typeof key === 'string' ? target.element._attributes.get(dataName(key)) : undefined;
+    return value === undefined ? undefined : { value, writable: true, enumerable: true, configurable: true };
+  },
+};
 
 // attributes that are also a property of the same name: text, and present-or-absent ones
 const textProperties = new Set([ 'value', 'type', 'name', 'min', 'max', 'step', 'href', 'src', 'title', 'placeholder' ]);
@@ -770,13 +821,24 @@ export class HTMLElement extends DOMNode {
     super(tagName.toUpperCase(), 1);
     this.tagName = tagName.toUpperCase();
     this.localName = tagName.toLowerCase();
-    this.id = '';
-    this.style = new CSSStyleDeclaration();
-    this.dataset = {};
+    this._idValue = '';
+    this._style = new CSSStyleDeclaration(this);
+    this._dataset = null;
     this.tabIndex = -1;
     this._attributes = new Map();
-    this.classList = new DOMTokenList();
+    this.classList = new DOMTokenList(this);
   }
+  get id() { return this._idValue; }
+  set id(value) {
+    value = String(value);
+    if (value === this._idValue) return;
+    this._idValue = value;
+    touch(this, ATTRS, 'id');
+  }
+  // an assignment sets its text: el.style = 'color: red'
+  get style() { return this._style; }
+  set style(text) { this._style.cssText = text; }
+  get dataset() { return this._dataset ??= new Proxy({ element: this }, datasetHandler); }
   // hidden, inert and disabled are their attributes, as in a browser: setting one false takes the attribute away
   // (<div inert> made live with div.inert = false is not inert)
   get hidden() { return this._attributes.has('hidden'); }
@@ -786,8 +848,12 @@ export class HTMLElement extends DOMNode {
   get disabled() { return this._attributes.has('disabled'); }
   set disabled(on) { this._flag('disabled', on); }
   _flag(name, on) {
-    if (!on) this._attributes.delete(name);
-    else if (!this._attributes.has(name)) this._attributes.set(name, '');
+    if (!on) {
+      if (this._attributes.delete(name)) touch(this, ATTRS, name);
+    } else if (!this._attributes.has(name)) {
+      this._attributes.set(name, '');
+      touch(this, ATTRS, name);
+    }
   }
   get className() { return this.classList.value; }
   set className(text) { this.classList.value = text; }
@@ -808,27 +874,41 @@ export class HTMLElement extends DOMNode {
     parent.insertBefore(fragment, this);
     parent.removeChild(this);
   }
+  // the style attribute is the style's text (it is not kept here); id and class are kept here and where scripts read
+  // them, which a change marks
   setAttribute(name, value) {
     value = String(value);
-    this._attributes.set(name, value);
+    if (name === 'style') {
+      this._style.cssText = value;
+      return;
+    }
+    if (this._attributes.get(name) !== value) {
+      this._attributes.set(name, value);
+      touch(this, ATTRS, name);
+    }
     if (name === 'id') this.id = value;
     else if (name === 'class') this.className = value;
-    else if (name === 'style') setStyleText(this.style, value);
     else if (textProperties.has(name)) this[name] = value;
     else if (flagProperties.has(name)) this[name] = true;
     // a canvas's or an image's size
     else if ((name === 'width' || name === 'height') && typeof this[name] === 'number') this[name] = parseInt(value, 10) || 0;
-    else if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
   }
-  // id and class are read where scripts write them
   getAttribute(name) {
-    if (name === 'id') return this.id !== '' || this._attributes.has('id') ? this.id : null;
+    if (name === 'id') return this._idValue !== '' || this._attributes.has('id') ? this._idValue : null;
     if (name === 'class') return this.classList.length > 0 || this._attributes.has('class') ? this.className : null;
+    if (name === 'style') {
+      const style = this._style, text = style._source ?? style.cssText;
+      return text !== '' ? text : null;
+    }
     return this._attributes.get(name) ?? null;
   }
   hasAttribute(name) { return this.getAttribute(name) !== null; }
   removeAttribute(name) {
-    this._attributes.delete(name);
+    if (name === 'style') {
+      this._style.cssText = '';
+      return;
+    }
+    if (this._attributes.delete(name)) touch(this, ATTRS, name);
     if (name === 'id') this.id = '';
     else if (name === 'class') this.className = '';
     else if (flagProperties.has(name)) this[name] = false;
@@ -841,8 +921,9 @@ export class HTMLElement extends DOMNode {
   }
   getAttributeNames() {
     const names = [ ...this._attributes.keys() ];
-    if (this.id !== '' && !this._attributes.has('id')) names.push('id');
+    if (this._idValue !== '' && !this._attributes.has('id')) names.push('id');
     if (this.classList.length > 0 && !this._attributes.has('class')) names.push('class');
+    if (this._style.cssText !== '') names.push('style');
     return names;
   }
   setAttributeNS(namespace, name, value) { this.setAttribute(name, value); }
@@ -852,10 +933,9 @@ export class HTMLElement extends DOMNode {
   _shallowClone() {
     const copy = document.createElement(this.localName);
     for (const [ name, value ] of this._attributes) copy.setAttribute(name, value);
-    copy.id = this.id;
+    copy.id = this._idValue;
     copy.className = this.className;
-    for (const name in this.style) copy.style[name] = this.style[name];
-    for (const name in this.dataset) copy.dataset[name] = this.dataset[name];
+    copy._style.cssText = this._style.cssText;
     return copy;
   }
   focus() { document.activeElement = this; }
@@ -990,12 +1070,14 @@ export class HTMLCanvasElement extends HTMLElement {
   // at the context's next call, after the script set its styles again
   get width() { return this._width; }
   set width(value) {
+    if (value !== this._width) touch(this, ATTRS, 'width');
     this._width = value;
     const context = this._context;
     if (context !== null && context._resized) context._resized();
   }
   get height() { return this._height; }
   set height(value) {
+    if (value !== this._height) touch(this, ATTRS, 'height');
     this._height = value;
     const context = this._context;
     if (context !== null && context._resized) context._resized();
@@ -1014,6 +1096,8 @@ export class HTMLCanvasElement extends HTMLElement {
     if (context === null) return null;
     this._context = context;
     this._contextType = type;
+    // a 2d canvas is drawn in the page from now on
+    touch(this, ATTRS, 'getContext');
     return context;
   }
   // the window's canvas fills it; others report their buffer size in css pixels
@@ -1050,7 +1134,11 @@ export class HTMLImageElement extends HTMLElement {
   // reflects it (the page's markup, which the overlay draws, has it)
   set src(url) {
     this._src = url;
-    this._attributes.set('src', String(url));
+    const value = String(url);
+    if (this._attributes.get('src') !== value) {
+      this._attributes.set('src', value);
+      touch(this, ATTRS, 'src');
+    }
     this.complete = false;
     setTimeout(() => this._load(), 0);
   }
@@ -1123,7 +1211,7 @@ class Document extends DOMNode {
   createDocumentFragment() { return new DOMNode('#document-fragment', 11); }
   // a page's static markup isn't here, so asking for an id makes that element in <body>
   getElementById(id) {
-    const found = this._find(this, x => x.id === id);
+    const found = this._find(this, x => x._idValue === id);
     if (found) return found;
     const element = new HTMLElement('div');
     element.id = id;
@@ -1165,21 +1253,17 @@ globalThis.dispatchEvent = event => windowTarget.dispatchEvent(event);
 // shorthands spelled out and env(safe-area-inset-*) resolved: how a page measures the notch
 const sides = [ 'Top', 'Right', 'Bottom', 'Left' ];
 globalThis.getComputedStyle = element => {
-  const style = element.style, text = style.cssText;
-  if (typeof text !== 'string' || text === '') return style;
-  const insets = text.includes('env(') ? safeArea() : null;
-  const computed = new CSSStyleDeclaration();
-  for (const name in style) computed[name] = style[name];
-  for (const declaration of text.split(';')) {
-    const colon = declaration.indexOf(':');
-    if (colon < 0) continue;
-    const name = declaration.slice(0, colon).trim().replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
-    let value = declaration.slice(colon + 1).trim();
-    if (insets) value = value.replace(/env\(\s*safe-area-inset-(top|right|bottom|left)[^)]*\)/g, (_, side) => `${insets[[ 'top', 'right', 'bottom', 'left' ].indexOf(side)]}px`);
-    computed[name] = value;
+  // a copy, which a change does not mark: no element's style
+  const computed = new CSSStyleDeclaration(null), values = element?._style?._v;
+  if (values === undefined) return computed;
+  const insets = element._style.cssText.includes('env(') ? safeArea() : null, out = computed._v;
+  for (const name in values) {
+    let value = values[name];
+    if (insets !== null) value = value.replace(/env\(\s*safe-area-inset-(top|right|bottom|left)[^)]*\)/g, (_, side) => `${insets[[ 'top', 'right', 'bottom', 'left' ].indexOf(side)]}px`);
+    out[name] = value;
     if (name === 'padding' || name === 'margin') {
       const parts = value.split(/\s+/);
-      for (let i = 0; i < 4; i++) computed[name + sides[i]] = parts[i] ?? parts[i - 2] ?? parts[0];
+      for (let i = 0; i < 4; i++) out[name + sides[i]] = parts[i] ?? parts[i - 2] ?? parts[0];
     }
   }
   return computed;

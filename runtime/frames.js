@@ -10,6 +10,7 @@ import { pollGamepads } from './gamepads.js';
 import { saveStorage } from './storage.js';
 import { stats } from './stats.js';
 import { overlayFrame, overlayTarget, overlayCursor } from './overlay.js';
+import { touch, ATTRS } from './dom-changes.js';
 
 let surface = null; // the canvas drawing into the window
 let shownDraws = 0; // the draw count when the window was last presented
@@ -89,9 +90,14 @@ const glCanvases = [];
 const pickSurface = () => {
   const shown = glCanvases.find(x => document.contains(x)) ?? glCanvases[glCanvases.length - 1];
   if (shown === surface) return;
-  if (surface !== null) surface._surface = false;
+  // the overlay writes the window's canvas as a hole, another as its pixels
+  if (surface !== null) {
+    surface._surface = false;
+    touch(surface, ATTRS, 'surface');
+  }
   surface = shown;
   surface._surface = true;
+  touch(surface, ATTRS, 'surface');
 };
 
 // the first canvas to ask for a context opens the window, with the graphics API it asked for: `open` is

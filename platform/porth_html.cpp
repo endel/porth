@@ -2811,17 +2811,29 @@ bool tick_motions() {
 // inline SVGs' markup with the page's CSS on their elements (below, after the elements' numbers)
 void restyle_svgs();
 
+// PORTH_DEBUG: what recollect's steps took, in all, in ns: boxes, text styles, motions, svgs
+uint64_t recollect_ns[4] = {};
+
 void recollect() {
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
   reset_ratios();
   ratio_boxes.clear();
   transform_boxes.clear();
   transform_index.clear();
-  if (doc && doc->root()) {
-    collect_boxes(doc->root());
-    apply_text_styles(doc->root(), text_style());
-  }
+  if (doc && doc->root()) collect_boxes(doc->root());
+  const uint64_t t1 = debug ? SDL_GetTicksNS() : 0;
+  if (doc && doc->root()) apply_text_styles(doc->root(), text_style());
+  const uint64_t t2 = debug ? SDL_GetTicksNS() : 0;
   collect_motions();
+  const uint64_t t3 = debug ? SDL_GetTicksNS() : 0;
   restyle_svgs();
+  if (debug) {
+    recollect_ns[0] += t1 - t0;
+    recollect_ns[1] += t2 - t1;
+    recollect_ns[2] += t3 - t2;
+    recollect_ns[3] += SDL_GetTicksNS() - t3;
+  }
 }
 
 // after litehtml computed some elements' styles again (:hover), which drops what porth set on them: the boxes collected
@@ -3058,6 +3070,7 @@ bool enclosing(const std::string &html, size_t from, size_t to, text_element &ou
 // it could: not for a change to the head, a stylesheet, the body itself or most of the page, nor in an element whose
 // content litehtml parses otherwise than as the body's (SVG, tables, select), which are made with the page
 int patches = 0;
+bool patchable(const litehtml::element::ptr &el);
 
 bool patch(const std::string &before, const std::string &after) {
   const size_t shorter = std::min(before.size(), after.size());
@@ -3068,14 +3081,7 @@ bool patch(const std::string &before, const std::string &after) {
   if (!enclosing(after, prefix, after.size() - suffix, element) || element.id <= 0) return false;
   if (element.close - element.open_end > after.size() / 2) return false;
   const auto found = numbered.find(element.id);
-  if (found == numbered.end()) return false;
-  static const char *const whole[] = { "html", "head", "body", "svg", "math", "table", "thead", "tbody", "tfoot", "tr", "colgroup", "select", "style", "title" };
-  for (auto e = found->second; e; e = e->parent()) {
-    const std::string tag = lower(e->get_tagName() ? e->get_tagName() : "");
-    if (e == found->second && (tag == "html" || tag == "body")) return false;
-    if (tag == "html" || tag == "body") break;
-    for (const char *t : whole) if (tag == t) return false;
-  }
+  if (found == numbered.end() || !patchable(found->second)) return false;
   const std::string inner = after.substr(element.open_end, element.close - element.open_end);
   if (inner.find("<style") != std::string::npos || inner.find("<link") != std::string::npos) return false;
   doc->append_children_from_string(*found->second, prepare_page(inner).c_str(), true);
@@ -3083,6 +3089,67 @@ bool patch(const std::string &before, const std::string &after) {
   if (doc->root()) number_elements(doc->root());
   patches++;
   return true;
+}
+
+// --- a part of the page made again by its number: runtime/overlay.js marks what the DOM changed and writes only the
+// content of the elements it changed (porth_html_patch), with no text of the whole page to compare
+
+// the numbers of an element's descendants taken away, where they are still theirs: a number may already name the
+// element's new copy, made under another parent earlier in the frame
+void unnumber(const litehtml::element::ptr &el) {
+  for (const auto &child : el->children()) {
+    if (const char *attr = child->get_attr("data-porth")) {
+      const auto found = numbered.find(std::atoi(attr));
+      if (found != numbered.end() && found->second == child) numbered.erase(found);
+    }
+    unnumber(child);
+  }
+}
+
+// parts made again since the page was last laid out
+bool parts_changed = false;
+// PORTH_DEBUG: the time porth_html_patch and porth_html_style have taken, in all
+uint64_t patch_parse_ns = 0;
+// styles set in place (porth_html_style)
+int styled = 0;
+
+// litehtml makes these elements' content otherwise than as the body's, or they are not the body's: made with the page
+bool patchable(const litehtml::element::ptr &el) {
+  static const char *const whole[] = { "html", "head", "body", "svg", "math", "table", "thead", "tbody", "tfoot", "tr", "colgroup", "select", "style", "title" };
+  for (auto e = el; e; e = e->parent()) {
+    const std::string tag = lower(e->get_tagName() ? e->get_tagName() : "");
+    if (e == el && (tag == "html" || tag == "body")) return false;
+    if (tag == "html" || tag == "body") break;
+    for (const char *t : whole) if (tag == t) return false;
+  }
+  return true;
+}
+
+// PORTH_DEBUG: where a layout of the page goes, once a second
+void note_layout(uint64_t parse, uint64_t laying, uint64_t painting, size_t bytes) {
+  static uint64_t last = 0, parses = 0, layouts = 0, paints = 0, count = 0, made = 0;
+  static int patched = 0, restyled = 0;
+  static size_t written = 0;
+  parses += parse;
+  layouts += laying;
+  paints += painting;
+  written += bytes;
+  count++;
+  const uint64_t now = SDL_GetTicksNS();
+  if (now - last > 1000000000ull) {
+    fprintf(stderr, "porth: page laid out %llu times (%d from parts made again, %d styles set), %zu bytes written: parse %.2f ms, layout %.2f ms, paint %.2f ms each\n",
+      (unsigned long long)count, patches - patched, styled - restyled, written, parses / 1e6 / count, layouts / 1e6 / count, paints / 1e6 / count);
+    // the parse's parts: what litehtml did for the parts and styles (its parse, its render tree), then porth's collecting
+    fprintf(stderr, "porth:   parts and styles %.2f ms, then boxes %.2f, text styles %.2f, motions %.2f, svgs %.2f ms each\n", (patch_parse_ns - made) / 1e6 / count,
+      recollect_ns[0] / 1e6 / count, recollect_ns[1] / 1e6 / count, recollect_ns[2] / 1e6 / count, recollect_ns[3] / 1e6 / count);
+    made = patch_parse_ns;
+    for (uint64_t &ns : recollect_ns) ns = 0;
+    patched = patches;
+    restyled = styled;
+    last = now;
+    parses = layouts = paints = count = 0;
+    written = 0;
+  }
 }
 
 // whether anything was painted: a page of only a canvas leaves the overlay empty and the window shows the canvas
@@ -3185,10 +3252,11 @@ void dump_boxes(FILE *out, const litehtml::element::ptr &el, int depth) {
   for (const auto &child : el->children()) dump_boxes(out, child, depth + 1);
 }
 
+// html is null when only parts were made again: the boxes alone are written then
 void dump_page(const char *html) {
   static const char *path = getenv("PORTH_PAGE_DUMP");
   if (!path || !doc) return;
-  if (FILE *out = fopen(path, "wb")) {
+  if (FILE *out = html ? fopen(path, "wb") : nullptr) {
     fputs(html, out);
     fclose(out);
   }
@@ -3216,8 +3284,9 @@ int porth_html_render(const char *html, double width, double height, double scal
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
   const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
   if (fresh) {
-    // the part that changed made again, or else the page
-    if (!(doc && patch(last_html, html))) {
+    // the part that changed made again, or else the page (always after parts were made again by number: the last text
+    // is not what the document holds then)
+    if (!(doc && !last_html.empty() && patch(last_html, html))) {
       ratio_boxes.clear();
       doc = litehtml::document::createFromString(prepare_page(html), page, page_master_css);
       // the old document's fonts are gone, and the copies made of them
@@ -3236,22 +3305,95 @@ int porth_html_render(const char *html, double width, double height, double scal
   const uint64_t t2 = debug ? SDL_GetTicksNS() : 0;
   tick_motions();
   visible = paint();
+  parts_changed = false;
+  if (debug) note_layout(t1 - t0, t2 - t1, SDL_GetTicksNS() - t2, strlen(html));
+  return visible ? 1 : 0;
+}
+
+int porth_html_patch(int id, const char *inner) {
+  if (!doc) return 0;
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
+  const auto found = numbered.find(id);
+  if (found == numbered.end() || !patchable(found->second)) return 0;
+  const std::string markup = prepare_page(inner);
+  if (markup.find("<style") != std::string::npos || markup.find("<link") != std::string::npos) return 0;
+  const litehtml::element::ptr el = found->second;
+  unnumber(el);
+  doc->append_children_from_string(*el, markup.c_str(), true);
+  for (const auto &child : el->children()) number_elements(child);
+  // the last text is not what the document holds now: the next whole page is parsed, not compared with it
+  last_html.clear();
+  parts_changed = true;
+  patches++;
+  if (debug) patch_parse_ns += SDL_GetTicksNS() - t0;
+  return 1;
+}
+
+int porth_html_style(int id, const char *text) {
+  if (!doc) return 0;
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
+  const auto found = numbered.find(id);
+  if (found == numbered.end()) return 0;
+  const litehtml::element::ptr el = found->second;
+  // an SVG's markup is what is drawn of it
+  for (auto e = el; e; e = e->parent()) {
+    const std::string tag = lower(e->get_tagName() ? e->get_tagName() : "");
+    if (tag == "svg" || tag == "math") return 0;
+  }
+  const std::string css = rename_properties(resolve_env(text));
+  const char *was = el->get_attr("style");
+  if (css == (was ? was : "")) return 1;
+  // as litehtml restyles an element for :hover (element::find_styles_changes): its rules applied again from the
+  // matches it keeps, its style attribute over them, and its render tree made again when a display changed
+  std::vector<std::pair<litehtml::element *, litehtml::style_display>> displays;
+  const auto save = [&](const auto &self, const litehtml::element::ptr &e) -> void {
+    displays.emplace_back(e.get(), e->css().get_display());
+    for (const auto &child : e->children()) self(self, child);
+  };
+  save(save, el);
+  const size_t children = el->children().size();
+  el->set_attr("style", css.c_str());
+  el->refresh_styles();
+  el->compute_styles();
+  bool rebuild = el->children().size() != children;
+  for (const auto &[e, display] : displays) rebuild = rebuild || e->css().get_display() != display;
+  // the render tree made again, with nothing appended
+  if (rebuild) doc->append_children_from_string(*el, "", false);
+  last_html.clear();
+  parts_changed = true;
+  styled++;
+  if (debug) patch_parse_ns += SDL_GetTicksNS() - t0;
+  return 1;
+}
+
+int porth_html_update(double width, double height, double scale) {
+  if (!page || !doc) return 0;
+  // painted whole below
+  motion_changed.clear();
+  repaint_all = false;
+  const bool resized = page->width != (float)width || page->height != (float)height || page->scale != (float)scale;
+  page->width = (float)width;
+  page->height = (float)height;
+  page->scale = (float)scale;
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  static uint64_t parsed = 0;
+  const uint64_t t0 = debug ? SDL_GetTicksNS() : 0;
+  if (parts_changed) recollect();
+  const uint64_t t1 = debug ? SDL_GetTicksNS() : 0;
+  if (parts_changed || resized) {
+    layout();
+    dump_page(nullptr);
+  }
+  parts_changed = false;
+  const uint64_t t2 = debug ? SDL_GetTicksNS() : 0;
+  tick_motions();
+  visible = paint();
   if (debug) {
-    // PORTH_DEBUG: where a layout of the page goes, once a second
-    static uint64_t last = 0, parse = 0, layout = 0, painting = 0, count = 0;
-    static int patched = 0;
-    const uint64_t t3 = SDL_GetTicksNS();
-    parse += t1 - t0;
-    layout += t2 - t1;
-    painting += t3 - t2;
-    count++;
-    if (t3 - last > 1000000000ull) {
-      fprintf(stderr, "porth: page laid out %llu times (%d from a part made again), %zu bytes: parse %.1f ms, layout %.1f ms, paint %.1f ms each\n",
-        (unsigned long long)count, patches - patched, strlen(html), parse / 1e6 / count, layout / 1e6 / count, painting / 1e6 / count);
-      patched = patches;
-      last = t3;
-      parse = layout = painting = count = 0;
-    }
+    // the parts' parsing, since the last update, with the collecting after it
+    note_layout(patch_parse_ns - parsed + (t1 - t0), t2 - t1, SDL_GetTicksNS() - t2, 0);
+    parsed = patch_parse_ns;
   }
   return visible ? 1 : 0;
 }

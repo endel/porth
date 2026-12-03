@@ -181,6 +181,29 @@ export const htmlRender = (html, width, height, scale) => {
   return out === 1;
 };
 
+/** Makes the content of the element numbered id (data-porth) again from its markup: whether it could (the page is
+ * written whole when not). Laid out at the next htmlUpdate. */
+export const htmlPatch = (id, inner) => {
+  let out = 0;
+  Porffor.c`{ char *h = pw_cstr(inner); out = porth_html_patch((int)NUM(id), h); free(h); }`;
+  return out === 1;
+};
+
+/** Sets the style attribute of the element numbered id, its styles computed again in place: whether it could (the page
+ * is written whole when not). Laid out at the next htmlUpdate. */
+export const htmlStyle = (id, text) => {
+  let out = 0;
+  Porffor.c`{ char *s = pw_cstr(text); out = porth_html_style((int)NUM(id), s); free(s); }`;
+  return out === 1;
+};
+
+/** Lays out the document again where parts were made again or the size changed, and paints it: whether anything shows. */
+export const htmlUpdate = (width, height, scale) => {
+  let out = 0;
+  Porffor.c`out = porth_html_update(NUM(width), NUM(height), NUM(scale));`;
+  return out === 1;
+};
+
 /** Paints the laid-out document again, or where its animations moved and the canvases in it, if they were drawn on: whether anything shows. */
 export const htmlRepaint = canvases => {
   let out = 0;
