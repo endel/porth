@@ -49,8 +49,8 @@ const number = node => {
   nodes.set(id, node);
   return id;
 };
-// the drawing count (canvas2d.js's _version) of each canvas in it, to repaint only those when only they changed
-// the 2d canvases in the page and their versions as written this frame, as [id, version] pairs
+// the 2d canvases in the page and their drawing counts (canvas2d.js's _version) as written this frame, as [id, version]
+// pairs: only those drawn on since are painted again
 let canvasVersions = [];
 
 // an element's style: what cssText holds, unless a field (what scripts set since) names the same property, then the fields

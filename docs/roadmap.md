@@ -5,6 +5,25 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
+**Where to pick up (2026-12-03).** birds in flight: script 13.3 ms a frame against Edge's 14.5, frames 17.6 ms against
+15.2 (the measurements and how to take them are under step 3 below). porffor's work is on its branch
+`perf/new-instance` (51297dde, local, not pushed), which porth's `vendor/porffor` points at, uncommitted. In order:
+1. **The page written out every frame** (about 1 ms of birds' frame): runtime/overlay.js writes the whole DOM as HTML
+   each frame to see whether it changed. Track changes instead: a version runtime/dom.js bumps on every mutation the
+   page's text depends on (child lists, attributes, `id`, `classList`, text `data`, inline style fields, `cssText`,
+   a canvas's size and context), and the overlay writes only when it moved. Style fields and text `data` are plain
+   properties today. A check mode (write anyway, and say when the text changed but the version did not) before
+   trusting it, on birds and the examples.
+2. **The minimap painted into the overlay** (1.1 ms a frame): a canvas in the page drawn on each frame is composited
+   on the CPU with what is over it. The GPU could draw it as a layer of its own.
+3. **The collector crash in `--symbols` builds** (below, under step 3's birds numbers): from before this work; find it
+   before it finds a release build.
+4. **The executable's size**: birds 46.9 MB to 68.6 MB with the inlining (porf_callN at every call site, array access
+   outside loops, property read hits). Worth a look at which inlining pays for its bytes.
+5. **porffor, past cheap fixes**: the three.js scene is at 3 times V8 (23.5 ms against 7.9), its small vector methods
+   at 15 to 30 times. Cache hits are as cheap as they will get; what is left needs types known (type feedback from a
+   run, inlining a method at a site that always calls the same one).
+
 The goal: a game runs at a higher frame rate, and answers input sooner, as a porth build than in Chrome on the same
 machine. Where it stands: porth's own layers are at or near Chrome's (WebGL and WebGPU calls, the frame loop), and a
 game that does little script per frame already wins (minecraft: 0.10 ms of script a frame against 0.20). A game that
