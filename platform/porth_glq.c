@@ -1,0 +1,314 @@
+// GL on a thread of its own: see porth_glq.h and docs/research/gl-thread.md. One producer (the page's thread), one
+// consumer (the GL thread), a ring of commands between them: each a function to run and its arguments, with any
+// memory the call reads copied after them.
+#include "porth_gl.h"
+#include "porth_glq.h"
+#include <SDL3/SDL.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+porth_gl_api porth_gl_real;
+int porth_glq_on;
+
+#define RING_BYTES (16u << 20)
+// a copy larger than this goes in an allocation of its own, freed once the call ran
+#define INLINE_MAX (1u << 20)
+#define HEAD 16
+// how long the GL thread looks for more work before it sleeps
+#define IDLE_SPINS 4000
+
+typedef void (*glq_fn)(void *);
+typedef struct { glq_fn run; uint32_t size; } glq_head;
+
+static unsigned char *ring;
+static uint32_t at, pending, seen_read;
+static SDL_AtomicU32 written, read_to;
+static SDL_AtomicInt sleeping;
+static SDL_Semaphore *wake, *frames, *started;
+static SDL_Thread *thread;
+static SDL_Window *glq_window;
+static SDL_GLContext glq_context;
+static int start_ok;
+static _Thread_local int glq_here;
+
+// --- how long the page's thread waited, and on which calls (PORTH_GL_THREAD_STATS=1)
+
+static int counting;
+static unsigned waits[256];
+static Uint64 waited, paced;
+
+static void backoff(unsigned *spins) {
+  if (++*spins < 20000) SDL_CPUPauseInstruction();
+    else SDL_Delay(1);
+}
+
+// waits until `bytes` past `at` are free
+static void room(uint32_t bytes) {
+  if (at + bytes - seen_read <= RING_BYTES) return;
+  const Uint64 t0 = counting ? SDL_GetPerformanceCounter() : 0;
+  for (unsigned spins = 0;; backoff(&spins)) {
+    seen_read = SDL_GetAtomicU32(&read_to);
+    if (at + bytes - seen_read <= RING_BYTES) break;
+  }
+  if (counting) waited += SDL_GetPerformanceCounter() - t0;
+}
+
+static inline void *glq_reserve(size_t args, size_t n, glq_fn run, void **data, void **heap) {
+  const size_t padded = (args + 15) & ~(size_t)15, inline_n = n <= INLINE_MAX ? n : 0;
+  const uint32_t size = (uint32_t)((HEAD + padded + inline_n + 15) & ~(size_t)15);
+  uint32_t off = at & (RING_BYTES - 1);
+  if (off + size > RING_BYTES) {
+    // the rest of the ring is skipped, read by the GL thread with the command after it
+    const uint32_t skip = RING_BYTES - off;
+    room(skip + size);
+    glq_head *h = (glq_head *)(ring + off);
+    h->run = NULL;
+    h->size = skip;
+    at += skip;
+    off = 0;
+  } else room(size);
+  glq_head *h = (glq_head *)(ring + off);
+  h->run = run;
+  h->size = size;
+  unsigned char *a = (unsigned char *)h + HEAD;
+  if (n) {
+    if (inline_n) {
+      *data = a + padded;
+      *heap = NULL;
+    } else *data = *heap = malloc(n);
+  }
+  pending = size;
+  return a;
+}
+
+static inline void glq_commit(void) {
+  at += pending;
+  SDL_SetAtomicU32(&written, at);
+  if (SDL_GetAtomicInt(&sleeping) && SDL_CompareAndSwapAtomicInt(&sleeping, 1, 0)) SDL_SignalSemaphore(wake);
+}
+
+typedef struct { glq_fn fn; void *arg; SDL_AtomicInt *done; } glq_waiting;
+static void wait_run(void *p) {
+  glq_waiting *w = p;
+  w->fn(w->arg);
+  SDL_SetAtomicInt(w->done, 1);
+}
+
+static void glq_wait(glq_fn fn, void *arg, int which) {
+  SDL_AtomicInt done;
+  SDL_SetAtomicInt(&done, 0);
+  glq_waiting *w = glq_reserve(sizeof *w, 0, wait_run, NULL, NULL);
+  w->fn = fn;
+  w->arg = arg;
+  w->done = &done;
+  glq_commit();
+  const Uint64 t0 = counting ? SDL_GetPerformanceCounter() : 0;
+  for (unsigned spins = 0; !SDL_GetAtomicInt(&done); backoff(&spins)) {}
+  if (counting) {
+    waited += SDL_GetPerformanceCounter() - t0;
+    if (which >= 0 && which < 256) waits[which]++;
+  }
+}
+
+// --- state the queue answers from, without waiting: what texture uploads read
+
+static GLint unpack_alignment = 4, unpack_row_length, unpack_skip_rows, unpack_skip_pixels, unpack_image_height, unpack_skip_images;
+static GLuint glq_unpack_buffer;
+
+static void glq_pixel_store(GLenum pname, GLint v) {
+  switch (pname) {
+    case GL_UNPACK_ALIGNMENT: unpack_alignment = v; break;
+    case GL_UNPACK_ROW_LENGTH: unpack_row_length = v; break;
+    case GL_UNPACK_SKIP_ROWS: unpack_skip_rows = v; break;
+    case GL_UNPACK_SKIP_PIXELS: unpack_skip_pixels = v; break;
+    case GL_UNPACK_IMAGE_HEIGHT: unpack_image_height = v; break;
+    case GL_UNPACK_SKIP_IMAGES: unpack_skip_images = v; break;
+  }
+}
+
+static int glq_local_integer(GLenum pname, GLint *out) {
+  switch (pname) {
+    case GL_UNPACK_ALIGNMENT: *out = unpack_alignment; return 1;
+    case GL_UNPACK_ROW_LENGTH: *out = unpack_row_length; return 1;
+    case GL_UNPACK_SKIP_ROWS: *out = unpack_skip_rows; return 1;
+    case GL_UNPACK_SKIP_PIXELS: *out = unpack_skip_pixels; return 1;
+    case GL_UNPACK_IMAGE_HEIGHT: *out = unpack_image_height; return 1;
+    case GL_UNPACK_SKIP_IMAGES: *out = unpack_skip_images; return 1;
+    case GL_PIXEL_UNPACK_BUFFER_BINDING: *out = (GLint)glq_unpack_buffer; return 1;
+  }
+  return 0;
+}
+
+static void glq_deleted_buffers(GLsizei n, const GLuint *ids) {
+  for (GLsizei i = 0; ids && i < n; i++) if (ids[i] == glq_unpack_buffer) glq_unpack_buffer = 0;
+}
+
+static size_t pixel_bytes(GLenum format, GLenum type) {
+  size_t parts = 4;
+  switch (format) {
+    case GL_RED: case GL_RED_INTEGER: case GL_ALPHA: case GL_LUMINANCE: case GL_DEPTH_COMPONENT: parts = 1; break;
+    case GL_RG: case GL_RG_INTEGER: case GL_LUMINANCE_ALPHA: case GL_DEPTH_STENCIL: parts = 2; break;
+    case GL_RGB: case GL_RGB_INTEGER: parts = 3; break;
+  }
+  switch (type) {
+    case GL_UNSIGNED_BYTE: case GL_BYTE: return parts;
+    case GL_UNSIGNED_SHORT: case GL_SHORT: case GL_HALF_FLOAT: case 0x8D61: return parts * 2;
+    case GL_UNSIGNED_INT: case GL_INT: case GL_FLOAT: return parts * 4;
+    case GL_UNSIGNED_SHORT_5_6_5: case GL_UNSIGNED_SHORT_4_4_4_4: case GL_UNSIGNED_SHORT_5_5_5_1: return 2;
+    case GL_FLOAT_32_UNSIGNED_INT_24_8_REV: return 8;
+  }
+  return 4;
+}
+
+// the bytes a 2D upload reads from its pointer under the unpack state: the last row unpadded, as GL reads it
+static size_t row_bytes(GLsizei w, GLenum format, GLenum type) {
+  const size_t px = pixel_bytes(format, type), a = unpack_alignment > 0 ? (size_t)unpack_alignment : 1;
+  const size_t across = unpack_row_length > 0 ? (size_t)unpack_row_length : (size_t)w;
+  return (across * px + a - 1) / a * a;
+}
+
+static size_t glq_image_bytes(GLsizei w, GLsizei h, GLenum format, GLenum type) {
+  if (w <= 0 || h <= 0) return 0;
+  return (size_t)(unpack_skip_rows + h - 1) * row_bytes(w, format, type) + (size_t)(unpack_skip_pixels + w) * pixel_bytes(format, type);
+}
+
+static size_t glq_volume_bytes(GLsizei w, GLsizei h, GLsizei d, GLenum format, GLenum type) {
+  if (w <= 0 || h <= 0 || d <= 0) return 0;
+  const size_t rows = unpack_image_height > 0 ? (size_t)unpack_image_height : (size_t)h;
+  return (size_t)(unpack_skip_images + d - 1) * rows * row_bytes(w, format, type) + glq_image_bytes(w, h, format, type);
+}
+
+#include "porth_glq_stubs.h"
+
+// --- what porth's own code runs there
+
+typedef struct { void (*fn)(void *); void *data, *heap; } glq_posted;
+static void post_run(void *p) {
+  glq_posted *q = p;
+  q->fn(q->data);
+  free(q->heap);
+}
+
+void porth_glq_post(void (*fn)(void *), const void *arg, size_t bytes) {
+  void *data = NULL, *heap = NULL;
+  glq_posted *q = glq_reserve(sizeof *q, bytes, post_run, &data, &heap);
+  if (bytes) memcpy(data, arg, bytes);
+  q->fn = fn;
+  q->data = data;
+  q->heap = heap;
+  glq_commit();
+}
+
+void porth_glq_call(void (*fn)(void *), void *arg) {
+  if (glq_here) fn(arg);
+    else glq_wait(fn, arg, -1);
+}
+
+// --- frames: the page's thread may run this many ahead of the last present the GL thread finished
+
+static int in_flight, most_in_flight = 1, frames_seen;
+
+void porth_glq_presented(void) { SDL_SignalSemaphore(frames); }
+
+static void report(void) {
+  const double ms = 1000.0 / (double)SDL_GetPerformanceFrequency() / 600;
+  fprintf(stderr, "porth: gl thread, a frame: waited %.3f ms on calls, %.3f ms on frames queued; calls waited on:", waited * ms, paced * ms);
+  for (int shown = 0; shown < 8; shown++) {
+    int top = -1;
+    for (int i = 0; i < 256; i++) if (waits[i] && (top < 0 || waits[i] > waits[top])) top = i;
+    if (top < 0) break;
+    fprintf(stderr, " %s %.1f", glq_names[top], waits[top] / 600.0);
+    waits[top] = 0;
+  }
+  fprintf(stderr, "\n");
+  memset(waits, 0, sizeof waits);
+  waited = paced = 0;
+}
+
+void porth_glq_pace(void) {
+  in_flight++;
+  while (in_flight > 0 && SDL_TryWaitSemaphore(frames)) in_flight--;
+  if (in_flight > most_in_flight) {
+    const Uint64 t0 = counting ? SDL_GetPerformanceCounter() : 0;
+    while (in_flight > most_in_flight) {
+      SDL_WaitSemaphore(frames);
+      in_flight--;
+    }
+    if (counting) paced += SDL_GetPerformanceCounter() - t0;
+  }
+  if (counting && ++frames_seen % 600 == 0) report();
+}
+
+// --- the GL thread
+
+static SDL_AtomicInt stopping;
+
+static int SDLCALL glq_main(void *unused) {
+  (void)unused;
+  glq_here = 1;
+  start_ok = SDL_GL_MakeCurrent(glq_window, glq_context);
+  SDL_SignalSemaphore(started);
+  if (!start_ok) return 0;
+  uint32_t r = 0;
+  while (!SDL_GetAtomicInt(&stopping)) {
+    uint32_t end = SDL_GetAtomicU32(&written);
+    if (end == r) {
+      for (unsigned spins = 0; spins < IDLE_SPINS && (end = SDL_GetAtomicU32(&written)) == r; spins++) SDL_CPUPauseInstruction();
+      if (end == r) {
+        SDL_SetAtomicInt(&sleeping, 1);
+        // the page's thread wakes only a sleeper it sees: it saw this one if it cleared the flag
+        if (SDL_GetAtomicU32(&written) == r || !SDL_CompareAndSwapAtomicInt(&sleeping, 1, 0)) SDL_WaitSemaphore(wake);
+        continue;
+      }
+    }
+    while (r != end) {
+      glq_head *h = (glq_head *)(ring + (r & (RING_BYTES - 1)));
+      const uint32_t size = h->size;
+      if (h->run) h->run((unsigned char *)h + HEAD);
+      r += size;
+      SDL_SetAtomicU32(&read_to, r);
+    }
+  }
+  SDL_GL_MakeCurrent(glq_window, NULL);
+  return 0;
+}
+
+static void stop_run(void *unused) {
+  (void)unused;
+  SDL_SetAtomicInt(&stopping, 1);
+}
+
+// at exit: the context let go of before the GL driver unloads
+static void glq_stop(void) {
+  if (!porth_glq_on) return;
+  porth_glq_on = 0;
+  porth_glq_post(stop_run, NULL, 0);
+  SDL_WaitThread(thread, NULL);
+}
+
+int porth_glq_start(void *window, void *context) {
+  ring = SDL_aligned_alloc(64, RING_BYTES);
+  wake = SDL_CreateSemaphore(0);
+  frames = SDL_CreateSemaphore(0);
+  started = SDL_CreateSemaphore(0);
+  if (!ring || !wake || !frames || !started) return 0;
+  const char *queued = getenv("PORTH_GL_FRAMES");
+  if (queued && atoi(queued) >= 0) most_in_flight = atoi(queued);
+  counting = getenv("PORTH_GL_THREAD_STATS") != NULL;
+  glq_window = window;
+  glq_context = context;
+  porth_gl_real = porth_gl;
+  SDL_GL_MakeCurrent(glq_window, NULL);
+  thread = SDL_CreateThread(glq_main, "porth GL", NULL);
+  if (thread) SDL_WaitSemaphore(started);
+  if (!thread || !start_ok) {
+    SDL_GL_MakeCurrent(glq_window, glq_context);
+    return 0;
+  }
+  glq_use_stubs();
+  porth_glq_on = 1;
+  atexit(glq_stop);
+  return 1;
+}

@@ -41,8 +41,10 @@ const displayInterval = () => fpsCap === undefined ? 1000 / maxFps() : Number(fp
 // the real clock, for what frames cost, once the page's has been replaced
 const wallClock = performance.now.bind(performance);
 const benchScript = [], benchWhole = [];
-// real time until the first frame: loading waits on the clock
+// real time until the first frame: loading waits on the clock. PORTH_BENCH_START=<ms>: the clock's value at the first
+// frame, so two runs of a page that draws by it match exactly (from the wall clock otherwise)
 let benchClock = 0;
+const benchStart = Number(process.env.PORTH_BENCH_START ?? 0);
 if (benchFrames > 0) performance.now = () => benchClock > 0 ? benchClock : wallClock();
 const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
 const benchLine = (name, samples) => {
@@ -404,7 +406,7 @@ const tick = () => {
   }
   yielded = false;
   pollAudio();
-  if (benchFrames > 0) benchClock = benchClock > 0 ? benchClock + 1000 / 60 : wallClock();
+  if (benchFrames > 0) benchClock = benchClock > 0 ? benchClock + 1000 / 60 : benchStart > 0 ? benchStart : wallClock();
   const queue = frameQueue, now = performance.now(), began = wallClock();
   frameQueue = [];
   for (const [ handle, callback ] of queue) {
