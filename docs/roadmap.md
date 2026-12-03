@@ -84,6 +84,30 @@ own script. In that order:
    script, porth spends about 7 ms a frame presenting (the page's elements among it), Edge about 7 ms on all else: the
    gap left is 6 ms of script and whatever of those 7 ms porth does that it need not (step 2). The executable grew
    from 46.9 MB to 68.6 MB with the inlining.
+
+   Then porth's own waste in birds' flight (step 2, measured with the screensaver off: an earlier Edge run under it
+   gave 22.8 ms frames, 15.2 without):
+   - drawImage converted its whole source every call (a canvas read back to RGBA and converted again, a sprite's whole
+     image): a canvas is drawn from its surface now, an image from a surface converted once. Script 21.8 ms to 13.9.
+   - The page's elements, 6.7 ms a frame, all repainting what had not changed: the pointer's flowers turning forever
+     (two of three at opacity 0) had the whole page painted every frame, and the minimap drawn each frame had all five
+     canvases in the page painted in one pass over their union, the HUD's blurred text and box shadows blurred again
+     each time. Now an element animating unseen asks for nothing and one seen has only where it was and is painted
+     again; only the canvases drawn on are painted again, each on its own; shadows are kept by what they are made of,
+     text shadows by their string, face and size. 6.7 ms to 3.0 (PORTH_REPAINT_CHECK=1 compares each partial paint
+     with a whole one: none differed in 2400).
+
+   | birds in flight, 1200 frames after 6000 | script, mean | frame, mean |
+   |---|---|---|
+   | porth this morning | 31.9 ms | 39.0 ms (26 fps) |
+   | porth now (two runs) | 13.2, 13.4 ms | 17.6, 17.7 ms (57 fps) |
+   | Edge 158 (V8), same scene | 14.5 ms | 15.2 ms (66 fps) |
+
+   **birds' script is now faster than V8's; its frames are 16% slower than Edge's.** What is left of a frame beyond
+   script: the page's elements 3.0 ms (the minimap's repaint 1.1, writing the page out to find what changed about 1)
+   and presenting 0.6. Next: tracking the DOM's changes instead of writing it out each frame (style and text writes
+   are plain property sets in runtime/dom.js today, with no hook), and the minimap's canvas composited by the GPU
+   rather than painted into the overlay. Runs vary by 10 to 20% between flights.
 2. **What porth does that a browser would not.** Days, and seen in every game with an HTML interface:
    - A canvas no one sees is drawn all the same: birds' minimap, about 35% of its main thread once the island is
      loaded (`porffor-performance.md`, "Outside the compiler").
