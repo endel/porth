@@ -13,7 +13,9 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
    page's text depends on (child lists, attributes, `id`, `classList`, text `data`, inline style fields, `cssText`,
    a canvas's size and context), and the overlay writes only when it moved. Style fields and text `data` are plain
    properties today. A check mode (write anyway, and say when the text changed but the version did not) before
-   trusting it, on birds and the examples.
+   trusting it, on birds and the examples. **Researched: docs/research/dom-change-tracking.md** (how browser engines,
+   React Native, Lynx and Flutter track changes; what React, Solid 2.0, Svelte, Vue and Preact write; the hooks dom.js
+   needs and the gaps it has today; litehtml's subtree relayout; an order of work). Its steps 1 and 2 are this item.
 2. **The minimap painted into the overlay** (1.1 ms a frame): a canvas in the page drawn on each frame is composited
    on the CPU with what is over it. The GPU could draw it as a layer of its own.
 3. **The collector crash in `--symbols` builds** (below, under step 3's birds numbers): from before this work; find it
