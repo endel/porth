@@ -49,7 +49,14 @@ ms with the GL thread.** What changed today:
 - **Closures in hot methods:** `Bird.write` makes a 20-slot environment on every call for the helper arrows it
   defines (`sitUp`), so `this`, `pose` and every other captured local is read and written through the heap with a
   card check per write. Arrows that never escape and capture only variables no closure writes could take those as
-  arguments instead (lambda lifting) and leave them in registers; not built.
+  arguments instead (lambda lifting) and leave them in registers; not built. (Measured since: porffor already reads a captured local that
+  nothing writes from its own copy; what is left is the allocation and the copies.)
+- **Tried and reverted: reusing a property read within a function** (porffor 78e867d2, reverted in 01f40839). A
+  count (`porf_epoch`) moved at every builtin's entry but the read path's, every inline store and every collection;
+  a read of x.p again with the count and x unchanged took the value kept. Sound on every test against node, and
+  `pack.put` 12% faster, but birds 8% slower (11.38 against 10.51 ms a frame, 5 of 5 pairs): the count moves at
+  nearly every call birds makes, so most kept reads missed and cost more than they saved. ThinLTO on the build with
+  direct method calls: no change either (10.86 against 10.91 ms).
 - **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
   `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
   symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
