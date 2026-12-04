@@ -39,6 +39,17 @@ ms with the GL thread.** What changed today:
   like `push` and `set` that some user class also defines) and 5,994 call only built-in methods on receivers of
   unknown type. What remains of the dynamic calls is small in the profile (Bird's wide `emit` thunk 0.7%): the
   largest items are birds' own long functions over property reads (`Bird.write` 5.8%), the type-feedback case.
+- **What `get_ic` is now (counter in flight, after the inline prototype check):** 40% fewer calls than before it;
+  of those left, 78% are hits in the shared megamorphic cache: own reads at sites seeing more than four shapes (`x`
+  and `z` of birds' perches in `nearestSeat`, Pixi's `buffers`, `_gpuData`, `_updateID`, birds' `n`, `fd`, `fn`,
+  `fp`); then absent keys 8%, slow 6.5%, getters 3%, parent-class data 2.7%. A hit no longer reads the shape's
+  descriptors (c7a2b620; within the spread on birds, 11.07 against 11.02 ms); letting a site's third and fourth
+  shapes use any of its four words changed nothing, as those sites see more. Fewer shapes in birds' records, or an
+  inline shared-cache probe at the sites a training run finds megamorphic, are what is left there.
+- **Closures in hot methods:** `Bird.write` makes a 20-slot environment on every call for the helper arrows it
+  defines (`sitUp`), so `this`, `pose` and every other captured local is read and written through the heap with a
+  card check per write. Arrows that never escape and capture only variables no closure writes could take those as
+  arguments instead (lambda lifting) and leave them in registers; not built.
 - **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
   `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
   symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
