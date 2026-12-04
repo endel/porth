@@ -59,6 +59,12 @@ ms with the GL thread.** What changed today:
   made at startup and never used by birds. The mark verifier, which checks data slots only, did not catch it
   (accessors are type 255 slots it skips): extend it to accessor slots and to minor collections next. Read and found
   sound: the class method and accessor builtins' barriers, the card scan, the underlying store's minor prefix.
+  Then both checks extended and run on that setting (porffor `perf/math-storage`: `PORF_GC_VERIFY` now covers
+  accessors, `PORF_GC_VERIFY_MINOR=<bytes>` checks old objects in the first bytes of the heap at every minor
+  collection): 3 crashes in 6 runs, neither check fired. In no collection was the holding prototype marked while its
+  function was not, so the function was not freed from under it: its pointer was stale when written there, or a slot
+  was overwritten with a stale one. Next: a watch on writes into those prototypes' slots (which code writes the
+  dangling pointer, and when), or record-and-replay debugging.
 - **What is left is porffor's compiled code**, spread across birds: property reads, calls, boxed values. No single
   change found today moves birds by more than the noise; the plan's item on type-specialized code generation is the
   route, weeks of work.
