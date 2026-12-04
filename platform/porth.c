@@ -106,6 +106,16 @@ double porth_screen_scale(void) {
   return init() ? display_scale(SDL_GetPrimaryDisplay()) : 1;
 }
 
+#ifndef _WIN32
+#include <time.h>
+// the calling thread's CPU time in ms: what a frame cost the page's thread, without the time other programs had it
+double porth_thread_time(void) {
+  struct timespec t;
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) return 0;
+  return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+}
+#endif
+
 // window coordinates per CSS pixel
 static double window_units(void) {
   const float density = window ? SDL_GetWindowPixelDensity(window) : 1;

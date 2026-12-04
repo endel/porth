@@ -1,6 +1,6 @@
 // the frame loop: window events become DOM events, then requestAnimationFrame callbacks run and the frame is shown
 import {
-  arenaBase, drawCount, openWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus,
+  arenaBase, threadTime, drawCount, openWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus,
 } from './native.js';
 import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
@@ -40,7 +40,7 @@ const fpsCap = benchFrames > 0 ? '0' : process.env.PORTH_MAX_FPS;
 const displayInterval = () => fpsCap === undefined ? 1000 / maxFps() : Number(fpsCap) > 0 ? 1000 / Number(fpsCap) : 0;
 // the real clock, for what frames cost, once the page's has been replaced
 const wallClock = performance.now.bind(performance);
-const benchScript = [], benchWhole = [];
+const benchScript = [], benchWhole = [], benchCpu = [];
 // real time until the first frame: loading waits on the clock. PORTH_BENCH_START=<ms>: the clock's value at the first
 // frame, so two runs of a page that draws by it match exactly (from the wall clock otherwise)
 let benchClock = 0;
@@ -407,7 +407,7 @@ const tick = () => {
   yielded = false;
   pollAudio();
   if (benchFrames > 0) benchClock = benchClock > 0 ? benchClock + 1000 / 60 : benchStart > 0 ? benchStart : wallClock();
-  const queue = frameQueue, now = performance.now(), began = wallClock();
+  const queue = frameQueue, now = performance.now(), began = wallClock(), beganCpu = benchFrames > 0 ? threadTime() : 0;
   frameQueue = [];
   for (const [ handle, callback ] of queue) {
     if (cancelledFrames.delete(handle)) continue;
@@ -427,6 +427,8 @@ const tick = () => {
   // PORTH_DEBUG: frames shown and time spent in the page's callbacks, every two seconds
   // a callback that asked for the window's texture may have slept until the display had one free
   const worked = wallClock() - began - (stats.wait - seenWait);
+  // the same span in the page's thread's CPU time: what the frame cost it whatever else ran on the machine
+  const workedCpu = benchFrames > 0 ? threadTime() - beganCpu : 0;
   seenWait = stats.wait;
   statFrames++;
   statWork += worked;
@@ -486,10 +488,12 @@ const tick = () => {
     if (benchCounting) benchSeen++;
     if (benchFrames > 0 && benchSeen > benchWarmup) {
       benchScript.push(worked);
+      benchCpu.push(workedCpu);
       benchWhole.push(wallClock() - began);
       if (benchScript.length === benchFrames) {
         console.error(`porth: bench ${benchFrames} frames after ${benchWarmup}: ${benchLine('script', benchScript)}`);
         console.error(`porth: bench ${benchLine('script and present', benchWhole)}`);
+        console.error(`porth: bench ${benchLine('script cpu', benchCpu)}`);
         // the frames as they went, 600 at a time: a game's scene changes as it plays, and two runs compare moment by moment
         let timeline = '';
         for (let i = 0; i + 600 <= benchWhole.length; i += 600) {

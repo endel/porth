@@ -20,6 +20,8 @@ double porth_height(void);
 double porth_scale(void);
 /** devicePixelRatio of the primary display, usable before a window exists. */
 double porth_screen_scale(void);
+// the calling thread's CPU time in ms (win32/porth_win32.c on Windows)
+double porth_thread_time(void);
 
 /** Whether the window can be seen: not minimized, covered or, on a phone, in the background. */
 int porth_on_screen(void);

@@ -37,6 +37,13 @@ static char *pw_cstr(jsval v) {
 static jsval pw_str(const char *s) { return porf_bstr_of(s ? s : "", s ? (u32)strlen(s) : 0); }
 `;
 
+// the page's thread's CPU time in ms (PORTH_BENCH's script cpu)
+export const threadTime = () => {
+  let out = 0;
+  Porffor.c`out = porth_thread_time();`;
+  return out;
+};
+
 export const screenScale = () => {
   let out = 1;
   Porffor.c`out = porth_screen_scale();`;

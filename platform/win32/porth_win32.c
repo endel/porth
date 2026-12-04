@@ -229,3 +229,32 @@ int getrusage(int who, struct rusage *out) {
   return 0;
 }
 #endif
+
+// the calling thread's CPU time in ms: what a frame cost the page's thread, without the time other programs had its
+// core (PORTH_BENCH's "script cpu", steadier than the wall clock on a shared machine). QueryThreadCycleTime counts
+// the time-stamp counter; its rate is taken from the performance counter once
+double porth_thread_time(void) {
+  static double ms_per_cycle;
+#if defined(__x86_64__) || defined(_M_X64)
+  if (ms_per_cycle == 0) {
+    LARGE_INTEGER f, q0, q1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&q0);
+    const unsigned long long c0 = __builtin_ia32_rdtsc();
+    Sleep(20);
+    QueryPerformanceCounter(&q1);
+    const unsigned long long c1 = __builtin_ia32_rdtsc();
+    ms_per_cycle = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)f.QuadPart / (double)(c1 - c0);
+  }
+  ULONG64 cycles = 0;
+  QueryThreadCycleTime(GetCurrentThread(), &cycles);
+  return (double)cycles * ms_per_cycle;
+#else
+  // elsewhere the kernel's times, in 100 ns units at the scheduler's resolution
+  FILETIME created, exited, kernel, user;
+  if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0;
+  const ULONGLONG k = ((ULONGLONG)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime, u = ((ULONGLONG)user.dwHighDateTime << 32) | user.dwLowDateTime;
+  (void)ms_per_cycle;
+  return (double)(k + u) / 10000.0;
+#endif
+}
