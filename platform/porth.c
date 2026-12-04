@@ -276,8 +276,10 @@ int porth_open(const char *title, double w, double h, int antialias) {
 #endif
   default_framebuffer = system_framebuffer;
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
-  // PORTH_GL_THREAD=1: GL calls queued for a thread of their own, as a browser's GPU process runs them (not with XR)
-  if (getenv("PORTH_GL_THREAD") && !porth_glq_start(window, context)) fprintf(stderr, "porth: no GL thread, GL stays on the main thread\n");
+  // PORTH_GL_THREAD=1: GL calls queued for a thread of their own, as a browser's GPU process runs them (not with XR,
+  // which keeps GL on the main thread: so not the default yet)
+  const char *gl_thread = getenv("PORTH_GL_THREAD");
+  if (gl_thread && strcmp(gl_thread, "0") != 0 && !porth_glq_start(window, context)) fprintf(stderr, "porth: no GL thread, GL stays on the main thread\n");
   swap_interval(1);
   shown();
   return 1;

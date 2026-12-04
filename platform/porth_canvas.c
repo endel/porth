@@ -20,12 +20,12 @@ static plutovg_font_face_cache_t *fonts;
 
 #define C(id) (canvases[id].canvas)
 
-// --- the drawing on a thread of its own (PORTH_CANVAS_THREAD=1), as a browser rasterizes a canvas off the page's
+// --- the drawing on a thread of its own (PORTH_CANVAS_THREAD=0 keeps it on the page's), as a browser rasterizes a canvas off the page's
 // thread: the page's calls that only draw go into a queue (with copies of what they point at) and the page goes on;
 // a call that answers or reads the pixels (create, read, copy, the overlay's surface, a cached image) waits for the
 // queue to empty and runs on the page's thread. Fonts are looked up on the page's thread (the face cache is the
 // overlay's too) and measured there from the face and size each canvas has, kept here through save and restore.
-// One producer: the page's thread.
+// One producer: the thread that started the queue (the page's); a worker's thread draws its own canvases itself.
 
 #define CQ_RING (16u << 20)
 #define CQ_HEAD 16
@@ -40,7 +40,7 @@ static SDL_AtomicU32 cq_written, cq_read;
 static SDL_AtomicInt cq_sleeping;
 static SDL_Semaphore *cq_wake;
 static int cq_state = -1;
-static _Thread_local int cq_here;
+static _Thread_local int cq_here, cq_producer;
 
 static int SDLCALL cq_main(void *unused) {
   (void)unused;
@@ -73,13 +73,16 @@ static int cq_queued(void) {
   if (cq_state < 0) {
     cq_state = 0;
     const char *env = SDL_getenv("PORTH_CANVAS_THREAD");
-    if (env && env[0] == '1') {
+    if (!(env && env[0] == '0')) {
       cq_ring = malloc(CQ_RING);
       cq_wake = SDL_CreateSemaphore(0);
-      if (cq_ring && cq_wake && SDL_CreateThread(cq_main, "porth canvas", NULL)) cq_state = 1;
+      if (cq_ring && cq_wake && SDL_CreateThread(cq_main, "porth canvas", NULL)) {
+        cq_state = 1;
+        cq_producer = 1;
+      }
     }
   }
-  return cq_state == 1 && !cq_here;
+  return cq_state == 1 && cq_producer;
 }
 
 static void cq_spin(unsigned *spins) {
@@ -120,7 +123,7 @@ static void cq_commit(void) {
 }
 // everything queued drawn: the canvases are the page's thread's until it queues again
 static void cq_drain(void) {
-  if (cq_state != 1 || cq_here) return;
+  if (cq_state != 1 || !cq_producer) return;
   for (unsigned spins = 0; SDL_GetAtomicU32(&cq_read) != cq_at; cq_spin(&spins)) {}
   cq_seen = cq_at;
 }
