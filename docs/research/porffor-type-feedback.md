@@ -134,3 +134,29 @@ and little elsewhere.
   birds' workers, each with its own heap) against Edge's 2.5 GB across its own. Start: the HUD shown 7.0 to 7.5 s
   after porth's process started, 3.9 to 4.9 s after Edge's navigation began (its launch not counted). porth wins
   none of these on this game.
+
+## Built (2026-12-04): steps 2 and 3, and what they did to birds
+
+- **Step 2, the profile file** (porffor d1661ce7, porth 92cd1d7): a training build (`PORF_TYPE_PROFILE=<prefix>`)
+  names each property read site by its unit and source offset (`<prefix>.sites.json`); run with
+  `PORTH_TYPE_PROFILE=<s> PORTH_TYPE_PROFILE_OUT=<file>` it writes "site mask count" lines; porth's
+  `scripts/type-feedback.mjs` joins them into a feedback file a build reads with `PORF_TYPE_FEEDBACK=<file>`. birds,
+  seeded, 1500 frames: 12,422 sites, 4,924 of them number-only, 46% of all reads.
+- **Step 3, typed consts** (b0899e38, 68be85f4, 8c7da7e4, 2e492ab7): a function whose consts (and lets never written
+  again) are initialized by number-only reads, or arithmetic over them, is generated twice into one C function: a fast
+  copy that checks each such value once after its declaration and reads it as a double after, then the generic copy,
+  entered by a goto to the same statement's end when a check fails (both copies assign the same locals, so nothing
+  moves). Functions with closures included; not with classes, try, with, generators, async or arguments, nor for consts
+  inside for-of, for-in or switch. A const is kept only with at least two arithmetic uses and no fewer than other uses.
+  Every test program gives node's results, also with values turned into strings and undefined mid-run.
+- **What it did:** examples/.try/tf1 (arithmetic over a pose's fields) 362 to 330 ms; tf2 (a count, consts from it, a
+  let) and tf3 (closures, a map callback) no faster. **birds 4.5% slower** (11.02 against 10.55 ms a frame, 6 of 6
+  pairs; 258 checks, 2.9 MB of code more), and 4.4% slower before the cost model (358 checks). The checks hold on birds
+  (`PORF_TF_TRACE=1`: no failures to speak of), so the copies themselves cost: a function twice the size with a jump
+  from every check into the generic copy, where every local must be in its place, is harder for the C compiler to keep
+  in registers than what a typed value saves. Value types were never the large part: the premise tests already put
+  them at 5 to 16% on pack.put, and the per-operation checks they remove are well predicted branches.
+- **Where that leaves the plan:** step 3 as built does not pay on birds and stays off unless `PORF_TYPE_FEEDBACK` is
+  given. Making it pay would need the copies as separate functions (the generic one entered with the fast one's
+  locals passed over), which steps 4 and 5 assumed anyway, and even then the ceiling measured is a few percent of
+  birds' frame, not the 1.7 times between porth and Chromium.
