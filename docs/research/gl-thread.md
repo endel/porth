@@ -28,7 +28,11 @@ worlds) and birds draw correctly.
 Measured, birds on the fair benchmark, alternating on one build, 4 runs each: script and present 16.1 ms a frame
 without, 14.2 with (present on the page's thread 0.9 to 0.25 ms, ANGLE gone from its profile), and the spread between
 runs much smaller. Not yet: IDs handed out without waiting (step 4: no wait is left in birds' frames to save),
-`PORTH_GL_SYNC` (without `PORTH_GL_THREAD` is the same), XR (keeps GL on the main thread: don't set it with XR).
+`PORTH_GL_SYNC` (without `PORTH_GL_THREAD` is the same). Since 2026-12-04 it is the default on Windows
+(`PORTH_GL_THREAD=0` turns it off, `=1` turns it on elsewhere), and an XR session takes the context back: its start
+(porth_xr_gl_begin) runs what is queued, stops the GL thread and makes the context current on the page's thread again
+(porth_glq_release); examples/checks/xr.js against tests/xr/nullxr.c gives the same output and the same headset frame
+either way.
 
 ## Why
 

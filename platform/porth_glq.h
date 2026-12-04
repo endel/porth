@@ -14,6 +14,8 @@ int porth_glq_start(void *window, void *context);
 void porth_glq_post(void (*fn)(void *), const void *arg, size_t bytes);
 // runs fn(arg) on the GL thread after every call queued before it, and waits for it
 void porth_glq_call(void (*fn)(void *), void *arg);
+// on the page's thread: the GL thread stopped and the context current on the page's thread again (an XR session)
+void porth_glq_release(void);
 // on the GL thread, after a present
 void porth_glq_presented(void);
 // on the page's thread, after queueing a present: waits while more frames than allowed are queued

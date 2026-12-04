@@ -288,6 +288,15 @@ static void glq_stop(void) {
   SDL_WaitThread(thread, NULL);
 }
 
+// an XR session (porth_xr_gl.c) shares the context's textures with the headset's runtime on the page's thread:
+// everything queued is run, the GL thread stops, and the context is current here again, called directly from now on
+void porth_glq_release(void) {
+  if (!porth_glq_on) return;
+  glq_stop();
+  porth_gl = porth_gl_real;
+  SDL_GL_MakeCurrent(glq_window, glq_context);
+}
+
 int porth_glq_start(void *window, void *context) {
   ring = SDL_aligned_alloc(64, RING_BYTES);
   wake = SDL_CreateSemaphore(0);

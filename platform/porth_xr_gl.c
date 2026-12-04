@@ -3,6 +3,7 @@
 #include "porth_xr_gl.h"
 #include "porth_xr.h"
 #include "porth_gl.h"
+#include "porth_glq.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -269,6 +270,8 @@ static void free_images(void) {}
 #endif
 
 int porth_xr_gl_begin(int mode) {
+  // the runtime and the page share the context on the page's thread
+  porth_glq_release();
   if (!begin_session(mode)) return 0;
   GLint texture = 0, draw = 0, read = 0;
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
