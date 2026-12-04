@@ -70,6 +70,12 @@ ms with the GL thread.** What changed today:
   until they have run more widely; the fair recipe's porth runs use both (`PORTH_GL_THREAD=1 PORTH_CANVAS_THREAD=1`).
   Chromium itself is on this machine (Playwright's chromium-1254, Chromium 158: `scripts/bench-url.mjs --browser`),
   for measuring against Chrome's engine rather than Edge's once birds' dev server is up.
+- **Since (2026-12-04):** `PORTH_BENCH` also prints "script cpu", the page's thread's CPU time per frame (c71c0d0):
+  it tracks the wall clock to 0.1 ms, so this machine's spread is its own speed moving (a laptop's clocks and heat),
+  not other programs taking the core. Two more porffor changes (a06b11f1): the keyed cache's hit read in place, and
+  up to four direct-call candidates for names no builtin has; birds 10.83 to 10.68 ms a frame (both threads on, 7
+  pairs, inside the spread). With porffor at a06b11f1 and both threads on, birds runs 10.4 to 10.7 ms a frame on a
+  quiet stretch, against Edge's 6.2 in the last same-session runs (1.7 times).
 - **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
   `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
   symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
