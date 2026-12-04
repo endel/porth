@@ -31,7 +31,14 @@ ms with the GL thread.** What changed today:
   sites pass property reads and the function is exported, so porffor's all-callers inference never types them; a
   number-typed copy per call site (guarded at run time for untyped arguments) is the compiler fix. porth's esbuild
   step strips TypeScript's annotations, so porffor's `--opt-types` cannot see `hash2(x: number, y: number)` either.
-  Methods (`Bird.write`, `pack.put`) need the call devirtualized first (a guard on the callee, then a direct call).
+  (Measured since: a number-typed hash2 makes a copy of birds' noise loop only 8% faster, 0.3% of birds' frame.)
+- **Method calls made direct (b44afcf3):** at `obj.m(...)` with one or two user methods named m, the callee's
+  function index is compared with each one's and that function called directly, else the dynamic call. A method loop
+  700 to 610 ms; birds 11.50 to 11.25 ms a frame, faster in 5 of 5 alternating pairs (-2.2%). 9,482 call sites in
+  birds' program are made direct; 8,803 are left for having more candidates (`update`, `emit`, and built-in names
+  like `push` and `set` that some user class also defines) and 5,994 call only built-in methods on receivers of
+  unknown type. What remains of the dynamic calls is small in the profile (Bird's wide `emit` thunk 0.7%): the
+  largest items are birds' own long functions over property reads (`Bird.write` 5.8%), the type-feedback case.
 - **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
   `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
   symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
