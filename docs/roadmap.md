@@ -64,8 +64,12 @@ ms with the GL thread.** What changed today:
   passes the same and the html and dom-changes checks give byte-identical frames with it; birds' minimap draws the
   same. On birds (6.7% of its frame was plutovg) its median frame was lower in 9 of 11 alternating pairs over two
   rounds (e.g. 10.31 against 11.74 ms), but those rounds ran on a noisy machine (REAPER open after a reboot, frames
-  of both sides moving 10.8 to 15.9 ms), so its size is not measured yet: measure it on a quiet machine, then make it
-  the default with the GL thread.
+  of both sides moving 10.8 to 15.9 ms). A third round, 8 pairs, each run waiting out another session's headless
+  Chrome: faster in 7 of 8, 12.04 against 12.93 ms with the two pairs holding a 28-31 ms outlier left out (-6.9%),
+  10.87 to 10.20 and 11.47 to 10.51 in the quietest two. About 6% of birds' frame, then. Both threads stay opt-in
+  until they have run more widely; the fair recipe's porth runs use both (`PORTH_GL_THREAD=1 PORTH_CANVAS_THREAD=1`).
+  Chromium itself is on this machine (Playwright's chromium-1254, Chromium 158: `scripts/bench-url.mjs --browser`),
+  for measuring against Chrome's engine rather than Edge's once birds' dev server is up.
 - **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
   `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
   symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
