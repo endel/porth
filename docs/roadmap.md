@@ -65,6 +65,15 @@ ms with the GL thread.** What changed today:
   function was not, so the function was not freed from under it: its pointer was stale when written there, or a slot
   was overwritten with a stale one. Next: a watch on writes into those prototypes' slots (which code writes the
   dangling pointer, and when), or record-and-replay debugging.
+  **Found and fixed (porffor a9135140 on `perf/new-instance`, 50bdca4d on `perf/math-storage`):** a watch on the
+  freed block's alloc bit and kind showed the function never freed at all: still allocated and of its kind when the
+  crash came, its first 8 bytes overwritten with the double 15.0. DataView's reinterpret scratch
+  (`__Porffor_dataview_reinterpretTemp`, builtins/dataview.ts) is an i32 global holding an 8-byte heap block, and an
+  i32 global is a collector root only when render.js names it: the first full collection freed the scratch, a
+  function object of the same size class took its slot, and every float conversion wrote over it. Named as a root
+  now; the setting that crashed every other run (`PORF_GC_NURSERY=16777216 PORF_GC_NO_IDLE=1`, seed 7) ran 10 in 10.
+  Two smaller cousins left: `newProtoLast` and the regex MRU keys are i32 pointers kept as cache keys, which a freed
+  and reused address could match wrongly.
 - **What is left is porffor's compiled code**, spread across birds: property reads, calls, boxed values. No single
   change found today moves birds by more than the noise; the plan's item on type-specialized code generation is the
   route, weeks of work.
