@@ -76,6 +76,12 @@ ms with the GL thread.** What changed today:
   up to four direct-call candidates for names no builtin has; birds 10.83 to 10.68 ms a frame (both threads on, 7
   pairs, inside the spread). With porffor at a06b11f1 and both threads on, birds runs 10.4 to 10.7 ms a frame on a
   quiet stretch, against Edge's 6.2 in the last same-session runs (1.7 times).
+- **Against Chrome's engine (2026-12-04):** Chromium 158 (Playwright's build) beside Edge and porth, rotating, 4
+  rounds, seeded, the same GPU (RTX 3070 through ANGLE's D3D11 in both browsers): Chromium's frames 6.43, 7.37,
+  7.75, 7.83 ms apart (script 5.6 to 6.7 ms), Edge's 6.14 to 8.18, porth's (both threads, porffor a06b11f1) 10.45,
+  13.63, 13.77, 12.97 ms (script and present). The machine slowed after the first round for all three alike; round by
+  round porth takes 1.63 to 1.85 times Chromium's frame. Chromium and Edge are within each other's spread, so the
+  earlier Edge figures stand for Chrome.
 - **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
   `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
   symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
