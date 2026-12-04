@@ -127,3 +127,10 @@ and little elsewhere.
 - Benchmarks on this machine are shared: other sessions' birds benchmarks (a headless Playwright Edge from
   scripts/bench/bench.mjs) ran during some of these rounds and doubled porth's frames; scratch quiet.sh now waits for
   them, but one starting mid-run still spoils it.
+- Where porth might win besides the frame (birds, seeded, same GPU, 2026-12-03 late, porffor with the collector fix):
+  software painting is 6.7% of porth's frame (birds' 2D canvas strokes and fills each frame, and the overlay
+  composing that canvas), which Edge does on its GPU: the largest item on porth's side, a raster thread for 2D
+  canvases would take part of it. Memory: porth 3.2 to 3.3 GB working set across its 7 processes (the page and
+  birds' workers, each with its own heap) against Edge's 2.5 GB across its own. Start: the HUD shown 7.0 to 7.5 s
+  after porth's process started, 3.9 to 4.9 s after Edge's navigation began (its launch not counted). porth wins
+  none of these on this game.

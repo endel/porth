@@ -168,4 +168,5 @@ console.log(`browser: ${path.basename(browser)}, ${result.renderer}, ${result.wi
 if (result.url && result.url !== url) console.log(`browser: the page measured was ${result.url}, not the one asked for`);
 console.log(`browser: bench ${frames} frames after ${warmup}: script mean ${f(s.mean)} ms, median ${f(s.median)}, p95 ${f(s.p95)}, p99 ${f(s.p99)}, worst ${f(s.worst)}`);
 console.log(`browser: frame interval ${f(result.frameInterval)} ms (${(1000 / result.frameInterval).toFixed(1)} fps)`);
+if (result.firstFrame) console.log(`browser: bench counting from ${(result.firstFrame / 1000).toFixed(1)} s (since the page's navigation)`);
 if (result.timeline) console.log(`browser: bench every 600 frames, ms a frame (script): ${result.timeline.map(([ frame, script ]) => `${frame.toFixed(1)}(${script.toFixed(1)})`).join(' ')}`);

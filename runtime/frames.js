@@ -478,7 +478,11 @@ const tick = () => {
     present();
     statPresent += wallClock() - swapAt;
     shownDraws = drawCount();
-    if (benchFrames > 0 && !benchCounting && document.querySelector(benchAfter) !== null) benchCounting = true;
+    if (benchFrames > 0 && !benchCounting && document.querySelector(benchAfter) !== null) {
+      benchCounting = true;
+      // how long the page took to get there from the program's start (scripts/bench-url.mjs prints the browser's)
+      console.error(`porth: bench counting from ${(wallClock() / 1000).toFixed(1)} s`);
+    }
     if (benchCounting) benchSeen++;
     if (benchFrames > 0 && benchSeen > benchWarmup) {
       benchScript.push(worked);
