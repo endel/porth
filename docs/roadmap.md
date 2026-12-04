@@ -57,6 +57,15 @@ ms with the GL thread.** What changed today:
   `pack.put` 12% faster, but birds 8% slower (11.38 against 10.51 ms a frame, 5 of 5 pairs): the count moves at
   nearly every call birds makes, so most kept reads missed and cost more than they saved. ThinLTO on the build with
   direct method calls: no change either (10.86 against 10.91 ms).
+- **2D canvas drawing on its own thread (`PORTH_CANVAS_THREAD=1`, opt-in, 263a0f5):** the calls that only draw go
+  into a ring with copies of what they point at and a thread runs them on plutovg; calls that answer or read pixels
+  (create, getImageData, a texture's copy, the overlay's surface, a cached image or pattern) wait for the queue and
+  run on the page's thread; fonts are looked up on the page's thread and measureText answered there. The text check
+  passes the same and the html and dom-changes checks give byte-identical frames with it; birds' minimap draws the
+  same. On birds (6.7% of its frame was plutovg) its median frame was lower in 9 of 11 alternating pairs over two
+  rounds (e.g. 10.31 against 11.74 ms), but those rounds ran on a noisy machine (REAPER open after a reboot, frames
+  of both sides moving 10.8 to 15.9 ms), so its size is not measured yet: measure it on a quiet machine, then make it
+  the default with the GL thread.
 - **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
   `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
   symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
