@@ -24,6 +24,14 @@ ms with the GL thread.** What changed today:
   keyed loop 1015 to 480 ms). The last two are inside birds' run-to-run spread (5 alternating runs each: 11.64, 11.38,
   11.55 ms), which at about 4% is now larger than any one change. Tried and dropped: moving WebGL's 560 constants off
   the context's prototype (a dictionary past 256 keys), as method reads cost the same and constants more.
+  Together (with a 4096-entry table shared by keyed sites, c1ffb9c7): the evening's first build 12.28 ms a frame, the
+  last 11.36, faster in 4 of 4 alternating pairs (-7.5%); against Edge in the same session 12.0 to 12.1 ms (script and
+  present) to its 6.2, a ratio of 1.94. Property lookups off the inline path: 18.2% of the frame to 14.8%.
+  **Next, by size:** birds' small math functions (`hash2` alone is 3%) take boxed parameters because their 546 call
+  sites pass property reads and the function is exported, so porffor's all-callers inference never types them; a
+  number-typed copy per call site (guarded at run time for untyped arguments) is the compiler fix. porth's esbuild
+  step strips TypeScript's annotations, so porffor's `--opt-types` cannot see `hash2(x: number, y: number)` either.
+  Methods (`Bird.write`, `pack.put`) need the call devirtualized first (a guard on the callee, then a direct call).
 - **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
   `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
   symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
