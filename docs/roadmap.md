@@ -82,6 +82,10 @@ ms with the GL thread.** What changed today:
   13.63, 13.77, 12.97 ms (script and present). The machine slowed after the first round for all three alike; round by
   round porth takes 1.63 to 1.85 times Chromium's frame. Chromium and Edge are within each other's spread, so the
   earlier Edge figures stand for Chrome.
+- **The canvas thread is the default** (PORTH_CANVAS_THREAD=0 keeps the drawing on the page's thread): byte-identical
+  frames with it on the triangle, the WebGPU cubes and the html, dom-changes and full checks, the text check the same.
+  The GL thread stays opt-in: XR keeps GL on the main thread, so it can be the default once an XR session can take the
+  context back from the GL thread. `PORTH_GL_THREAD=0` used to turn it on (any value did).
 - **Tried, no clear gain on birds** (each run against the build before on the seeded scene, 3 to 4 runs a side):
   `PORTH_CPU=x86_64_v2` / `v3` (zig's -Dcpu), `PORTH_LTO=thin` (the program's units; a full-LTO link loses MinGW
   symbols), and three porffor changes on its branch `perf/math-storage`, each checked against node on a test program:
