@@ -1040,6 +1040,9 @@ const link = (units, angle, dawn, openxr) => {
       ...(process.env.PORTH_PGO_USE ? [ `-Dpgo-use=${path.resolve(process.env.PORTH_PGO_USE)}` ] : []),
       // PORTH_UNWIND=0: a --symbols build without unwind tables, its code the plain build's (to name where that faults)
       ...(process.env.PORTH_UNWIND ? [ `-Dunwind=${process.env.PORTH_UNWIND === '0' ? 'false' : 'true'}` ] : []),
+      // PORTH_CFLAGS="-fno-omit-frame-pointer -mllvm -inline-threshold=500": further compiler flags for the program's units, after
+      // the build's own (so they can take one back), to try a compiler switch
+      ...(process.env.PORTH_CFLAGS ? [ `-Dcflags=${process.env.PORTH_CFLAGS}` ] : []),
       ...(options.symbols ? [ '-Dsymbols' ] : []),
       ...(angle ? [ `-Dangle=${angle}` ] : []),
       ...(options.wasm ? [ '-Dwasm' ] : []),

@@ -99,6 +99,11 @@ pub fn build(b: *std.Build) void {
         // nothing reads errno after a math call: without it sqrt is an instruction, not a call into the C library
         "-fno-math-errno",
     }) catch @panic("OOM");
+    // zig keeps a frame pointer in every function (-fno-omit-frame-pointer), clang's own default at -O leaves it out:
+    // a register more and three instructions fewer a call. Nothing here walks frames by it (the collector scans the
+    // stack whole, a throw is a plain jump, the Windows profile reads unwind tables). birds: 3.7% fewer instructions
+    // and 2% fewer cycles a frame. Not where PORTH_TRACE_THROWS names a throw's chain by them (above)
+    if (release and !(symbols and os != .windows)) c_flags.append(b.allocator, "-fomit-frame-pointer") catch @panic("OOM");
     // the program's units only: the C library built as bitcode loses symbols the link then asks for
     // samples are matched to code by line: the units carry line tables (stripped from a release program at its link)
     if (pgo) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-sample-use={s}", .{file}), "-gline-tables-only" }) catch @panic("OOM");
@@ -119,6 +124,11 @@ pub fn build(b: *std.Build) void {
         c_flags.appendSlice(b.allocator, &.{"-fasynchronous-unwind-tables"}) catch @panic("OOM");
     } else {
         c_flags.appendSlice(b.allocator, &.{ "-fno-unwind-tables", "-fno-asynchronous-unwind-tables" }) catch @panic("OOM");
+    }
+    // last, so they can take back any of the above: a compiler switch tried on the units without a change here
+    if (b.option([]const u8, "cflags", "Further compiler flags for the program's units, separated by spaces")) |more| {
+        var it = std.mem.tokenizeScalar(u8, more, ' ');
+        while (it.next()) |flag| c_flags.append(b.allocator, flag) catch @panic("OOM");
     }
 
     var files: std.ArrayList([]const u8) = .empty;
