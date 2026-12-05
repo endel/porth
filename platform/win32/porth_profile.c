@@ -347,6 +347,27 @@ static void write_sample_profile(int count) {
   fprintf(stderr, "porth: sample profile %s: %llu samples by line, %llu outside their function's file\n", path, kept, dropped);
 }
 
+// PORTH_PROFILE_STACKS=<file>: every sample's stack on a line, outermost first, the names joined by ";" and then the
+// sample's weight: the "folded" form flame graph tools read, and what answers "which callers reach this helper, and
+// through what" for any helper at once (PORTH_PROFILE_CALLERS asks about one name)
+static void write_stacks(int count) {
+  const char *path = getenv("PORTH_PROFILE_STACKS");
+  if (!path || !*path || getenv("PORTH_WORKER")) return;
+  FILE *out = fopen(path, "w");
+  if (!out) return;
+  for (int i = 0; i < count; i++) {
+    const sample *s = &samples[i];
+    if (s->depth < 1) continue;
+    for (int f = s->depth - 1; f >= 0; f--) {
+      // a return address belongs to the call before it
+      fputs(names[name_of(f ? s->frames[f] - 1 : s->frames[f])].name, out);
+      fputc(f ? ';' : ' ', out);
+    }
+    fprintf(out, "%llu\n", s->cycles);
+  }
+  fclose(out);
+}
+
 static void report(void) {
   stopping = 1;
   WaitForSingleObject(sampler, 2000);
@@ -357,6 +378,7 @@ static void report(void) {
   if (!make_names()) return;
   // before the tables sort the names
   write_sample_profile(count);
+  write_stacks(count);
   // PORTH_PROFILE_CALLERS=object_get: who called the functions with that in their name, and for how much of the time.
   // PORTH_PROFILE_CALLERS=icSlow,object_get: who called them through others with the second part in theirs
   static char wanted[100];
