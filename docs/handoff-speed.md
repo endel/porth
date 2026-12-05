@@ -1,4 +1,4 @@
-# Handoff: birds speed against Chrome (2026-12-05, morning)
+# Handoff: birds speed against Chrome (2026-12-05, afternoon)
 
 For a fresh session picking up the speed work. Background and history are in `docs/roadmap.md` ("Speed: the plan",
 newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/gl-thread.md` and
@@ -8,9 +8,10 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
 
 - **Goal** (a Stop hook enforces it and fires after every turn): "benchmarks for 'birds' project built with
   porth+porffor should beat Chrome". It is **not met**. With both windows on a lit screen and neither held to the
-  display's rate, the best porth build's frame is **24 to 29% longer than Chromium's** (6.71-6.86 ms against
-  5.29-5.40). The figures this file gave before (porth 0 to 5% behind) compared a hidden porth window with a visible
-  Chromium one, which is not the same test: see "The fair benchmark".
+  display's rate, the best porth build's frame is **about 23% longer than Chromium's** (2026-12-05 afternoon, four
+  alternating rounds: 6.53-6.91 ms against 5.41-5.56; 17 to 27% round by round. That morning, before the day's
+  changes: 6.71-6.86 against 5.29-5.40, 24 to 29%). Figures older than 2026-12-05 compared a hidden porth window
+  with a visible Chromium one, which is not the same test: see "The fair benchmark".
 - Commit as you go, **don't push**. Leave **the birds repo (`~/Projects/birds`) untouched**: read it, build from it,
   never write to it. Its working tree has the user's uncommitted edits, which change during sessions.
 - End every commit message with `Assisted-by: <model name>`. No Co-Authored-By or Claude-Session lines.
@@ -25,15 +26,19 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   porth's submodule pointer is not committed. Leave it so. `examples/.try/` (untracked) holds 37 small test programs
   that copy birds' hot patterns (dabs, pack, mathstore, icpoly, absent, upchain, setters, mapiter, …), each checked
   against node (`try.sh` builds and runs them, `cmp.sh` compares with node's output).
-- porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at 1c444790**, all
-  of this work, not pushed. After changing a builtin (`compiler/builtins/*.ts`) run
+- porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at aee10fe7**, all
+  of this work, not pushed (d83b7b22 is the last commit that changes what a default build does: the two after it
+  are a change and its revert, and aee10fe7 adds a diagnostic and a switch that is off). After changing a builtin (`compiler/builtins/*.ts`) run
   `node --experimental-import-text compiler/precompile.js` in vendor/porffor, **twice** if the new builtin is called
   earlier in its file than it is defined (it compiles to a call of undefined otherwise).
 - Node 26 is needed and isn't on PATH: `/c/Users/endel/AppData/Roaming/nvm/v26.12.1/node.exe`.
-- Builds: **`dist/birds-r3use` is the best build** (porffor 1c444790, compiled with a profile), `birds-r3` the same
-  without the profile, `birds-r3gen` the instrumented one that writes profiles, `birds-r3use-sym` the one to sample
-  (`--symbols`). Before it: `birds-r2use` (ca7a1738), `birds-dvuse` (9c2a7009), `birds-pgouse` (f8822916), each with
-  its own profile; `birds-kscnt` counts cache hits per site (below).
+- Builds: **`dist/birds-r4use` is the best build** (porffor d83b7b22, compiled with a profile, porth 3820307's
+  platform code), `birds-r4gen` the instrumented one that writes profiles, `birds-r4use-sym` the one to sample
+  (`--symbols`). Before it: `birds-r3i` (1c444790 and e12c313), `birds-r3use` (1c444790), `birds-r2use` (ca7a1738),
+  `birds-dvuse` (9c2a7009), `birds-pgouse` (f8822916), each with its own profile; `birds-kscnt` counts cache hits
+  per site (below). Experiments of 2026-12-05 that did not pay: `birds-r5use` (4ae21a29, the deeper prefetch),
+  `birds-r6use` and `birds-r7use` (room hints on, with the deeper and the plain prefetch), `birds-r4f` (takes
+  `PORTH_FLIP=1`, a switch since removed from the tree).
 - Build birds (~7 minutes; every birds build uses one work directory, `~/.cache/porth/build/4914100303c94a35`, so
   **never run two at once**):
   ```sh
@@ -48,7 +53,7 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   session's scratch directory in `S=`: change it). Profiles: `~/.cache/porth/pgo/`. LLVM's profile tools:
   `~/.cache/porth/tools/llvm-pgo-22.1.8/`.
 - Memory (`~/.claude/projects/C--Users-endel-Projects-porth/memory/`): `birds-fair-benchmark.md`, `speed-goal.md`,
-  `birds-native-build.md`, `birds-pgo-build.md`, `porffor-precompile-twice.md`.
+  `birds-native-build.md`, `birds-pgo-build.md`, `porffor-precompile-twice.md`, `hardware-counter-tools.md`.
 
 ## The fair benchmark
 
@@ -83,9 +88,11 @@ Only this comparison counts: the same scene, the same GPU, the same clock, **and
     screensaver is on a desktop of its own that simulated input does not reach, and it makes hidden runs 15% slower
     too. `awake.sh` stops it and holds the display on; check its output line.
 
-  | 2026-12-05, three alternating rounds each | ms a frame |
+  | 2026-12-05, alternating rounds | ms a frame |
   |---|---|
-  | Chromium, uncapped, display lit | 5.29-5.40 (script 4.85-4.96) |
+  | **afternoon, four rounds:** Chromium, uncapped, display lit | 5.41-5.56 (script 4.95-5.11) |
+  | porth `birds-r4use`, window shown, display lit | 6.53-6.91 (script 6.30-6.68) |
+  | **morning, three rounds each:** Chromium, uncapped, display lit | 5.29-5.40 (script 4.85-4.96) |
   | porth `birds-r3use`, window shown, display lit | 6.71-6.86 (script 6.40-6.55) |
   | porth `birds-r3use`, window hidden, display lit | 5.63-6.06 |
   | Chromium, uncapped, display asleep | 4.64-4.77 (script 4.27-4.39) |
@@ -95,7 +102,12 @@ Only this comparison counts: the same scene, the same GPU, the same clock, **and
 
 - Always alternate (old build, new build, browser, ×3 or more). This laptop's speed drifts 15-30% over a day and ~4%
   run to run, and **the first run after a rest is the fastest**: back to back, runs of one build climb 3 to 6% (heat).
-  Pause 45 s before every run (`COOL=45` in `builds.sh`; the same before a browser run). The "script cpu" bench line
+  Pause 45 s before every run (`COOL=45` in `builds.sh`; the same before a browser run). After hours of builds and
+  runs the pauses no longer hold it (2026-12-05 afternoon: one build 5.56 to 6.40 ms hidden, 6.45 to 7.03 shown,
+  where the morning's rounds stayed within 1%): then `abba.sh <tag> <A> <B> <blocks>` (speed-scripts) runs A B B A
+  back to back with no pause after two runs thrown away, at the heat the laptop then stays at (about 15% slower
+  than rested, the same for both), and prints the two means. Eight pairs told 3.7% apart at about twice its
+  standard error; less than that needs more pairs. The "script cpu" bench line
   (the page thread's CPU time) tracks the wall clock, so the spread is the machine's own clock and heat.
 - The GL thread and the canvas thread are on by default on Windows; `PORTH_GL_THREAD=0` / `PORTH_CANVAS_THREAD=0`
   turn them off.
@@ -151,11 +163,13 @@ The browser (`browser2.sh <log> chromium "<extra flags>"` wraps this), with `qui
 
 ## Builds with a profile (the one broad lever found: birds -23%)
 
-`pgochain.sh <tag> <porffor checkout>` does all of it in about 25 minutes: a plain build, an instrumented one
+`pgochain.sh <tag> <porffor checkout>` does all of it in about 25 minutes (`pgochain2.sh` skips the plain build,
+20 minutes): a plain build, an instrumented one
 (`PORTH_PGO_GEN=~/.cache/porth/tools/llvm-pgo-22.1.8/libclang_rt.profile-x86_64.a`), a training flight on another
 seed (11) with `LLVM_PROFILE_FILE=<dir>/birds-%p.profraw`, `llvm-profdata merge` of the main process's file, and the
 build with it (`PORTH_PGO_USE=<file.profdata>`).
-- A profile fits only the C it was made from: after any change to porffor or to birds, train again.
+- A profile fits only the C it was made from: after any change to porffor or to birds, train again. Kept as
+  `~/.cache/porth/pgo/birds-seed11-<porffor commit>.profdata` (d83b7b22 is the current one).
 - The run writes seven .profraw files of nearly one size. The main process's is the one in which `p_yddyhg__write`
   (Bird.write) has counts: `llvm-profdata show --all-functions --counts`.
 - A context-sensitive second round (both variables given: build.zig then passes `-fcs-profile-generate`; merge the
@@ -163,8 +177,17 @@ build with it (`PORTH_PGO_USE=<file.profdata>`).
 
 ## Where it stands
 
-- **Under equal conditions porth's frame is 24-29% longer than Chromium's** (table above). Script alone: 6.4-6.5 ms
-  against 4.9.
+- **Under equal conditions porth's frame is about 23% longer than Chromium's** (table above; 27% that morning).
+  Script alone: 6.3-6.7 ms against 5.0-5.1.
+- What 2026-12-05 (day) gained, in alternating runs with the windows shown: loops over lists of objects asking
+  for the objects ahead (porffor d83b7b22, below) **-2 to -3%** (6.68-6.84 against 6.89-7.01 ms; 6.64-6.72 against
+  6.90-6.97 in a second round); page elements with nothing running on them passed by each frame (porth e12c313)
+  about -1% (6.82 against 6.90).
+- The prefetch (d83b7b22): `for (const t of list)` and `const p = list[i]` in the loop counting `i` ask for the
+  object 8 elements ahead (its header's line and the next) where the current element is not a number
+  (`porf_arr_prefetch`; `PORF_NO_PREFETCH=1` at compile time leaves it out; 2,129 places in birds).
+  examples/.try/prefetch, ms a pass, with / without / node: for-of over shuffled objects 7.2 / 11.0 / 15.7, in the
+  order made 2.9 / 3.4 / 3.8.
 - What 2026-12-04/05 gained, each measured in alternating runs with hidden windows: the profile-guided build -23%;
   porffor ca7a1738 ("round 2": a cache site per caller of the shared `o[k]`, string keys in the shared keyed table,
   builtin method calls testing the type's bit first, a site's entries for what is not its receiver's own tried before
@@ -184,54 +207,94 @@ build with it (`PORTH_PGO_USE=<file.profdata>`).
 - The profile is flat (`birds-r3use-sym`, hidden): Bird.write 14.3% and Beast.write 6.1% (arithmetic over small arrays
   and its 25-argument `emit`, every operation guarded for non-numbers), the shared keyed read 4.2%, chunks' cull 3.9%,
   `get_keyed` 3.5%, fbm 3.3%, the dabs' draw 2.9%, `get_ic` 2.5% (3.9 before round 3). porth's own page layer is
-  about 4.5% of the frame (next section).
+  about 3.4% of the frame (0.23 ms beyond the script, after the two changes of 2026-12-05 below).
+- **What the processor's counters say (2026-12-05; `pmc.exe` under Tools).** A frame of steady flight on the main
+  thread, both windows shown:
+
+  | | instructions | cycles | a cycle | branches mispredicted | last-level cache misses |
+  |---|---|---|---|---|---|
+  | porth (`birds-r3use`) | 46.3 M | 28.6 M | 1.63 | 49 K | 218 K |
+  | Chromium's renderer main thread | 25.9 M | 24.1 M | 1.07 | 53 K | 210 K |
+
+  porth runs 1.8 times the instructions in 1.19 times the cycles. Both runtimes wait on the same ~215 K misses a
+  frame, the game's own data, and part of porth's extra work is done while one is outstanding (its workers, which
+  only compute, run 2.9 instructions a cycle). A change that trims instructions pays a fraction of what it trims,
+  which is what every such change of this week measured (about 1%). Mispredictions are level and small (about 1 M
+  cycles). At 2.9 instructions a cycle porth's instructions alone would be 16 M cycles against Chromium's 9 M: the
+  7 M between them is more than the 4.5 M the two frames differ by, so the count still decides, only not one
+  function at a time.
+- **Where the misses are** (`pmcs.exe`, a profile sampled on the miss counter, by line of C): spread like the time,
+  with heads: the loop over an animal's strokes in `Beast.write` has 15% of the main thread's misses in 5.5% of its
+  cycles, `Bird.write` 8% (13% of the cycles), chunks' cull 6%, composing the minimap into the page 3.7%,
+  `nearestSeat` 3.5%, the copy into the GL ring 3.2% (340 KB a frame through a 16 MB ring, so every line of it is
+  cold when written), the shared keyed read 3.2%. Within a function they sit on the first read of each object a
+  loop comes to.
+- **A shown window's cost is not porth's way of presenting.** The Intel GPU composes this laptop's desktop and
+  shares the processor's cache; the RTX 3070's frames are copied over to it. `gpuuse.ps1` during a run: porth's own
+  work on the Intel GPU 12% and dwm's 12%; Chromium's 9% and dwm's 29%. With ANGLE's surface as a flip swap chain
+  porth's 12% moves into dwm's (25%) and the frame is the same (below).
 
 **Kept (porffor `perf/math-storage`):** libm and `**` called in place; the prototype checked inline at method reads;
 a keyed cache for integer and string keys and its hit read in place; direct method calls (guard on the function
 index); shared-cache hits without reading descriptors; branch hints; the collector crash fixed (DataView's scratch
-rooted); the inline cache redesign (-14%); rounds 2 and 3. **Kept (porth):** canvas thread and GL thread (defaults
-on Windows), `script cpu` bench line, `PORTH_PGO_GEN` / `PORTH_PGO_USE`, `PORTH_PROFILE_STACKS`.
+rooted); the inline cache redesign (-14%); rounds 2 and 3; loops over lists asking for the objects ahead (d83b7b22);
+`PORF_GC_CENSUS`. **Kept (porth):** canvas thread and GL thread (defaults
+on Windows), `script cpu` bench line, `PORTH_PGO_GEN` / `PORTH_PGO_USE`, `PORTH_PROFILE_STACKS`; page elements with
+nothing running on them passed by (e12c313); a canvas in the page composed from a plan and the GL ring's two sides
+on cache lines of their own (3820307: the minimap's repaint 0.10 ms against 0.16, what a frame takes beyond its
+script 0.23 ms against 0.28, both too small to show in the frame: 6.97 against 6.92 ms over four rounds).
 
 **Tried and dropped, don't redo:** reusing property reads within a function (birds +8%); type-feedback typed consts
 (birds +4.5%; opt-in via `PORF_TYPE_FEEDBACK`); ThinLTO; `PORTH_CPU=x86_64_v2/v3`;
 sample-based PGO (`PORTH_PGO`); a context-sensitive PGO round; four own words per IC site; WebGL constants moved off
 the context's prototype; a number-typed `hash2` copy; Math-call storage inference, f64 returns, the IC's second
 word (each in the spread); ANGLE's window surface as a DirectComposition flip swap chain
-(`EGL_DIRECT_COMPOSITION_ANGLE` through SDL's surface attributes: a triangle presents 3 times faster, 0.48 against
-1.42 ms a frame, birds 3% slower with its window shown) and the process held to one logical CPU a core (no
-change): both measured while a screensaver ran, as found afterwards, so each is worth one clean retry before it is
-believed.
+(`EGL_DIRECT_COMPOSITION_ANGLE` through SDL's surface attribute callback: a triangle presents 3 times faster, 0.48
+against 1.42 ms a frame; birds no faster, retried clean on 2026-12-05 with the window shown, four alternating runs
+each: 6.70-6.88 ms against 6.63-6.99); the process held to one logical CPU a core (no change, but measured while a
+screensaver ran: worth one clean retry before it is believed); the prefetch following an element's header to its
+values and to the objects inside (porffor 4ae21a29, reverted by cd2cc38c: faster in micro-benchmarks, birds no
+faster, because the further steps must read the header the first one asked for and stall on it instead).
+Large pages for the heap were not tried: the account has no `SeLockMemoryPrivilege`, and giving it one changes the
+user's security policy (ask first).
 
 ## What's still worth exploring, ranked
 
-1. **porth's page layer, about 4.5% of every frame, none of it the game's** (`overlayFrame`, by callee, hidden
-   window; more with the window shown, where the page is painted at the display's 1.25 scale: "page elements" 0.31
-   ms a frame against 0.20):
-   - `tick_motions` 1.5%: birds' HUD has 156 elements with a transition written and none moving in flight, each
-     looked at every frame. **Done but not yet built or measured: `platform/porth_html.cpp` in the working tree
-     skips an element with nothing running until it is collected again** (PORTH_DEBUG's "animations changed the
-     page" line now says how many are looked at a frame). Check it with `PORTH_REPAINT_CHECK` and the tests under
-     `tests/css` before committing.
-   - `compose_canvas` 1.5% and litehtml's draw 0.9%: the minimap (a 2D canvas 188 pixels across, 236 on a scaled
-     display) composed into the page every frame, and a part of the page painted again every frame (find which
-     text changes: PORTH_DEBUG says). The upload of what changed 0.4%.
-2. **Getters** (`buffer.data`, `texture.source`, Pixi's `visible`): a read through one costs 13 ns against 6 for a
+1. **Objects whose values are apart from their header: 46% of birds' live objects** (`PORF_GC_CENSUS=1`: 113,893
+   of 250,000; an object that outgrows the room it was made with has its values moved, and each read then touches
+   two places). porffor aee10fe7 has the cure behind `PORF_NEW_SITES=1` at compile time (the place that makes an
+   object remembers the room its objects needed): 5,107 apart, 427 MB alive against 450, a third fewer cache
+   misses in `Beast.write`'s loop, a micro-benchmark of such objects 24% faster, and **birds' frame 2 to 4% longer**
+   (6.93 against 6.69 ms over eight back-to-back pairs, hidden; longer in two other rounds too). The gain is there
+   to be had if what costs is found. First suspects: a place whose objects differ in size gives every one the
+   largest one's room (count what each place hands out against what its objects use; the short-lived ones are
+   not in the census); the 12 instructions and two stores each allocation gained.
+2. **What is left of porth's page layer, 0.23 ms a frame (3.4%)**: the minimap's pixels cross three threads each
+   frame (drawn on the canvas thread, composed into the page on the page's thread, 3.7% of its cache misses, then
+   copied into the GL ring). Composing on the canvas thread, or the minimap as a texture of its own drawn with the
+   page's, would take most of it. And the GL ring: 340 KB a frame through 16 MB, so every line written is cold
+   (3.2% of the misses, 1% of the cycles in the copy): start again from its beginning whenever the GL thread has
+   caught up (the skip marker that wraps the ring does it; look once a frame), or a ring of 2 MB.
+3. **The prefetch, further.** Any `list[i]` read in the loop counting `i`, not only `const p = list[i]`
+   (`edit_prefetch5.py` in speed-scripts does it; unmeasured), and `for (… of map.values())` (chunks' cull, 6% of
+   the misses). Not deeper into each object: that was tried (dropped list).
+4. **Getters** (`buffer.data`, `texture.source`, Pixi's `visible`): a read through one costs 13 ns against 6 for a
    method call (examples/.try/setmicro): `get_ic`, then `icGetter`, then the function. Call the getter from the site
    when the site's entry is an accessor, as direct method calls do by function index.
-3. **Bird.write / Beast.write (20% of the frame).** `emit` and the three helper arrows are arithmetic on jsval
+5. **Bird.write / Beast.write (20% of the frame).** `emit` and the three helper arrows are arithmetic on jsval
    parameters. A second entry to a method with number-typed parameters, taken from call sites that pass numbers
    (the direct-call guard already names the callee), would make the bodies plain doubles. The typed-const experiment
    lost by copying whole functions; this copies none of the callers. Unmeasured.
-4. **Map lookups** (`Map.prototype.get` 1.4% self): a number key is hashed through `fmod`
+6. **Map lookups** (`Map.prototype.get` 1.4% self): a number key is hashed through `fmod`
    (`__Porffor_hashSvz`: an int32 test first gives the same hash), and a string key's hash is computed from its
    characters on every lookup (strings keep none).
-5. **Store sites hold one shape inline** (examples/.try/bigproto: `this.n +=` over two shapes misses 22%).
-6. **Deferred type-switch branches in functions are compiled as if outside any loop** (`scope.loops` is 0 by then):
+7. **Store sites hold one shape inline** (examples/.try/bigproto: `this.n +=` over two shapes misses 22%).
+8. **Deferred type-switch branches in functions are compiled as if outside any loop** (`scope.loops` is 0 by then):
    fixed for a module's top level in round 3, left alone in functions because the shared-dispatch choice depends
    on it. An experiment.
-7. **GC pauses (the tail).** porffor has no timing switch for collections (the `PORF_GC_*` variables are
+9. **GC pauses (the tail).** porffor has no timing switch for collections (the `PORF_GC_*` variables are
    diagnostics). Start by logging each collection's duration and lining it up with the bench's worst frames.
-8. **Input-to-photon latency** (unmeasured on either side): notes in the 2026-12-04 version of this file
+10. **Input-to-photon latency** (unmeasured on either side): notes in the 2026-12-04 version of this file
    (`git show e13ce85:docs/handoff-speed.md`).
 
 ## Tools
@@ -242,8 +305,22 @@ believed.
   calls it, `diffprof.mjs <a> <b> [incl]` what differs between two runs, `lines.mjs <samples> <units dir>` the
   hottest lines of C, `fnbody.sh <units dir> <function>` a function's C.
 - `site.mjs <units dir> <site address>...`: the function an inline cache site (as `PORF_IC_COUNT` lists them) is in.
-- `PORTH_GL_THREAD_STATS=1`: what the page's thread waited for from the GL thread (nothing, in flight).
-- `PORTH_DEBUG=1`: frames a second, script, the page layer's costs, which canvases and animations change the page.
+- `PORTH_GL_THREAD_STATS=1`: what the page's thread waited for from the GL thread (nothing, in flight), and how many
+  commands and bytes a frame put through the ring (1,850 and 340 KB).
+- `PORTH_DEBUG=1`: frames a second, script, the page layer's costs, which canvases and animations change the page,
+  and for a canvas composed from a plan how many of its pixels the plan got wrong (none).
+- The processor's counters, from an elevated terminal (ETW's kernel logger; sources and binaries in
+  `~/.cache/porth/speed-scripts/pmc/`, built with `zig cc -O2 -target x86_64-windows-gnu x.c -ladvapi32 -ldbghelp`):
+  - `pmc.exe <seconds> <process name part>...`: each thread's instructions, cycles, branches, mispredictions and
+    last-level cache misses, per second. Divide by the frames in that second.
+  - `pmcs.exe <seconds> <source>:<interval>[,...] <exe with its .pdb> [thread rank]`: a profile sampled when a
+    counter overflows instead of on the clock, by function, and by line with `PMCS_LINES=<file>`
+    ("count|function|file|line"). Sources: 29 last-level cache misses, 11 mispredicted branches, 19 cycles; used
+    as `"29:4096,11:4096,19:2000000"` on a `--symbols` build, started 16 s into a run.
+- `gpuuse.ps1 <seconds> [delay]` (speed-scripts): each process's share of each GPU's engines. Adapter `0x16a3a` is
+  the RTX 3070, `0x141b6` the Intel GPU the display hangs on.
+- porffor `PORF_GC_CENSUS=1` at run time: each full collection says how many live objects keep their values after
+  their header and how many apart, and for those apart how many values they hold.
 
 ## Pitfalls that cost time
 
@@ -256,3 +333,13 @@ believed.
 - `--symbols` builds of birds used to crash in the GC ~1 in 6 (before the root fix); judge stability on plain release.
 - Kill leftover `xr.exe` / `birds.exe` processes after an interrupted run before the next.
 - A reboot leaves REAPER and other programs running: runs swing 10.8-15.9 ms; check the load first.
+- A single counter profile says little about a 1% difference: two runs of one build differ by up to a point in
+  a function's share (`pmcdiff.mjs <a> <b> <source>` in speed-scripts compares two `pmcs.exe` outputs). Take
+  several, or look only at differences of a third or more (the strokes loop's misses with room hints).
+- The profile chain compiles porth's platform code from the working tree, so an uncommitted platform change is in
+  every build it makes: build the control the same way or the comparison measures both.
+- Counter sampling (`pmcs.exe`) needs `SeSystemProfilePrivilege` switched on in the token and the logger's
+  `PERF_PMC_PROFILE` group; with the timer's profile flag instead every "source" silently gives the same 1 kHz
+  timer samples.
+- `git stash` and back changes porth's CRLF files' line endings; `git archive $(git stash create)` snapshots a
+  working tree for `PORTH_PORFFOR` without touching it.
