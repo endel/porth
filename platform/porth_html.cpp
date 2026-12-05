@@ -2983,6 +2983,16 @@ struct canvas_cache {
   std::vector<uint32_t> under, over;
   container::canvas_draw draw;
   bool kept = false;
+  // the canvas's draw as a plan (plan_canvas, made once the square has been composed a few times): for each pixel of
+  // the square the canvas pixel it shows (-1: none) and how much of it shows; each row's pixels in runs, by whether
+  // they are the canvas's alone (1) or need what is under and over as well (2)
+  struct run { int x0, x1, kind; };
+  std::vector<int32_t> from;
+  std::vector<uint8_t> shows;
+  std::vector<run> runs;
+  std::vector<uint32_t> row_runs;
+  int composed = 0;
+  bool planned = false, unplannable = false;
 };
 std::unordered_map<int, canvas_cache> canvas_caches;
 
@@ -4134,6 +4144,139 @@ void compose_canvas(const canvas_cache &cache, plutovg_surface_t *px) {
   }
 }
 
+// plutovg's BYTE_MUL: each byte of x times a / 255, rounded
+static inline uint32_t byte_mul(uint32_t x, uint32_t a) {
+  uint32_t lo = (x & 0xff00ff) * a;
+  lo = ((lo + ((lo >> 8) & 0xff00ff) + 0x800080) >> 8) & 0xff00ff;
+  uint32_t hi = ((x >> 8) & 0xff00ff) * a;
+  hi = (hi + ((hi >> 8) & 0xff00ff) + 0x800080) & 0xff00ff00;
+  return hi | lo;
+}
+
+// a canvas's square from its plan: each pixel what compose_canvas makes it, without plutovg drawing the canvas
+void compose_planned(const canvas_cache &cache, plutovg_surface_t *px) {
+  const int stride = plutovg_surface_get_stride(page->surface), w = cache.x1 - cache.x0, h = cache.y1 - cache.y0;
+  unsigned char *data = plutovg_surface_get_data(page->surface);
+  const uint32_t *src = (const uint32_t *)plutovg_surface_get_data(px);
+  const int32_t *from = cache.from.data();
+  const uint8_t *shows = cache.shows.data();
+  for (int y = 0; y < h; y++) {
+    uint32_t *row = (uint32_t *)(data + (size_t)(cache.y0 + y) * stride) + cache.x0;
+    const size_t base = (size_t)y * w;
+    const uint32_t *under = &cache.under[base], *over = &cache.over[base];
+    for (uint32_t r = cache.row_runs[y]; r < cache.row_runs[y + 1]; r++) {
+      const canvas_cache::run &run = cache.runs[r];
+      if (run.kind == 1) {
+        for (int x = run.x0; x < run.x1; x++) {
+          const uint32_t c = src[from[base + x]];
+          row[x] = c >= 0xff000000u ? c : c == 0 ? under[x] : c + byte_mul(under[x], 255 - (c >> 24));
+        }
+        continue;
+      }
+      for (int x = run.x0; x < run.x1; x++) {
+        uint32_t d = under[x];
+        const int32_t f = from[base + x];
+        if (f >= 0) {
+          uint32_t c = src[f];
+          const uint32_t part = shows[base + x];
+          if (part != 255) c = byte_mul(c, part);
+          if (c >= 0xff000000u) d = c;
+          else if (c != 0) d = c + byte_mul(d, 255 - (c >> 24));
+        }
+        const uint32_t o = over[x], a = o >> 24;
+        if (a == 255) d = o;
+        else if (a != 0) d = o + byte_mul(d, 255 - a);
+        row[x] = d;
+      }
+    }
+  }
+}
+
+// A canvas drawn on each frame is composed each frame, and plutovg drawing it (its path made into spans, each pixel's
+// place in the canvas worked out, each span blended) is most of that: birds' minimap, 236 pixels square, 0.16 ms a
+// frame. What stays the same from frame to frame is worked out once: which canvas pixel each pixel of the square
+// shows, and how much of it. plutovg is asked: it draws the canvas with other pixels in it, white ones (what arrives
+// is how much shows), then ones that say where they are, three bits of the place a drawing, one in each colour
+// channel (a channel that arrives at all had its bit set, however little of the pixel shows). So the plan is
+// plutovg's own, whatever the transform, the clips and the corners, and it is tried against plutovg's drawing of the
+// canvas as it is now before it is used.
+bool plan_canvas(canvas_cache &cache, plutovg_surface_t *px) {
+  const int iw = cache.draw.iw, ih = cache.draw.ih, w = cache.x1 - cache.x0, h = cache.y1 - cache.y0;
+  if (!cache.draw.drawn || !px || iw <= 0 || ih <= 0 || (int64_t)iw * ih > (1 << 20) || (int64_t)w * h > (1 << 20)) return false;
+  plutovg_surface_t *probe = plutovg_surface_create(iw, ih);
+  if (!probe) return false;
+  const int pstride = plutovg_surface_get_stride(probe) / 4;
+  if (pstride != plutovg_surface_get_stride(px) / 4) {
+    plutovg_surface_destroy(probe);
+    return false;
+  }
+  uint32_t *pd = (uint32_t *)plutovg_surface_get_data(probe);
+  const int stride = plutovg_surface_get_stride(page->surface);
+  unsigned char *data = plutovg_surface_get_data(page->surface);
+  const float s = page->scale;
+  const auto draw = [&](plutovg_surface_t *pixels) {
+    for (int y = cache.y0; y < cache.y1; y++) std::memset(data + (size_t)y * stride + (size_t)cache.x0 * 4, 0, (size_t)w * 4);
+    plutovg_canvas_save(page->main);
+    plutovg_canvas_new_path(page->main);
+    plutovg_canvas_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, h / s);
+    plutovg_canvas_clip(page->main);
+    page->split_draw = cache.draw;
+    page->replay_canvas(pixels);
+    plutovg_canvas_restore(page->main);
+  };
+  const auto drawn = [&](int x, int y) { return ((const uint32_t *)(data + (size_t)(cache.y0 + y) * stride))[cache.x0 + x]; };
+  cache.from.assign((size_t)w * h, 0);
+  cache.shows.assign((size_t)w * h, 0);
+  for (int i = 0; i < pstride * ih; i++) pd[i] = 0xffffffffu;
+  draw(probe);
+  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) cache.shows[(size_t)y * w + x] = (uint8_t)(drawn(x, y) >> 24);
+  int bits = 0;
+  while ((1 << bits) < pstride * ih) bits++;
+  for (int b = 0; b < bits; b += 3) {
+    for (int i = 0; i < pstride * ih; i++)
+      pd[i] = 0xff000000u | ((i >> b) & 1 ? 0xff0000u : 0) | ((i >> (b + 1)) & 1 ? 0xff00u : 0) | ((i >> (b + 2)) & 1 ? 0xffu : 0);
+    draw(probe);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+      const uint32_t c = drawn(x, y);
+      cache.from[(size_t)y * w + x] |= (c & 0xff0000u ? 1 << b : 0) | (c & 0xff00u ? 1 << (b + 1) : 0) | (c & 0xffu ? 1 << (b + 2) : 0);
+    }
+  }
+  plutovg_surface_destroy(probe);
+  cache.runs.clear();
+  cache.row_runs.assign((size_t)h + 1, 0);
+  for (int y = 0; y < h; y++) {
+    cache.row_runs[y] = (uint32_t)cache.runs.size();
+    for (int x = 0; x < w; x++) {
+      const size_t i = (size_t)y * w + x;
+      if (cache.shows[i] == 0 || cache.from[i] >= pstride * ih) cache.from[i] = -1;
+      const int kind = cache.from[i] >= 0 && cache.shows[i] == 255 && (cache.over[i] >> 24) == 0 ? 1 : 2;
+      if (x > 0 && cache.runs.back().kind == kind) cache.runs.back().x1 = x + 1;
+        else cache.runs.push_back({ x, x + 1, kind });
+    }
+  }
+  cache.row_runs[h] = (uint32_t)cache.runs.size();
+  // the plan against plutovg, on the canvas as it is now
+  draw(px);
+  std::vector<uint32_t> real((size_t)w * h), none((size_t)w * h, 0);
+  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) real[(size_t)y * w + x] = drawn(x, y);
+  canvas_cache alone;
+  alone.x0 = cache.x0, alone.y0 = cache.y0, alone.x1 = cache.x1, alone.y1 = cache.y1;
+  alone.under = none, alone.over = none;
+  alone.from = cache.from, alone.shows = cache.shows;
+  alone.row_runs.assign((size_t)h + 1, 0);
+  for (int y = 0; y < h; y++) {
+    alone.row_runs[y] = (uint32_t)alone.runs.size();
+    alone.runs.push_back({ 0, w, 2 });
+  }
+  alone.row_runs[h] = (uint32_t)alone.runs.size();
+  compose_planned(alone, px);
+  size_t off = 0;
+  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (drawn(x, y) != real[(size_t)y * w + x]) off++;
+  static const bool debug = getenv("PORTH_DEBUG") != nullptr;
+  if (debug) fprintf(stderr, "porth: canvas square %d x %d planned: %zu runs, %zu of its pixels not as plutovg draws them%s\n", w, h, cache.runs.size(), off, off ? " (plan not used)" : "");
+  return off == 0;
+}
+
 int repaint_canvases(const int *canvases, int count) {
   if (!doc || !visible || page->canvas_rects.empty() || count <= 0) return 0;
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
@@ -4165,8 +4308,17 @@ int repaint_canvases(const int *canvases, int count) {
       cache.kept = paint_part(id, 1, x0, y0, x1, y1, cache.under);
       cache.draw = page->split_draw;
       cache.kept = paint_part(id, 2, x0, y0, x1, y1, cache.over) && cache.kept;
+      cache.planned = cache.unplannable = false;
+      cache.composed = 0;
     }
-    if (cache.kept && !whole) compose_canvas(cache, px);
+    // PORTH_CANVAS_PLAN=0 has plutovg draw the canvas each time, as before
+    static const bool plans = !getenv("PORTH_CANVAS_PLAN") || atoi(getenv("PORTH_CANVAS_PLAN")) != 0;
+    if (cache.kept && !whole && plans && px && !cache.planned && !cache.unplannable && ++cache.composed > 4) {
+      cache.planned = plan_canvas(cache, px);
+      cache.unplannable = !cache.planned;
+    }
+    if (cache.kept && !whole && cache.planned && px) compose_planned(cache, px);
+    else if (cache.kept && !whole) compose_canvas(cache, px);
     else {
       for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
       plutovg_canvas_save(page->main);

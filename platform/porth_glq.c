@@ -23,9 +23,21 @@ typedef void (*glq_fn)(void *);
 typedef struct { glq_fn run; uint32_t size; } glq_head;
 
 static unsigned char *ring;
-static uint32_t at, pending, seen_read;
-static SDL_AtomicU32 written, read_to;
-static SDL_AtomicInt sleeping;
+// Each thread's part of the ring's state on cache lines of its own: side by side (as they were, 24 bytes in one
+// line) every command had the line taken from the page's thread by the GL thread's write of where it had read to,
+// and taken back by the next command's writes
+static struct {
+  // the page's thread's own
+  _Alignas(64) uint32_t at, pending, seen_read;
+  // how far the page's thread has written: read by the GL thread
+  _Alignas(64) SDL_AtomicU32 written;
+  // how far the GL thread has read: read by the page's thread only when the ring looks full
+  _Alignas(64) SDL_AtomicU32 read_to;
+  // the GL thread going to sleep, seen by the page's thread at each command
+  _Alignas(64) SDL_AtomicInt sleeping;
+  // PORTH_GL_THREAD_STATS: commands and their bytes since the last report (the page's thread's)
+  _Alignas(64) Uint64 commands, bytes;
+} q;
 static SDL_Semaphore *wake, *frames, *started;
 static SDL_Thread *thread;
 static SDL_Window *glq_window;
@@ -46,11 +58,11 @@ static void backoff(unsigned *spins) {
 
 // waits until `bytes` past `at` are free
 static void room(uint32_t bytes) {
-  if (at + bytes - seen_read <= RING_BYTES) return;
+  if (q.at + bytes - q.seen_read <= RING_BYTES) return;
   const Uint64 t0 = counting ? SDL_GetPerformanceCounter() : 0;
   for (unsigned spins = 0;; backoff(&spins)) {
-    seen_read = SDL_GetAtomicU32(&read_to);
-    if (at + bytes - seen_read <= RING_BYTES) break;
+    q.seen_read = SDL_GetAtomicU32(&q.read_to);
+    if (q.at + bytes - q.seen_read <= RING_BYTES) break;
   }
   if (counting) waited += SDL_GetPerformanceCounter() - t0;
 }
@@ -58,7 +70,7 @@ static void room(uint32_t bytes) {
 static inline void *glq_reserve(size_t args, size_t n, glq_fn run, void **data, void **heap) {
   const size_t padded = (args + 15) & ~(size_t)15, inline_n = n <= INLINE_MAX ? n : 0;
   const uint32_t size = (uint32_t)((HEAD + padded + inline_n + 15) & ~(size_t)15);
-  uint32_t off = at & (RING_BYTES - 1);
+  uint32_t off = q.at & (RING_BYTES - 1);
   if (off + size > RING_BYTES) {
     // the rest of the ring is skipped, read by the GL thread with the command after it
     const uint32_t skip = RING_BYTES - off;
@@ -66,7 +78,7 @@ static inline void *glq_reserve(size_t args, size_t n, glq_fn run, void **data, 
     glq_head *h = (glq_head *)(ring + off);
     h->run = NULL;
     h->size = skip;
-    at += skip;
+    q.at += skip;
     off = 0;
   } else room(size);
   glq_head *h = (glq_head *)(ring + off);
@@ -79,14 +91,15 @@ static inline void *glq_reserve(size_t args, size_t n, glq_fn run, void **data, 
       *heap = NULL;
     } else *data = *heap = malloc(n);
   }
-  pending = size;
+  q.pending = size;
   return a;
 }
 
 static inline void glq_commit(void) {
-  at += pending;
-  SDL_SetAtomicU32(&written, at);
-  if (SDL_GetAtomicInt(&sleeping) && SDL_CompareAndSwapAtomicInt(&sleeping, 1, 0)) SDL_SignalSemaphore(wake);
+  q.at += q.pending;
+  if (counting) q.commands++, q.bytes += q.pending;
+  SDL_SetAtomicU32(&q.written, q.at);
+  if (SDL_GetAtomicInt(&q.sleeping) && SDL_CompareAndSwapAtomicInt(&q.sleeping, 1, 0)) SDL_SignalSemaphore(wake);
 }
 
 typedef struct { glq_fn fn; void *arg; SDL_AtomicInt *done; } glq_waiting;
@@ -214,7 +227,9 @@ void porth_glq_presented(void) { SDL_SignalSemaphore(frames); }
 
 static void report(void) {
   const double ms = 1000.0 / (double)SDL_GetPerformanceFrequency() / 600;
-  fprintf(stderr, "porth: gl thread, a frame: waited %.3f ms on calls, %.3f ms on frames queued; calls waited on:", waited * ms, paced * ms);
+  fprintf(stderr, "porth: gl thread, a frame: %.0f commands, %.0f KB through the ring; waited %.3f ms on calls, %.3f ms on frames queued; calls waited on:",
+    q.commands / 600.0, q.bytes / 600.0 / 1024, waited * ms, paced * ms);
+  q.commands = q.bytes = 0;
   for (int shown = 0; shown < 8; shown++) {
     int top = -1;
     for (int i = 0; i < 256; i++) if (waits[i] && (top < 0 || waits[i] > waits[top])) top = i;
@@ -253,13 +268,13 @@ static int SDLCALL glq_main(void *unused) {
   if (!start_ok) return 0;
   uint32_t r = 0;
   while (!SDL_GetAtomicInt(&stopping)) {
-    uint32_t end = SDL_GetAtomicU32(&written);
+    uint32_t end = SDL_GetAtomicU32(&q.written);
     if (end == r) {
-      for (unsigned spins = 0; spins < IDLE_SPINS && (end = SDL_GetAtomicU32(&written)) == r; spins++) SDL_CPUPauseInstruction();
+      for (unsigned spins = 0; spins < IDLE_SPINS && (end = SDL_GetAtomicU32(&q.written)) == r; spins++) SDL_CPUPauseInstruction();
       if (end == r) {
-        SDL_SetAtomicInt(&sleeping, 1);
+        SDL_SetAtomicInt(&q.sleeping, 1);
         // the page's thread wakes only a sleeper it sees: it saw this one if it cleared the flag
-        if (SDL_GetAtomicU32(&written) == r || !SDL_CompareAndSwapAtomicInt(&sleeping, 1, 0)) SDL_WaitSemaphore(wake);
+        if (SDL_GetAtomicU32(&q.written) == r || !SDL_CompareAndSwapAtomicInt(&q.sleeping, 1, 0)) SDL_WaitSemaphore(wake);
         continue;
       }
     }
@@ -268,7 +283,8 @@ static int SDLCALL glq_main(void *unused) {
       const uint32_t size = h->size;
       if (h->run) h->run((unsigned char *)h + HEAD);
       r += size;
-      SDL_SetAtomicU32(&read_to, r);
+      // a plain store: the page's thread only polls this, nothing is decided by its order with another read
+      __atomic_store_n(&q.read_to.value, r, __ATOMIC_RELEASE);
     }
   }
   SDL_GL_MakeCurrent(glq_window, NULL);
