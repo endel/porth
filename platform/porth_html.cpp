@@ -2646,6 +2646,9 @@ struct motion {
   std::string animations_written;
   std::vector<running_animation> animations;
   std::vector<running_transition> transitions;
+  // nothing runs on it and the last frame left it as its style has it: frames pass it by until it is collected again
+  // (birds' HUD has 156 elements with a transition written, none of them moving in flight)
+  bool idle = false;
 };
 std::unordered_map<int, motion> motions;
 int motion_generation = 0;
@@ -2712,6 +2715,7 @@ void collect_motion(const litehtml::element::ptr &el, const motion_values &inher
   auto found = id ? motions.find(id) : motions.end();
   if (id && (any || found != motions.end())) {
     motion &m = motions[id];
+    m.idle = false;
     const bool same = m.el.get() == el.get();
     // the style's opacity, not the one a frame set on this element since
     const float opacity = el->css().get_opacity();
@@ -2864,7 +2868,7 @@ bool tick_motions() {
   bool changed = false;
   // PORTH_DEBUG: which elements' animations or transitions changed what is painted, once a second
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
-  static uint64_t debug_last = 0, debug_ticks = 0, debug_changed = 0;
+  static uint64_t debug_last = 0, debug_ticks = 0, debug_changed = 0, debug_looked = 0;
   static std::string debug_what;
   const auto noted = [&](const litehtml::element::ptr &el, const char *what) {
     if (!debug || debug_what.size() > 300) return;
@@ -2872,6 +2876,8 @@ bool tick_motions() {
     debug_what += std::string(" ") + (tag ? tag : "?") + (id ? std::string("#") + id : "") + (cls ? std::string(".") + cls : "") + "(" + what + ")";
   };
   for (auto &[id, m] : motions) {
+    if (m.idle) continue;
+    if (debug) debug_looked++;
     auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(m.el);
     if (!tag) continue;
     float opacity = m.base_opacity;
@@ -2919,15 +2925,17 @@ bool tick_motions() {
     }
     m.shown_opacity = opacity;
     m.shown_parts = parts;
+    m.idle = !moved && m.animations.empty() && m.transitions.empty();
   }
   if (debug) {
     debug_ticks++;
     if (changed) debug_changed++;
     const uint64_t t = SDL_GetTicksNS();
     if (t - debug_last > 1000000000ull) {
-      fprintf(stderr, "porth: animations changed the page in %llu of %llu frames (%zu animated elements):%s\n", (unsigned long long)debug_changed, (unsigned long long)debug_ticks, motions.size(), debug_what.c_str());
+      fprintf(stderr, "porth: animations changed the page in %llu of %llu frames (%zu animated elements, %.1f of them looked at a frame):%s\n", (unsigned long long)debug_changed,
+        (unsigned long long)debug_ticks, motions.size(), (double)debug_looked / debug_ticks, debug_what.c_str());
       debug_last = t;
-      debug_ticks = debug_changed = 0;
+      debug_ticks = debug_changed = debug_looked = 0;
       debug_what.clear();
     }
   }
