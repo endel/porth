@@ -116,6 +116,12 @@ pub fn build(b: *std.Build) void {
         mod.addObjectFile(.{ .cwd_relative = runtime });
     }
     if (pgo_use) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-use={s}", .{file}), "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date" }) catch @panic("OOM");
+    // With counts LLVM knows which blocks of a function never run: moved out into functions of their own
+    // (hot/cold splitting), what does run lies closer together. birds' Bird.write is 655 KB of code, a frame's
+    // instructions come from 2.2 MB of it all: 2% fewer cycles a frame (12 runs against 9). Needs porffor from
+    // 83a4ca9c on, which keeps a function with a try in it whole (the pass has no check for a setjmp it moves).
+    // Not under ThinLTO, where the pass would run at the link and this flag does not reach it
+    if (pgo_use != null) c_flags.appendSlice(b.allocator, &.{ "-mllvm", "-hot-cold-split" }) catch @panic("OOM");
     if (lto) |mode| if (mode != .none) c_flags.append(b.allocator, if (mode == .thin) "-flto=thin" else "-flto") catch @panic("OOM");
     // No unwind tables, except where a profile walks stacks by them: PORTH_PROFILE on Windows reads each frame's
     // caller from its function's entry in .pdata, and a function without one sends the walk astray
