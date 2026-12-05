@@ -31,6 +31,8 @@ pub fn build(b: *std.Build) void {
     const dawn = b.option([]const u8, "dawn", "Directory of a Dawn build (include/, lib/libwebgpu_dawn.a): links WebGPU");
     const openxr = b.option([]const u8, "openxr", "Directory of Khronos's OpenXR-SDK (include/, src/loader): links WebXR");
     const pgo = b.option([]const u8, "pgo", "A sample profile (PORTH_PROFILE_SAMPLES) the program's units are compiled with: clang's -fprofile-sample-use");
+    const pgo_gen = b.option([]const u8, "pgo-gen", "Instrument the program's units (clang's -fprofile-generate) and link this profile runtime (libclang_rt.profile of zig's LLVM version): a run writes LLVM_PROFILE_FILE");
+    const pgo_use = b.option([]const u8, "pgo-use", "An instrumentation profile (llvm-profdata merge of a -Dpgo-gen build's runs) the program's units are compiled with: clang's -fprofile-use");
     const lto = b.option(std.zig.LtoMode, "lto", "Link-time optimization: thin or full (porffor's builtins inlined into the program's units)");
 
     // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
@@ -100,6 +102,13 @@ pub fn build(b: *std.Build) void {
     // the program's units only: the C library built as bitcode loses symbols the link then asks for
     // samples are matched to code by line: the units carry line tables (stripped from a release program at its link)
     if (pgo) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-sample-use={s}", .{file}), "-gline-tables-only" }) catch @panic("OOM");
+    // counted, not sampled: every branch and call of the units. zig ships no profile runtime, so the build is given
+    // one; names stay uncompressed, for an llvm-profdata built without zlib
+    if (pgo_gen) |runtime| {
+        c_flags.appendSlice(b.allocator, &.{ "-fprofile-generate", "-mllvm", "-enable-name-compression=false" }) catch @panic("OOM");
+        mod.addObjectFile(.{ .cwd_relative = runtime });
+    }
+    if (pgo_use) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-use={s}", .{file}), "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date" }) catch @panic("OOM");
     if (lto) |mode| if (mode != .none) c_flags.append(b.allocator, if (mode == .thin) "-flto=thin" else "-flto") catch @panic("OOM");
     // No unwind tables, except where a profile walks stacks by them: PORTH_PROFILE on Windows reads each frame's
     // caller from its function's entry in .pdata, and a function without one sends the walk astray

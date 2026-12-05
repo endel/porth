@@ -1033,6 +1033,11 @@ const link = (units, angle, dawn, openxr) => {
       ...(process.env.PORTH_LTO ? [ `-Dlto=${process.env.PORTH_LTO}` ] : []),
       // PORTH_PGO=<file>: a sample profile written by a --symbols build's PORTH_PROFILE_SAMPLES, compiled into the units
       ...(process.env.PORTH_PGO ? [ `-Dpgo=${path.resolve(process.env.PORTH_PGO)}` ] : []),
+      // PORTH_PGO_GEN=<libclang_rt.profile archive of zig's LLVM version>: the units count their branches and calls, and a
+      // run writes them to LLVM_PROFILE_FILE (%p: one file a process). PORTH_PGO_USE=<llvm-profdata merge of those>:
+      // the units compiled with the counts
+      ...(process.env.PORTH_PGO_GEN ? [ `-Dpgo-gen=${path.resolve(process.env.PORTH_PGO_GEN)}` ] : []),
+      ...(process.env.PORTH_PGO_USE ? [ `-Dpgo-use=${path.resolve(process.env.PORTH_PGO_USE)}` ] : []),
       // PORTH_UNWIND=0: a --symbols build without unwind tables, its code the plain build's (to name where that faults)
       ...(process.env.PORTH_UNWIND ? [ `-Dunwind=${process.env.PORTH_UNWIND === '0' ? 'false' : 'true'}` ] : []),
       ...(options.symbols ? [ '-Dsymbols' ] : []),
