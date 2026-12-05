@@ -334,8 +334,9 @@ const prepare = () => {
 
   // CommonJS by what the file says, not by its package: a file that only imports, in a package whose "type" is
   // "commonjs" (what `npm init` writes), is called cjs by esbuild, and is a module all the same. A define's value
-  // shows as an import of `<define:...>` in every file, CommonJS or not: those are no import the file makes
-  const commonJs = file => graph[file]?.format === 'cjs' && !graph[file].imports.some(x => x.kind === 'import-statement' && !x.path.startsWith('<define:'));
+  // shows as an import of `<define:...>` in every file, CommonJS or not, and a file naming require as a value (a
+  // UMD wrapper's `typeof require`) imports esbuild's `<runtime>`: those are no import the file makes
+  const commonJs = file => graph[file]?.format === 'cjs' && !graph[file].imports.some(x => x.kind === 'import-statement' && !x.path.startsWith('<define:') && x.path !== '<runtime>');
   // a file on another drive than the entry's keeps its drive's name, as a directory
   const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '').replace(/^([A-Za-z]):/, '$1') + (commonJs(file) ? '.cjs' : '.mjs'));
   // a string literal's text, its escapes read
