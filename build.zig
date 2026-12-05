@@ -104,8 +104,10 @@ pub fn build(b: *std.Build) void {
     if (pgo) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-sample-use={s}", .{file}), "-gline-tables-only" }) catch @panic("OOM");
     // counted, not sampled: every branch and call of the units. zig ships no profile runtime, so the build is given
     // one; names stay uncompressed, for an llvm-profdata built without zlib
+    // with a profile given as well, a second round: counted after the first profile's inlining (context-sensitive),
+    // its counts merged with the first's (llvm-profdata merge first.profdata second.profraw) for the final build
     if (pgo_gen) |runtime| {
-        c_flags.appendSlice(b.allocator, &.{ "-fprofile-generate", "-mllvm", "-enable-name-compression=false" }) catch @panic("OOM");
+        c_flags.appendSlice(b.allocator, &.{ if (pgo_use != null) "-fcs-profile-generate" else "-fprofile-generate", "-mllvm", "-enable-name-compression=false" }) catch @panic("OOM");
         mod.addObjectFile(.{ .cwd_relative = runtime });
     }
     if (pgo_use) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-use={s}", .{file}), "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date" }) catch @panic("OOM");

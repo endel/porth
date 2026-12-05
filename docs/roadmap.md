@@ -5,6 +5,17 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
+**Where to pick up (2026-12-05).** Start from `docs/handoff-speed.md`: it has the benchmark, the scripts, what was
+tried and what is left. In short: **with both windows on a lit screen and neither held to the display's rate, birds'
+frame as a porth build is 24 to 29% longer than Chromium's (6.71-6.86 ms against 5.29-5.40).** The comparisons below
+this entry had porth's window hidden, which spares it the 15% that composing the desktop costs everything on this
+laptop while a window shows new frames, and until 2026-12-04 had Chromium held to the display's 165 Hz; read their
+ratios with that in mind. Since the entries below: the inline caches redesigned (-14%), builds compiled with a counted
+profile (`PORTH_PGO_GEN` / `PORTH_PGO_USE`, -23%), and two rounds of fixes found by counting what each cache site
+still sends to the runtime (porffor ca7a1738 and 1c444790, -2% and -5%). Next by size: porth's own page layer (4.5%
+of the frame: 156 idle transitions looked at every frame, the minimap composed in software), getters, typed entries
+for methods called with numbers.
+
 **Where to pick up (2026-12-03, evening).** **On the same scene and the same GPU, birds runs about 1.7 times faster
 in Edge than as a porth build: Edge's frames 7.7 ms apart (130 fps, 4.5 ms of them its script), porth's 12.3 to 13.8
 ms with the GL thread.** What changed today:
