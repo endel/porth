@@ -365,16 +365,14 @@ pub fn build(b: *std.Build) void {
         // the page's HTML and CSS: litehtml lays them out (gumbo parses), porth_html.cpp paints them with plutovg and
         // nanosvg (litehtml's copy, for SVG images)
         const litehtml = b.dependency("litehtml", .{});
-        // the archive keeps its top directory
-        const lh = "litehtml-a4df1a0e3eb269f56682644517c0048ca3ffc56f/";
         mod.addCSourceFiles(.{
-            .root = litehtml.path(lh ++ "src/gumbo/src"),
+            .root = litehtml.path("src/gumbo/src"),
             .files = &.{ "attribute.c", "char_ref.c", "char_ref_gperf.c", "error.c", "parser.c", "string_buffer.c", "string_piece.c", "tag.c", "tokenizer.c", "utf8.c", "util.c", "vector.c" },
             .flags = &.{ "-O2", "-std=c99", "-ffunction-sections", "-fdata-sections" },
         });
         const cxx: []const []const u8 = &.{ "-std=c++17", "-O2", "-ffunction-sections", "-fdata-sections", "-Wno-everything" };
         mod.addCSourceFiles(.{
-            .root = litehtml.path(lh ++ "src"),
+            .root = litehtml.path("src"),
             .files = &.{
                 "codepoint.cpp",         "css_length.cpp",         "css_grid.cpp",           "grid_placement.cpp",    "grid_sizing.cpp",
                 "css_selector.cpp",      "css_tokenizer.cpp",      "css_parser.cpp",         "document.cpp",          "document_container.cpp",
@@ -395,12 +393,12 @@ pub fn build(b: *std.Build) void {
             },
             .flags = cxx,
         });
-        mod.addIncludePath(litehtml.path(lh ++ "include"));
-        mod.addIncludePath(litehtml.path(lh ++ "include/litehtml"));
-        mod.addIncludePath(litehtml.path(lh ++ "src/gumbo/src"));
+        mod.addIncludePath(litehtml.path("include"));
+        mod.addIncludePath(litehtml.path("include/litehtml"));
+        mod.addIncludePath(litehtml.path("src/gumbo/src"));
         // its internal headers, for porth's copies of its files (platform/litehtml)
-        mod.addIncludePath(litehtml.path(lh ++ "src"));
-        mod.addIncludePath(litehtml.path(lh ++ "containers/cairo/nanosvg"));
+        mod.addIncludePath(litehtml.path("src"));
+        mod.addIncludePath(litehtml.path("containers/cairo/nanosvg"));
         // litehtml's line boxes and buttons with a change of porth's each (see the files)
         mod.addCSourceFile(.{ .file = b.path("platform/litehtml/line_box.cpp"), .flags = cxx });
         mod.addCSourceFile(.{ .file = b.path("platform/litehtml/el_button.cpp"), .flags = cxx });
