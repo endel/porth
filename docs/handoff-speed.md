@@ -18,8 +18,10 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   Chromium did not ("Where it stands" has what is known of that). Earlier that day 18% (before the GL ring's
   change), 23% (before room hints), and in the morning 24 to 29%. Figures older than 2026-12-05 compared a hidden
   porth window with a visible Chromium one, which is not the same test: see "The fair benchmark".
-- Commit as you go, **don't push** (the other session pushed `birds-bringup` at abe892b and porffor's
-  `perf/math-storage` at 4e7b280b on 2026-12-05, at the user's word to it; what is committed after those is local).
+- Commit as you go, and **push when the user says so**. On 2026-12-06, at their word, `birds-bringup` was merged
+  into `main` (merge commit e394a82) and both were pushed, with porffor's `perf/math-storage` at 33000e28; what is
+  committed after those is local until they say so again. A push to `main` runs CI on Windows and macOS, and
+  nothing else does but a pull request: see "Pitfalls that cost time" for what the merge's first run found.
   Leave **the birds repo (`~/Projects/birds`) untouched**: read it, build from it,
   never write to it. Its working tree has the user's uncommitted edits, which change during sessions.
 - End every commit message with `Assisted-by: <model name>`. No Co-Authored-By or Claude-Session lines.
@@ -44,12 +46,15 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
 
 ## Repos and where things are
 
-- porth: branch `birds-bringup`. `vendor/porffor` shows as modified in porth's status, and was before this work began:
-  porth's submodule pointer is not committed. Leave it so. `examples/.try/` (untracked) holds 37 small test programs
+- porth: branch `birds-bringup`, in `main` since 2026-12-06. `vendor/porffor` shows as modified in porth's status,
+  and was before this work began: porth's submodule pointer is not committed, so `main` pins porffor 68fc53f7 (the
+  fork's `porth` branch, 80 commits behind `perf/math-storage`) and a fresh clone compiles without this work's
+  compiler changes. Moving the fork's `porth` branch and the pointer is the user's to ask for; until then leave
+  it so. `examples/.try/` (untracked) holds 37 small test programs
   that copy birds' hot patterns (dabs, pack, mathstore, icpoly, absent, upchain, setters, mapiter, …), each checked
   against node (`try.sh` builds and runs them, `cmp.sh` compares with node's output).
 - porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at 33000e28**
-  (pushed up to 4e7b280b by the other session; 33000e28, the collector's `PORF_GC_STATS`, is local): this work up
+  (pushed; 33000e28 is the collector's `PORF_GC_STATS`): this work up
   to 83a4ca9c (functions with a try declared `noinline`), on it the other session's
   4e7b280b (arrays known by where they are made: what a function always returns, consts made by such calls,
   parameters given an array at every call; `PORF_NO_ARRAY_RETURN_TYPES=1` at compile time leaves it out). That
@@ -693,5 +698,15 @@ user's security policy (ask first).
 - Told by the other session, not tried here: Playwright's Chrome for Testing 158 stays on `about:blank` when it
   is given an address on its command line. The head-to-head's Chromium (`chromium-1254`) is driven by
   `bench-url` and is not touched by it; it matters to whoever starts a browser by hand for a benchmark page.
+- A dependency's hash that only this machine satisfies: the merge's first CI run failed on both platforms with
+  "hash mismatch" for litehtml (corrected in 4aec766). zig 0.17.1's `zig fetch` prints the right hash but leaves
+  a tarball in zig's global cache (`%LOCALAPPDATA%/zig/p/<hash>.tar.gz`) that keeps the archive's top directory;
+  the next `zig build` unpacks that tarball, reports another hash and stores a nested tree. On 2026-12-01 the
+  reported hash and a path prefix were committed, and built here only. Delete the tarball instead. Before a
+  branch goes to `main`, run CI's steps from an empty cache with the porffor commit porth pins
+  (`freshci.sh` in speed-scripts; `mergecheck.sh <label> <porffor dir>` adds the network tests).
+- `npm run test:wpt` ends with an unexpected `CRASH` in most runs on this machine, on the `main` of before the
+  merge as well (4 runs of 6; the branch 6 of 9): a different file each time, hung or with an access violation.
+  CI passed on both platforms. Run it three times and compare with `main` before calling one a regression.
 - `git stash` and back changes porth's CRLF files' line endings; `git archive $(git stash create)` snapshots a
   working tree for `PORTH_PORFFOR` without touching it.
