@@ -20,6 +20,142 @@ static plutovg_font_face_cache_t *fonts;
 
 #define C(id) (canvases[id].canvas)
 
+// --- the drawing on a thread of its own (PORTH_CANVAS_THREAD=0 keeps it on the page's), as a browser rasterizes a canvas off the page's
+// thread: the page's calls that only draw go into a queue (with copies of what they point at) and the page goes on;
+// a call that answers or reads the pixels (create, read, copy, the overlay's surface, a cached image) waits for the
+// queue to empty and runs on the page's thread. Fonts are looked up on the page's thread (the face cache is the
+// overlay's too) and measured there from the face and size each canvas has, kept here through save and restore.
+// One producer: the thread that started the queue (the page's); a worker's thread draws its own canvases itself.
+
+#define CQ_RING (16u << 20)
+#define CQ_HEAD 16
+// a call carrying more than this waits for the queue and runs on the page's thread instead
+#define CQ_LARGEST (CQ_RING / 8)
+#define CQ_IDLE_SPINS 4000
+typedef void (*cq_fn)(void *);
+typedef struct { cq_fn run; uint32_t size; } cq_head;
+static unsigned char *cq_ring;
+static uint32_t cq_at, cq_seen, cq_pending;
+static SDL_AtomicU32 cq_written, cq_read;
+static SDL_AtomicInt cq_sleeping;
+static SDL_Semaphore *cq_wake;
+static int cq_state = -1;
+static _Thread_local int cq_here, cq_producer;
+
+static int SDLCALL cq_main(void *unused) {
+  (void)unused;
+  cq_here = 1;
+  uint32_t r = 0;
+  for (;;) {
+    uint32_t end = SDL_GetAtomicU32(&cq_written);
+    if (end == r) {
+      for (unsigned spins = 0; spins < CQ_IDLE_SPINS && (end = SDL_GetAtomicU32(&cq_written)) == r; spins++) SDL_CPUPauseInstruction();
+      if (end == r) {
+        SDL_SetAtomicInt(&cq_sleeping, 1);
+        // the page's thread wakes only a sleeper it sees: it saw this one if it cleared the flag
+        if (SDL_GetAtomicU32(&cq_written) == r || !SDL_CompareAndSwapAtomicInt(&cq_sleeping, 1, 0)) SDL_WaitSemaphore(cq_wake);
+        continue;
+      }
+    }
+    while (r != end) {
+      cq_head *h = (cq_head *)(cq_ring + (r & (CQ_RING - 1)));
+      const uint32_t size = h->size;
+      if (h->run) h->run((unsigned char *)h + CQ_HEAD);
+      r += size;
+      SDL_SetAtomicU32(&cq_read, r);
+    }
+  }
+  return 0;
+}
+
+// on the page's thread, with the canvas thread running: the call is queued (nonzero) or runs here
+static int cq_queued(void) {
+  if (cq_state < 0) {
+    cq_state = 0;
+    const char *env = SDL_getenv("PORTH_CANVAS_THREAD");
+    if (!(env && env[0] == '0')) {
+      cq_ring = malloc(CQ_RING);
+      cq_wake = SDL_CreateSemaphore(0);
+      if (cq_ring && cq_wake && SDL_CreateThread(cq_main, "porth canvas", NULL)) {
+        cq_state = 1;
+        cq_producer = 1;
+      }
+    }
+  }
+  return cq_state == 1 && cq_producer;
+}
+
+static void cq_spin(unsigned *spins) {
+  if (++*spins < 20000) SDL_CPUPauseInstruction();
+    else SDL_Delay(1);
+}
+static void cq_room(uint32_t bytes) {
+  if (cq_at + bytes - cq_seen <= CQ_RING) return;
+  for (unsigned spins = 0;; cq_spin(&spins)) {
+    cq_seen = SDL_GetAtomicU32(&cq_read);
+    if (cq_at + bytes - cq_seen <= CQ_RING) return;
+  }
+}
+// where the call's `bytes` of arguments go; cq_commit() sends it
+static void *cq_post(cq_fn run, size_t bytes) {
+  const uint32_t size = (uint32_t)((CQ_HEAD + bytes + 15) & ~(size_t)15);
+  uint32_t off = cq_at & (CQ_RING - 1);
+  if (off + size > CQ_RING) {
+    // the ring's end is skipped, read by the canvas thread with the call after it
+    const uint32_t skip = CQ_RING - off;
+    cq_room(skip + size);
+    cq_head *h = (cq_head *)(cq_ring + off);
+    h->run = NULL;
+    h->size = skip;
+    cq_at += skip;
+    off = 0;
+  } else cq_room(size);
+  cq_head *h = (cq_head *)(cq_ring + off);
+  h->run = run;
+  h->size = size;
+  cq_pending = size;
+  return (unsigned char *)h + CQ_HEAD;
+}
+static void cq_commit(void) {
+  cq_at += cq_pending;
+  SDL_SetAtomicU32(&cq_written, cq_at);
+  if (SDL_GetAtomicInt(&cq_sleeping) && SDL_CompareAndSwapAtomicInt(&cq_sleeping, 1, 0)) SDL_SignalSemaphore(cq_wake);
+}
+// everything queued drawn: the canvases are the page's thread's until it queues again
+static void cq_drain(void) {
+  if (cq_state != 1 || !cq_producer) return;
+  for (unsigned spins = 0; SDL_GetAtomicU32(&cq_read) != cq_at; cq_spin(&spins)) {}
+  cq_seen = cq_at;
+}
+
+// each canvas's font as the page's thread last set it, through save and restore, for measureText
+#define CQ_SAVES 32
+static struct { plutovg_font_face_t *face; float size; int depth, lost; struct { plutovg_font_face_t *face; float size; } saved[CQ_SAVES]; } cq_font[MAX_CANVASES];
+static void cq_font_reset(int id) {
+  if (id <= 0 || id >= MAX_CANVASES) return;
+  cq_font[id].face = NULL;
+  cq_font[id].size = 12;
+  cq_font[id].depth = 0;
+  cq_font[id].lost = 0;
+}
+static void cq_font_save(int id) {
+  if (id <= 0 || id >= MAX_CANVASES) return;
+  if (cq_font[id].depth < CQ_SAVES) {
+    cq_font[id].saved[cq_font[id].depth].face = cq_font[id].face;
+    cq_font[id].saved[cq_font[id].depth].size = cq_font[id].size;
+  }
+  cq_font[id].depth++;
+}
+static void cq_font_restore(int id) {
+  if (id <= 0 || id >= MAX_CANVASES || cq_font[id].depth == 0) return;
+  // past the saves kept, the font is no longer known here
+  if (--cq_font[id].depth >= CQ_SAVES) cq_font[id].lost = 1;
+  else {
+    cq_font[id].face = cq_font[id].saved[cq_font[id].depth].face;
+    cq_font[id].size = cq_font[id].saved[cq_font[id].depth].size;
+  }
+}
+
 // the system's fonts, plus any the program ships in a fonts/ directory beside it
 static plutovg_font_face_cache_t *font_cache(void) {
   if (fonts) return fonts;
@@ -34,6 +170,13 @@ static plutovg_font_face_cache_t *font_cache(void) {
   return fonts;
 }
 
+// for the overlay (porth_html.cpp): the same fonts, and a canvas's pixels as an image in the page
+plutovg_font_face_cache_t *porth_canvas_fonts(void) { return font_cache(); }
+plutovg_surface_t *porth_canvas_surface(int id) {
+  if (cq_queued()) cq_drain();
+  return id > 0 && id < MAX_CANVASES ? canvases[id].surface : NULL;
+}
+
 static void attach(int id, int w, int h) {
   canvases[id].surface = plutovg_surface_create(w > 0 ? w : 1, h > 0 ? h : 1);
   canvases[id].canvas = plutovg_canvas_create(canvases[id].surface);
@@ -42,9 +185,12 @@ static void attach(int id, int w, int h) {
 }
 
 int porth_canvas_create(int w, int h) {
+  // a slot freed by a destroy still in the queue is not free yet
+  if (cq_queued()) cq_drain();
   for (int id = 1; id < MAX_CANVASES; id++) {
     if (canvases[id].canvas) continue;
     attach(id, w, h);
+    cq_font_reset(id);
     return id;
   }
   return 0;
@@ -66,6 +212,7 @@ void porth_canvas_resize(int id, int w, int h) {
 
 // the surface is never smaller than 1x1, a canvas can be 0x0: only what fits the caller's buffer is written
 void porth_canvas_read(int id, uint8_t *rgba, size_t capacity) {
+  if (cq_queued()) cq_drain();
   plutovg_surface_t *s = canvases[id].surface;
   const int w = plutovg_surface_get_width(s), h = plutovg_surface_get_height(s);
   if ((size_t)w * (size_t)h * 4 > capacity) return;
@@ -73,7 +220,23 @@ void porth_canvas_read(int id, uint8_t *rgba, size_t capacity) {
 }
 
 // putImageData: straight RGBA in, replacing what is there
+typedef struct { int id, x, y, w, h; } cq_write;
+static void run_write(void *p) {
+  const cq_write *a = p;
+  porth_canvas_write(a->id, (const uint8_t *)(a + 1), a->x, a->y, a->w, a->h);
+}
 void porth_canvas_write(int id, const uint8_t *rgba, int x, int y, int w, int h) {
+  if (cq_queued()) {
+    const size_t bytes = w > 0 && h > 0 ? (size_t)w * (size_t)h * 4 : 0;
+    if (bytes <= CQ_LARGEST) {
+      cq_write *a = cq_post(run_write, sizeof *a + bytes);
+      *a = (cq_write){ id, x, y, w, h };
+      if (bytes) memcpy(a + 1, rgba, bytes);
+      cq_commit();
+      return;
+    }
+    cq_drain();
+  }
   plutovg_surface_t *s = canvases[id].surface;
   const int sw = plutovg_surface_get_width(s), sh = plutovg_surface_get_height(s), stride = plutovg_surface_get_stride(s);
   uint8_t *data = plutovg_surface_get_data(s);
@@ -108,7 +271,21 @@ void porth_canvas_set_matrix(int id, float a, float b, float c, float d, float e
 void porth_canvas_color(int id, float r, float g, float b, float a) { plutovg_canvas_set_rgba(C(id), r, g, b, a); }
 
 // geometry: x1 y1 x2 y2 for linear, x1 y1 r1 x2 y2 r2 for radial; stops are offset r g b a each
+typedef struct { int id, radial, count; float g[6]; } cq_gradient;
+static void run_gradient(void *p) {
+  const cq_gradient *a = p;
+  porth_canvas_gradient(a->id, a->radial, a->g, (const float *)(a + 1), a->count);
+}
 void porth_canvas_gradient(int id, int radial, const float *g, const float *stops, int count) {
+  if (cq_queued()) {
+    const size_t bytes = (size_t)(count > 0 ? count : 0) * 5 * sizeof(float);
+    cq_gradient *a = cq_post(run_gradient, sizeof *a + bytes);
+    a->id = id; a->radial = radial; a->count = count;
+    memcpy(a->g, g, (radial ? 6 : 4) * sizeof(float));
+    if (bytes) memcpy(a + 1, stops, bytes);
+    cq_commit();
+    return;
+  }
   plutovg_gradient_stop_t *list = malloc(sizeof(plutovg_gradient_stop_t) * (count > 0 ? count : 1));
   for (int i = 0; i < count; i++) {
     list[i].offset = stops[i * 5];
@@ -126,10 +303,61 @@ static plutovg_surface_t *surface_of(const uint8_t *rgba, int w, int h) {
   return s;
 }
 
+// an image's pixels converted once: drawImage and patterns of an <img> or ImageBitmap, whose pixels never change,
+// converted their whole source on every call (a sprite drawn from a sheet converted the sheet). Kept by the key the
+// runtime gives each pixel buffer (never reused, so a freed buffer's address can't match), least recently used out
+// past the budget; an image larger than a quarter of it is converted each time, as before
+#define KEPT_SLOTS 64
+#define KEPT_BUDGET ((size_t)256 << 20)
+static struct { double key; int w, h; plutovg_surface_t *s; unsigned long long used; } kept[KEPT_SLOTS];
+static unsigned long long kept_clock;
+static size_t kept_bytes;
+static plutovg_surface_t *kept_surface(const uint8_t *rgba, int w, int h, double key) {
+  for (int i = 0; i < KEPT_SLOTS; i++) {
+    if (kept[i].s && kept[i].key == key && kept[i].w == w && kept[i].h == h) {
+      kept[i].used = ++kept_clock;
+      return kept[i].s;
+    }
+  }
+  const size_t bytes = (size_t)w * (size_t)h * 4;
+  if (bytes > KEPT_BUDGET / 4) return NULL;
+  int slot = -1;
+  for (;;) {
+    int free_slot = -1, oldest = -1;
+    for (int i = 0; i < KEPT_SLOTS; i++) {
+      if (!kept[i].s) { if (free_slot < 0) free_slot = i; }
+      else if (oldest < 0 || kept[i].used < kept[oldest].used) oldest = i;
+    }
+    if (free_slot >= 0 && kept_bytes + bytes <= KEPT_BUDGET) { slot = free_slot; break; }
+    if (oldest < 0) break;
+    kept_bytes -= (size_t)kept[oldest].w * (size_t)kept[oldest].h * 4;
+    plutovg_surface_destroy(kept[oldest].s);
+    kept[oldest].s = NULL;
+  }
+  if (slot < 0) return NULL;
+  kept[slot].s = surface_of(rgba, w, h);
+  kept[slot].key = key;
+  kept[slot].w = w;
+  kept[slot].h = h;
+  kept[slot].used = ++kept_clock;
+  kept_bytes += bytes;
+  return kept[slot].s;
+}
+
 void porth_canvas_pattern(int id, const uint8_t *rgba, int w, int h) {
+  if (cq_queued()) cq_drain();
   plutovg_surface_t *s = surface_of(rgba, w, h);
   plutovg_canvas_set_texture(C(id), s, PLUTOVG_TEXTURE_TYPE_TILED, 1, NULL);
   plutovg_surface_destroy(s);
+}
+void porth_canvas_pattern_kept(int id, const uint8_t *rgba, int w, int h, double key) {
+  if (cq_queued()) cq_drain();
+  plutovg_surface_t *s = kept_surface(rgba, w, h, key);
+  if (!s) {
+    porth_canvas_pattern(id, rgba, w, h);
+    return;
+  }
+  plutovg_canvas_set_texture(C(id), s, PLUTOVG_TEXTURE_TYPE_TILED, 1, NULL);
 }
 
 void porth_canvas_alpha(int id, float alpha) { plutovg_canvas_set_opacity(C(id), alpha); }
@@ -148,7 +376,22 @@ void porth_canvas_line(int id, float width, int cap, int join, float miter) {
   plutovg_canvas_set_miter_limit(C(id), miter);
 }
 
-void porth_canvas_dash(int id, float offset, const float *dashes, int count) { plutovg_canvas_set_dash(C(id), offset, dashes, count); }
+typedef struct { int id, count; float offset; } cq_dash;
+static void run_dash(void *p) {
+  const cq_dash *a = p;
+  porth_canvas_dash(a->id, a->offset, (const float *)(a + 1), a->count);
+}
+void porth_canvas_dash(int id, float offset, const float *dashes, int count) {
+  if (cq_queued()) {
+    const size_t bytes = (size_t)(count > 0 ? count : 0) * sizeof(float);
+    cq_dash *a = cq_post(run_dash, sizeof *a + bytes);
+    *a = (cq_dash){ id, count, offset };
+    if (bytes) memcpy(a + 1, dashes, bytes);
+    cq_commit();
+    return;
+  }
+  plutovg_canvas_set_dash(C(id), offset, dashes, count);
+}
 
 // --- the current path
 
@@ -172,6 +415,81 @@ void porth_canvas_clip(int id, int even_odd) {
   plutovg_canvas_set_fill_rule(C(id), even_odd ? PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
   plutovg_canvas_clip_preserve(C(id));
   if (canvases[id].clip_at < 0) canvases[id].clip_at = canvases[id].saves;
+}
+
+// --- Path2D: a path of its own, as commands of 7 numbers (an op's code, as porth_canvas_op's, then its 6 numbers)
+
+static plutovg_path_t *build_path(const float *ops, int count) {
+  plutovg_path_t *path = plutovg_path_create();
+  for (int i = 0; i < count; i++) {
+    const float *o = ops + (size_t)i * 7;
+    switch ((int)o[0]) {
+      case 8: plutovg_path_move_to(path, o[1], o[2]); break;
+      case 9: plutovg_path_line_to(path, o[1], o[2]); break;
+      case 10: plutovg_path_quad_to(path, o[1], o[2], o[3], o[4]); break;
+      case 11: plutovg_path_cubic_to(path, o[1], o[2], o[3], o[4], o[5], o[6]); break;
+      case 12: plutovg_path_add_arc(path, o[1], o[2], o[3], o[4], o[5], o[6] != 0); break;
+      case 13: plutovg_path_add_rect(path, o[1], o[2], o[3], o[4]); break;
+      case 14: plutovg_path_add_round_rect(path, o[1], o[2], o[3], o[4], o[5], o[5]); break;
+      case 15: plutovg_path_close(path); break;
+    }
+  }
+  return path;
+}
+
+// a Path2D filled (mode 0), stroked (1) or made the clip (2): the current path is left as it was
+typedef struct { int id, mode, even_odd, count; } cq_path;
+static void run_path(void *p) {
+  const cq_path *a = p;
+  porth_canvas_path(a->id, a->mode, a->even_odd, (const float *)(a + 1), a->count);
+}
+void porth_canvas_path(int id, int mode, int even_odd, const float *ops, int count) {
+  if (cq_queued()) {
+    const size_t bytes = (size_t)(count > 0 ? count : 0) * 7 * sizeof(float);
+    if (bytes <= CQ_LARGEST) {
+      cq_path *a = cq_post(run_path, sizeof *a + bytes);
+      *a = (cq_path){ id, mode, even_odd, count };
+      if (bytes) memcpy(a + 1, ops, bytes);
+      cq_commit();
+      return;
+    }
+    cq_drain();
+  }
+  plutovg_path_t *path = build_path(ops, count);
+  plutovg_canvas_set_fill_rule(C(id), even_odd ? PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
+  if (mode == 0) plutovg_canvas_fill_path(C(id), path);
+  else if (mode == 1) plutovg_canvas_stroke_path(C(id), path);
+  else {
+    plutovg_canvas_clip_path(C(id), path);
+    if (canvases[id].clip_at < 0) canvases[id].clip_at = canvases[id].saves;
+  }
+  plutovg_path_destroy(path);
+}
+
+// SVG path data (new Path2D("M0 0L10 10Z")) as commands into out, capacity of them at most: how many there are
+int porth_canvas_parse_path(const char *data, float *out, int capacity) {
+  plutovg_path_t *path = plutovg_path_create();
+  plutovg_path_parse(path, data, -1);
+  plutovg_path_iterator_t it;
+  plutovg_path_iterator_init(&it, path);
+  int n = 0;
+  plutovg_point_t p[3];
+  while (plutovg_path_iterator_has_next(&it)) {
+    const plutovg_path_command_t command = plutovg_path_iterator_next(&it, p);
+    if (n < capacity) {
+      float *o = out + (size_t)n * 7;
+      memset(o, 0, 7 * sizeof(float));
+      switch (command) {
+        case PLUTOVG_PATH_COMMAND_MOVE_TO: o[0] = 8, o[1] = p[0].x, o[2] = p[0].y; break;
+        case PLUTOVG_PATH_COMMAND_LINE_TO: o[0] = 9, o[1] = p[0].x, o[2] = p[0].y; break;
+        case PLUTOVG_PATH_COMMAND_CUBIC_TO: o[0] = 11, o[1] = p[0].x, o[2] = p[0].y, o[3] = p[1].x, o[4] = p[1].y, o[5] = p[2].x, o[6] = p[2].y; break;
+        case PLUTOVG_PATH_COMMAND_CLOSE: o[0] = 15; break;
+      }
+    }
+    n++;
+  }
+  plutovg_path_destroy(path);
+  return n;
 }
 
 // the rectangle calls draw outside the current path: set it aside and put it back
@@ -207,11 +525,9 @@ void porth_canvas_clear_rect(int id, float x, float y, float w, float h) {
   unpark(id, kept);
 }
 
-// drawImage: the source rectangle of straight RGBA pixels onto the destination rectangle
-void porth_canvas_draw_image(int id, const uint8_t *rgba, int w, int h, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
-  if (sw == 0 || sh == 0) return;
-  plutovg_surface_t *s = surface_of(rgba, w, h);
-  plutovg_path_t *kept = park(id);
+// drawImage: the source rectangle of a surface onto the destination rectangle
+static void draw_surface(int id, plutovg_surface_t *s, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
+  plutovg_path_t *parked = park(id);
   plutovg_canvas_save(C(id));
   plutovg_matrix_t m;
   plutovg_matrix_init_translate(&m, dx - sx * dw / sw, dy - sy * dh / sh);
@@ -219,21 +535,108 @@ void porth_canvas_draw_image(int id, const uint8_t *rgba, int w, int h, float sx
   plutovg_canvas_set_texture(C(id), s, PLUTOVG_TEXTURE_TYPE_PLAIN, 1, &m);
   plutovg_canvas_fill_rect(C(id), dx, dy, dw, dh);
   plutovg_canvas_restore(C(id));
-  unpark(id, kept);
+  unpark(id, parked);
+}
+// of straight RGBA pixels, converted for this call
+typedef struct { int id, w, h; float box[8]; } cq_image;
+static void run_image(void *p) {
+  const cq_image *a = p;
+  porth_canvas_draw_image(a->id, (const uint8_t *)(a + 1), a->w, a->h, a->box[0], a->box[1], a->box[2], a->box[3], a->box[4], a->box[5], a->box[6], a->box[7]);
+}
+void porth_canvas_draw_image(int id, const uint8_t *rgba, int w, int h, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
+  if (sw == 0 || sh == 0) return;
+  if (cq_queued()) {
+    const size_t bytes = w > 0 && h > 0 ? (size_t)w * (size_t)h * 4 : 0;
+    if (bytes <= CQ_LARGEST) {
+      cq_image *a = cq_post(run_image, sizeof *a + bytes);
+      *a = (cq_image){ id, w, h, { sx, sy, sw, sh, dx, dy, dw, dh } };
+      if (bytes) memcpy(a + 1, rgba, bytes);
+      cq_commit();
+      return;
+    }
+    cq_drain();
+  }
+  plutovg_surface_t *s = surface_of(rgba, w, h);
+  draw_surface(id, s, sx, sy, sw, sh, dx, dy, dw, dh);
   plutovg_surface_destroy(s);
+}
+// of an image's pixels, converted once (kept_surface)
+void porth_canvas_draw_image_kept(int id, const uint8_t *rgba, int w, int h, double key, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
+  if (sw == 0 || sh == 0) return;
+  // the image cache is the page's thread's: the queue drawn first
+  if (cq_queued()) cq_drain();
+  plutovg_surface_t *s = kept_surface(rgba, w, h, key);
+  if (!s) {
+    porth_canvas_draw_image(id, rgba, w, h, sx, sy, sw, sh, dx, dy, dw, dh);
+    return;
+  }
+  draw_surface(id, s, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+// of another 2d canvas: its own surface, nothing read back or converted (a canvas drawn onto itself draws a copy of
+// what it was)
+typedef struct { int id, src; float box[8]; } cq_canvas;
+static void run_canvas(void *p) {
+  const cq_canvas *a = p;
+  porth_canvas_draw_canvas(a->id, a->src, a->box[0], a->box[1], a->box[2], a->box[3], a->box[4], a->box[5], a->box[6], a->box[7]);
+}
+void porth_canvas_draw_canvas(int id, int src, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh) {
+  if (cq_queued()) {
+    cq_canvas *a = cq_post(run_canvas, sizeof *a);
+    *a = (cq_canvas){ id, src, { sx, sy, sw, sh, dx, dy, dw, dh } };
+    cq_commit();
+    return;
+  }
+  if (sw == 0 || sh == 0 || src <= 0 || src >= MAX_CANVASES || !canvases[src].surface) return;
+  plutovg_surface_t *s = canvases[src].surface;
+  if (src != id) {
+    draw_surface(id, s, sx, sy, sw, sh, dx, dy, dw, dh);
+    return;
+  }
+  const int w = plutovg_surface_get_width(s), h = plutovg_surface_get_height(s);
+  plutovg_surface_t *copy = plutovg_surface_create(w, h);
+  memcpy(plutovg_surface_get_data(copy), plutovg_surface_get_data(s), (size_t)plutovg_surface_get_stride(s) * (size_t)h);
+  draw_surface(id, copy, sx, sy, sw, sh, dx, dy, dw, dh);
+  plutovg_surface_destroy(copy);
 }
 
 // --- text
 
-static const char *fallbacks[] = { "Helvetica Neue", "Helvetica", "Arial", "Segoe UI", "DejaVu Sans", "Liberation Sans", "Noto Sans", "Verdana" };
+// the faces that stand in for a family not found, in order: for the canvas's text and the page's (porth_html.cpp)
+const char *const porth_canvas_fallbacks[] = { "Helvetica Neue", "Helvetica", "Arial", "Segoe UI", "DejaVu Sans", "Liberation Sans", "Noto Sans", "Verdana" };
+const size_t porth_canvas_fallback_count = sizeof(porth_canvas_fallbacks) / sizeof(porth_canvas_fallbacks[0]);
 
 // 1 when the named family was found, 0 when a fallback face stands in, -1 when there is no face at all
+typedef struct { int id; float size; plutovg_font_face_t *face; } cq_font_set;
+static void run_font(void *p) {
+  const cq_font_set *a = p;
+  if (!C(a->id)) return;
+  plutovg_canvas_set_font_size(C(a->id), a->size);
+  if (a->face) plutovg_canvas_set_font_face(C(a->id), a->face);
+}
 int porth_canvas_font(int id, const char *family, float size, int bold, int italic) {
+  if (cq_queued()) {
+    // looked up here (the overlay's cache too), the face the canvas thread is given: what select_font_face does
+    plutovg_font_face_cache_t *cache = font_cache();
+    int found = 1;
+    plutovg_font_face_t *face = plutovg_font_face_cache_get(cache, family, bold != 0, italic != 0);
+    for (size_t i = 0; !face && i < porth_canvas_fallback_count; i++) {
+      face = plutovg_font_face_cache_get(cache, porth_canvas_fallbacks[i], bold != 0, italic != 0);
+      found = 0;
+    }
+    if (id > 0 && id < MAX_CANVASES) {
+      cq_font[id].size = size;
+      if (face) cq_font[id].face = face;
+    }
+    cq_font_set *a = cq_post(run_font, sizeof *a);
+    *a = (cq_font_set){ id, size, face };
+    cq_commit();
+    return face ? found : -1;
+  }
   plutovg_canvas_set_font_face_cache(C(id), font_cache());
   plutovg_canvas_set_font_size(C(id), size);
   if (plutovg_canvas_select_font_face(C(id), family, bold != 0, italic != 0)) return 1;
-  for (size_t i = 0; i < sizeof(fallbacks) / sizeof(fallbacks[0]); i++) {
-    if (plutovg_canvas_select_font_face(C(id), fallbacks[i], bold != 0, italic != 0)) return 0;
+  for (size_t i = 0; i < porth_canvas_fallback_count; i++) {
+    if (plutovg_canvas_select_font_face(C(id), porth_canvas_fallbacks[i], bold != 0, italic != 0)) return 0;
   }
   return -1;
 }
@@ -365,7 +768,23 @@ static int fill_text_cached(int id, const char *utf8, float x, float y) {
   return 1;
 }
 
+typedef struct { int id, stroke; float x, y; } cq_text;
+static void run_text(void *p) {
+  const cq_text *a = p;
+  porth_canvas_text(a->id, (const char *)(a + 1), a->x, a->y, a->stroke);
+}
 void porth_canvas_text(int id, const char *utf8, float x, float y, int stroke) {
+  if (cq_queued()) {
+    const size_t bytes = strlen(utf8) + 1;
+    if (bytes <= CQ_LARGEST) {
+      cq_text *a = cq_post(run_text, sizeof *a + bytes);
+      *a = (cq_text){ id, stroke, x, y };
+      memcpy(a + 1, utf8, bytes);
+      cq_commit();
+      return;
+    }
+    cq_drain();
+  }
   if (!plutovg_canvas_get_font_face(C(id))) return;
   if (!stroke && fill_text_cached(id, utf8, x, y)) return;
   plutovg_path_t *kept = park(id);
@@ -377,6 +796,24 @@ void porth_canvas_text(int id, const char *utf8, float x, float y, int stroke) {
 // out: advance, font ascent, font descent (positive down), ink box x y w h
 void porth_canvas_measure(int id, const char *utf8, float *out) {
   memset(out, 0, sizeof(float) * 7);
+  // from the face and size the page's thread gave the canvas, as plutovg_canvas_text_extents and _font_metrics do;
+  // past the saves kept, the canvas's own after the queue
+  if (cq_queued()) {
+    if (id > 0 && id < MAX_CANVASES && !cq_font[id].lost) {
+      plutovg_font_face_t *face = cq_font[id].face;
+      const float size = cq_font[id].size;
+      if (!face || !(size > 0.f)) return;
+      plutovg_rect_t box = { 0, 0, 0, 0 };
+      out[0] = plutovg_font_face_text_extents(face, size, utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, &box);
+      float ascent = 0, descent = 0, gap = 0;
+      plutovg_font_face_get_metrics(face, size, &ascent, &descent, &gap, NULL);
+      out[1] = ascent;
+      out[2] = -descent;
+      out[3] = box.x; out[4] = box.y; out[5] = box.w; out[6] = box.h;
+      return;
+    }
+    cq_drain();
+  }
   if (!plutovg_canvas_get_font_face(C(id))) return;
   plutovg_rect_t box = { 0, 0, 0, 0 };
   out[0] = plutovg_canvas_text_extents(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, &box);
@@ -388,7 +825,22 @@ void porth_canvas_measure(int id, const char *utf8, float *out) {
 }
 
 // one entry for the calls that take only numbers, so the JS side needs a single binding for them
+typedef struct { int id, op; float v[6]; } cq_op;
+static void run_op(void *p) {
+  const cq_op *o = p;
+  porth_canvas_op(o->id, o->op, o->v[0], o->v[1], o->v[2], o->v[3], o->v[4], o->v[5]);
+}
 void porth_canvas_op(int id, int op, float a, float b, float c, float d, float e, float f) {
+  if (cq_queued()) {
+    // the font kept here follows save, restore and a resize's reset
+    if (op == 0) cq_font_save(id);
+    else if (op == 1) cq_font_restore(id);
+    else if (op == 22 || op == 23) cq_font_reset(id);
+    cq_op *o = cq_post(run_op, sizeof *o);
+    *o = (cq_op){ id, op, { a, b, c, d, e, f } };
+    cq_commit();
+    return;
+  }
   switch (op) {
     case 0: porth_canvas_save(id); break;
     case 1: porth_canvas_restore(id); break;
@@ -419,6 +871,7 @@ void porth_canvas_op(int id, int op, float a, float b, float c, float d, float e
 
 // the canvas as RGBA for a texture upload, in one pass: premultiplied or straight, rows bottom-up when flipped
 void porth_canvas_copy(int id, uint8_t *rgba, size_t capacity, int premultiplied, int flip) {
+  if (cq_queued()) cq_drain();
   plutovg_surface_t *s = canvases[id].surface;
   const int w = plutovg_surface_get_width(s), h = plutovg_surface_get_height(s), stride = plutovg_surface_get_stride(s);
   if ((size_t)w * (size_t)h * 4 > capacity) return;

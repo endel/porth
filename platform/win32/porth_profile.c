@@ -99,6 +99,23 @@ static LONG CALLBACK walk_fault(EXCEPTION_POINTERS *info) {
   return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+// one frame up a stack whose words lie between low and high: whether it climbed and stayed between them (a walk that
+// left the stack or stopped climbing has lost its way)
+static int unwind_step(CONTEXT *ctx, DWORD64 low, DWORD64 high) {
+  DWORD64 base, establisher;
+  const DWORD64 before = ctx->Rsp;
+  void *handler;
+  const RUNTIME_FUNCTION *fn = function_at(ctx->Rip, &base);
+  if (fn) RtlVirtualUnwind(0, base, ctx->Rip, (PRUNTIME_FUNCTION)fn, ctx, &handler, &establisher, NULL);
+  else {
+    // a leaf: its return address is on top of the stack
+    if (ctx->Rsp < low || ctx->Rsp + 8 > high) return 0;
+    ctx->Rip = *(DWORD64 *)ctx->Rsp;
+    ctx->Rsp += 8;
+  }
+  return ctx->Rsp > before && ctx->Rsp >= low && ctx->Rsp < high;
+}
+
 static void walk(sample *s, CONTEXT *ctx) {
   const DWORD64 floor = ctx->Rsp;
   walk_faulted = 0;
@@ -108,17 +125,7 @@ static void walk(sample *s, CONTEXT *ctx) {
     walking = 1;
     while (s->depth < DEPTH && ctx->Rip) {
       s->frames[s->depth++] = ctx->Rip;
-      DWORD64 base, establisher, before = ctx->Rsp;
-      void *handler;
-      const RUNTIME_FUNCTION *fn = function_at(ctx->Rip, &base);
-      if (fn) RtlVirtualUnwind(0, base, ctx->Rip, (PRUNTIME_FUNCTION)fn, ctx, &handler, &establisher, NULL);
-      else {
-        // a leaf: its return address is on top of the stack
-        ctx->Rip = *(DWORD64 *)ctx->Rsp;
-        ctx->Rsp += 8;
-      }
-      // a walk that left the stack or stopped climbing has lost its way
-      if (ctx->Rsp <= before || ctx->Rsp < floor || ctx->Rsp >= stack_top - 8) break;
+      if (!unwind_step(ctx, floor, stack_top - 8)) break;
     }
   }
   walking = 0;
@@ -161,6 +168,13 @@ static DWORD WINAPI sampling(void *unused) {
 static entry *names;
 static int name_count;
 static struct { DWORD64 address; int name; } *slots;
+
+// the tables name_of fills: whether there is room for them
+static int make_names(void) {
+  if (!names) names = calloc(MAX_NAMES, sizeof(entry));
+  if (!slots) slots = calloc(SLOTS, sizeof(*slots));
+  return names && slots;
+}
 
 static int by_self(const void *a, const void *b) { return ((const entry *)b)->self > ((const entry *)a)->self ? 1 : -1; }
 static int by_inclusive(const void *a, const void *b) { return ((const entry *)b)->inclusive > ((const entry *)a)->inclusive ? 1 : -1; }
@@ -210,23 +224,20 @@ static int name_of(DWORD64 address) {
   return index;
 }
 
+// PORTH_PROFILE_TOP=200: how many functions each list shows (45), down to a thousandth of the time
 static void table(FILE *out, const char *title, int (*order)(const void *, const void *), size_t field, unsigned long long total) {
   qsort(names, name_count, sizeof(entry), order);
   fprintf(out, "\n%s\n", title);
-  for (int i = 0; i < name_count && i < 45; i++) {
+  const char *top_text = getenv("PORTH_PROFILE_TOP");
+  const int top = top_text && atoi(top_text) > 0 ? atoi(top_text) : 45;
+  for (int i = 0; i < name_count && i < top; i++) {
     const unsigned long long cycles = *(unsigned long long *)((char *)&names[i] + field);
     if (cycles * 1000 < total) break;
     fprintf(out, "  %5.1f%%  %s\n", 100.0 * cycles / total, names[i].name);
   }
 }
 
-static void report(void) {
-  stopping = 1;
-  WaitForSingleObject(sampler, 2000);
-  const int count = taken;
-  FILE *out = strcmp(destination, "1") ? fopen(destination, "w") : stderr;
-  if (!out) out = stderr;
-
+static void load_symbols(FILE *out) {
   HMODULE dbghelp = LoadLibraryA("dbghelp.dll");
   if (dbghelp) {
     DWORD (WINAPI *options)(DWORD) = (void *)GetProcAddress(dbghelp, "SymSetOptions");
@@ -249,13 +260,125 @@ static void report(void) {
     probe.info.SizeOfStruct = sizeof(SYMBOL_INFO);
     probe.info.MaxNameLen = 255;
     DWORD64 offset;
-    if (sym_from_addr) sym_from_addr(GetCurrentProcess(), (DWORD64)(void *)report, &offset, &probe.info);
+    if (sym_from_addr) sym_from_addr(GetCurrentProcess(), (DWORD64)(void *)load_symbols, &offset, &probe.info);
     if (!sym_from_addr || !module_info || !module_info(GetCurrentProcess(), exe_lo, &info) || info.SymType != SymPdb)
       fprintf(out, "porth: no symbols for the program's own functions (dbghelp kind %d, %s): build with --debug\n", (int)info.SymType, info.LoadedPdbName);
   }
+}
 
-  names = calloc(MAX_NAMES, sizeof(entry));
-  slots = calloc(SLOTS, sizeof(*slots));
+static void program_bounds(void) {
+  const HMODULE exe = GetModuleHandleA(NULL);
+  const IMAGE_NT_HEADERS *headers = (const void *)((const char *)exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew);
+  exe_lo = (DWORD64)exe;
+  exe_hi = exe_lo + headers->OptionalHeader.SizeOfImage;
+}
+
+// PORTH_PROFILE_SAMPLES=<file>: the samples as an LLVM text sample profile, what clang's -fprofile-sample-use reads
+// (porth build with PORTH_PGO=<file>): each function's samples by line, counted from the function's first line, from
+// a --symbols build of the same source. Lines in another file than the function's (porf.h's inline helpers) are left
+// out: the format would need them as inlined callsites
+typedef struct { int fn; int offset; unsigned long long count; } line_count;
+static void write_sample_profile(int count) {
+  const char *path = getenv("PORTH_PROFILE_SAMPLES");
+  // the page's process only: workers' processes inherit the variable
+  if (!path || !*path || !sym_from_addr || getenv("PORTH_WORKER")) return;
+  HMODULE dbghelp = GetModuleHandleA("dbghelp.dll");
+  BOOL (WINAPI *line_from_addr)(HANDLE, DWORD64, DWORD *, IMAGEHLP_LINE64 *) = dbghelp ? (void *)GetProcAddress(dbghelp, "SymGetLineFromAddr64") : NULL;
+  if (!line_from_addr) return;
+  enum { CAP = 1 << 20 };
+  line_count *lines = calloc(CAP, sizeof(line_count));
+  // a function's first line and file, by name index
+  int *first_line = calloc(MAX_NAMES, sizeof(int));
+  char (*first_file)[260] = calloc(MAX_NAMES, 260);
+  if (!lines || !first_line || !first_file) return;
+  unsigned long long kept = 0, dropped = 0;
+  for (int i = 0; i < count; i++) {
+    const sample *s = &samples[i];
+    if (s->depth < 1) continue;
+    const DWORD64 at = s->frames[0];
+    if (at < exe_lo || at >= exe_hi) continue;
+    const int fn = name_of(at);
+    if (first_line[fn] == 0) {
+      union { SYMBOL_INFO info; char room[sizeof(SYMBOL_INFO) + 256]; } symbol;
+      memset(&symbol, 0, sizeof(symbol));
+      symbol.info.SizeOfStruct = sizeof(SYMBOL_INFO);
+      symbol.info.MaxNameLen = 255;
+      DWORD64 off = 0;
+      IMAGEHLP_LINE64 start;
+      memset(&start, 0, sizeof(start));
+      start.SizeOfStruct = sizeof(start);
+      DWORD disp = 0;
+      first_line[fn] = -1;
+      if (sym_from_addr(GetCurrentProcess(), at, &off, &symbol.info) && line_from_addr(GetCurrentProcess(), symbol.info.Address, &disp, &start)) {
+        first_line[fn] = (int)start.LineNumber;
+        snprintf(first_file[fn], 260, "%s", start.FileName);
+      }
+    }
+    IMAGEHLP_LINE64 line;
+    memset(&line, 0, sizeof(line));
+    line.SizeOfStruct = sizeof(line);
+    DWORD disp = 0;
+    if (first_line[fn] <= 0 || !line_from_addr(GetCurrentProcess(), at, &disp, &line) || strcmp(line.FileName, first_file[fn]) != 0 || (int)line.LineNumber < first_line[fn]) {
+      dropped++;
+      continue;
+    }
+    const int offset = (int)line.LineNumber - first_line[fn];
+    unsigned h = ((unsigned)fn * 2654435761u ^ (unsigned)offset * 40503u) & (CAP - 1);
+    while (lines[h].count && (lines[h].fn != fn || lines[h].offset != offset)) h = (h + 1) & (CAP - 1);
+    lines[h].fn = fn;
+    lines[h].offset = offset;
+    lines[h].count++;
+    kept++;
+  }
+  FILE *out = fopen(path, "wb");
+  if (!out) return;
+  for (int fn = 0; fn < name_count; fn++) {
+    if (first_line[fn] <= 0) continue;
+    unsigned long long total = 0, head = 0;
+    for (unsigned h = 0; h < CAP; h++) if (lines[h].count && lines[h].fn == fn) {
+      total += lines[h].count;
+      if (lines[h].offset == 0) head = lines[h].count;
+    }
+    if (total == 0) continue;
+    fprintf(out, "%s:%llu:%llu\n", names[fn].name, total, head ? head : 1);
+    for (unsigned h = 0; h < CAP; h++) if (lines[h].count && lines[h].fn == fn) fprintf(out, " %d: %llu\n", lines[h].offset, lines[h].count);
+  }
+  fclose(out);
+  fprintf(stderr, "porth: sample profile %s: %llu samples by line, %llu outside their function's file\n", path, kept, dropped);
+}
+
+// PORTH_PROFILE_STACKS=<file>: every sample's stack on a line, outermost first, the names joined by ";" and then the
+// sample's weight: the "folded" form flame graph tools read, and what answers "which callers reach this helper, and
+// through what" for any helper at once (PORTH_PROFILE_CALLERS asks about one name)
+static void write_stacks(int count) {
+  const char *path = getenv("PORTH_PROFILE_STACKS");
+  if (!path || !*path || getenv("PORTH_WORKER")) return;
+  FILE *out = fopen(path, "w");
+  if (!out) return;
+  for (int i = 0; i < count; i++) {
+    const sample *s = &samples[i];
+    if (s->depth < 1) continue;
+    for (int f = s->depth - 1; f >= 0; f--) {
+      // a return address belongs to the call before it
+      fputs(names[name_of(f ? s->frames[f] - 1 : s->frames[f])].name, out);
+      fputc(f ? ';' : ' ', out);
+    }
+    fprintf(out, "%llu\n", s->cycles);
+  }
+  fclose(out);
+}
+
+static void report(void) {
+  stopping = 1;
+  WaitForSingleObject(sampler, 2000);
+  const int count = taken;
+  FILE *out = strcmp(destination, "1") ? fopen(destination, "w") : stderr;
+  if (!out) out = stderr;
+  load_symbols(out);
+  if (!make_names()) return;
+  // before the tables sort the names
+  write_sample_profile(count);
+  write_stacks(count);
   // PORTH_PROFILE_CALLERS=object_get: who called the functions with that in their name, and for how much of the time.
   // PORTH_PROFILE_CALLERS=icSlow,object_get: who called them through others with the second part in theirs
   static char wanted[100];
@@ -302,16 +425,89 @@ static void report(void) {
   if (out != stderr) fclose(out);
 }
 
+// A crash says what and where before the program goes: the exception, the address it touched, and the faulting
+// thread's stack, its frames named from the .pdb of a --debug build (whose code has the unwind tables to walk; an
+// optimized build's walk stops early or strays, but its first frame is right)
+static DWORD main_id;
+int porth_is_worker(void);
+
+// a fault inside the loader (a library loading, which the desktop's window hooks do as a window is made) leaves its
+// lock held by this thread: loading dbghelp then faults again, and the system's dispatch of that spins forever
+static int loader_locked_here(void) {
+  const char *peb = *(const char *const *)((const char *)NtCurrentTeb() + 0x60);
+  const RTL_CRITICAL_SECTION *lock = peb ? *(RTL_CRITICAL_SECTION *const *)(peb + 0x110) : NULL;
+  return lock && (DWORD)(ULONG_PTR)lock->OwningThread == GetCurrentThreadId();
+}
+
+static LONG WINAPI crashed(EXCEPTION_POINTERS *info) {
+  static volatile LONG once;
+  if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;
+  const EXCEPTION_RECORD *r = info->ExceptionRecord;
+  fprintf(stderr, "porth: crashed (exception 0x%08lx", (unsigned long)r->ExceptionCode);
+  if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2)
+    fprintf(stderr, ", %s 0x%llx", r->ExceptionInformation[0] == 8 ? "executing" : r->ExceptionInformation[0] ? "writing" : "reading", (unsigned long long)r->ExceptionInformation[1]);
+  fprintf(stderr, ") on %s thread%s:\n", GetCurrentThreadId() == main_id ? "the main" : "another", porth_is_worker() ? " of a worker's process" : "");
+  fflush(stderr);
+  program_bounds();
+  if (loader_locked_here()) fprintf(stderr, "  (in the loader: frames as offsets in their modules, walked without unwind tables)\n");
+  else {
+    list_modules();
+    load_symbols(stderr);
+  }
+  const NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+  const DWORD64 low = (DWORD64)tib->StackLimit, high = (DWORD64)tib->StackBase;
+  CONTEXT ctx = *info->ContextRecord;
+  for (int depth = 0; depth < 48 && ctx.Rip && make_names(); depth++) {
+    // a return address belongs to the call before it
+    const char *name = names[name_of(depth ? ctx.Rip - 1 : ctx.Rip)].name;
+    // a walk without unwind tables reads every word up the stack: only those that point into a module
+    if (depth == 0 || name[0] != '?') fprintf(stderr, "  %2d  %s\n", depth, name);
+    if (!unwind_step(&ctx, low, high)) break;
+  }
+  fflush(stderr);
+  // gone now, with the exception as its exit code: error reporting would hold the process for seconds (a worker's
+  // page waits on it to learn how it ended). A debugger, when there is one, sees the fault before this runs
+  TerminateProcess(GetCurrentProcess(), r->ExceptionCode);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// a benchmark runs at full speed whatever covers its window: Windows slows a process whose windows are hidden (EcoQoS,
+// lower clocks), which made a run behind another window or a screensaver 1.6 times slower, as a browser's flags keep
+// its occluded pages from being throttled
+static void bench_unthrottled(void) {
+  typedef struct { ULONG Version, ControlMask, StateMask; } throttling_state;
+  BOOL (WINAPI *set)(HANDLE, int, void *, DWORD) = (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation");
+  // ProcessPowerThrottling, PROCESS_POWER_THROTTLING_EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, all off
+  throttling_state state = { 1, 0x1 | 0x4, 0 };
+  if (set) set(GetCurrentProcess(), 4, &state, sizeof(state));
+}
+
+// PORTH_CRASH_FIRST=1: a fault reported where it happens, before the faulting code's own handlers run, and whatever
+// unhandled-exception filter a library put in porth's place (a crash that otherwise ends the program silently)
+static LONG WINAPI first_fault(EXCEPTION_POINTERS *info) {
+  const DWORD code = info->ExceptionRecord->ExceptionCode;
+  if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_ILLEGAL_INSTRUCTION) return crashed(info);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
 __attribute__((constructor)) static void start(void) {
+  main_id = GetCurrentThreadId();
+  SetUnhandledExceptionFilter(crashed);
+  if (getenv("PORTH_CRASH_FIRST")) AddVectoredExceptionHandler(0, first_fault);
+  const char *bench = getenv("PORTH_BENCH");
+  if (bench && *bench) bench_unthrottled();
   destination = getenv("PORTH_PROFILE");
   if (!destination || !*destination) return;
+  // a worker's process inherits the variable: its profile goes beside the page's, named for its process, not over it
+  if (getenv("PORTH_WORKER")) {
+    static char named[MAX_PATH];
+    snprintf(named, sizeof(named), "%s.worker-%lu.txt", destination, (unsigned long)GetCurrentProcessId());
+    destination = named;
+  }
   samples = malloc(sizeof(sample) * MAX_SAMPLES);
   if (!samples || !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &main_thread, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
   stack_top = (DWORD64)((NT_TIB *)NtCurrentTeb())->StackBase;
-  const HMODULE exe = GetModuleHandleA(NULL);
-  const IMAGE_NT_HEADERS *headers = (const void *)((const char *)exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew);
-  exe_lo = (DWORD64)exe;
-  exe_hi = exe_lo + headers->OptionalHeader.SizeOfImage;
+  program_bounds();
   sampler = CreateThread(NULL, 0, sampling, NULL, 0, NULL);
   if (sampler) atexit(report);
 }

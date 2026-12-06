@@ -2,7 +2,7 @@
 // bin/porth.js renames the page's free uses of the fetch and crypto globals to the __porth_ names set here,
 // which keeps porffor's node versions (and the network stack behind them) out of the program
 import { DOMParser } from './xml.js';
-import { decodeImageBytes, randomFill, touchPoints } from './native.js';
+import { decodeImageBytes, randomFill, touchPoints, workerCores } from './native.js';
 import { createObjectURL, revokeObjectURL, readUrl, isRemote } from './resources.js';
 import { ReadableStream as ByteStream, collectBytes } from './streams.js';
 
@@ -15,6 +15,8 @@ import { httpRequest } from './net.js';
 import { getGamepads } from './gamepads.js';
 import './storage.js';
 import { DOMEvent, DOMEventTarget, DOMNode, HTMLElement, HTMLCanvasElement } from './dom.js';
+import { stats } from './stats.js';
+import { ProcessWorker, processWorkers, WorkerBase, WorkerScopeBase, transferList } from './workers.js';
 
 // --- fetch
 
@@ -241,7 +243,8 @@ globalThis.__porth_navigator = {
   language: 'en-US',
   languages: [ 'en-US', 'en' ],
   onLine: true,
-  hardwareConcurrency: 4,
+  // the machine's cores when each worker is a process; 4 when they share the main thread, where more do not help
+  hardwareConcurrency: processWorkers ? Math.max(1, workerCores()) : 4,
   maxTouchPoints: touchPoints(),
   deviceMemory: 8,
   getGamepads,
@@ -287,13 +290,145 @@ document.fonts = {
   removeEventListener() {},
 };
 
-// --- workers: there is no second thread to start, and no compiler to run a blob of script on one.
-// Constructing one fails the way a browser's does when its policy forbids workers
-globalThis.Worker = class Worker {
-  constructor(url) {
-    throw new DOMException(`porth: Web Workers are not supported (new Worker(${String(url).slice(0, 60)}))`, 'SecurityError');
+// --- workers: there is no second thread to start, and no compiler to run a blob of script on one. A worker named
+// the way bundlers find one, new Worker(new URL('./x.js', import.meta.url)), is compiled into the program by
+// bin/porth.js as a function of its global scope, and runs here on the main thread: its own `self`, messages
+// cloned and delivered in later tasks, as between threads. Any other worker fails the way a browser's does when its
+// policy forbids workers
+
+// a message's copy, as structuredClone makes one. What the transfer list names goes across as it is: there is no
+// other thread to take it from the sender
+const cloneMessage = (value, transfer) => {
+  const kept = new Set(transfer ?? []);
+  const seen = new Map();
+  const copy = from => {
+    if (from === null || typeof from !== 'object') return from;
+    if (kept.has(from)) return from;
+    const known = seen.get(from);
+    if (known !== undefined) return known;
+    let to;
+    if (from instanceof ArrayBuffer) to = from.slice(0);
+    else if (from instanceof DataView) to = new DataView(copy(from.buffer), from.byteOffset, from.byteLength);
+    else if (ArrayBuffer.isView(from)) to = kept.has(from.buffer) ? from : new from.constructor(copy(from.buffer), from.byteOffset, from.length);
+    else if (Array.isArray(from)) {
+      to = new Array(from.length);
+      seen.set(from, to);
+      for (let i = 0; i < from.length; i++) to[i] = copy(from[i]);
+      return to;
+    } else if (from instanceof Map) {
+      to = new Map();
+      seen.set(from, to);
+      for (const [ key, item ] of from) to.set(copy(key), copy(item));
+      return to;
+    } else if (from instanceof Set) {
+      to = new Set();
+      seen.set(from, to);
+      for (const item of from) to.add(copy(item));
+      return to;
+    } else if (from instanceof Date) to = new Date(from.getTime());
+    else if (from instanceof RegExp) to = new RegExp(from.source, from.flags);
+    else if (from instanceof Error) {
+      to = new Error(from.message);
+      to.name = from.name;
+    } else if (from instanceof ImageBitmap || from instanceof ImageData || (typeof Blob === 'function' && from instanceof Blob)) to = from;
+    else {
+      // a class's instance arrives as a plain object, its own fields copied
+      to = {};
+      seen.set(from, to);
+      for (const key of Object.keys(from)) to[key] = copy(from[key]);
+      return to;
+    }
+    seen.set(from, to);
+    return to;
+  };
+  return copy(value);
+};
+
+// the workers' tasks, in order. A worker that has work queued runs up to a frame's slice of it, then lets a frame go by
+// PORTH_DEBUG names each task that held the thread past a frame: the worker's script and the message's type
+const workerDebug = !!process.env.PORTH_DEBUG;
+const workerTasks = [];
+let workerTaskHead = 0, workerPumping = false;
+const pumpWorkers = () => {
+  const began = performance.now(), until = began + 8;
+  let at = began;
+  do {
+    const task = workerTasks[workerTaskHead];
+    workerTasks[workerTaskHead++] = undefined;
+    task.run();
+    const now = performance.now(), took = now - at;
+    if (took > stats.workerWorst) stats.workerWorst = took;
+    if (workerDebug && took > 50) console.error(`porth: worker ${task.label} took ${took.toFixed(0)} ms`);
+    stats.workerTasks++;
+    at = now;
+  } while (workerTaskHead < workerTasks.length && at < until);
+  stats.workers += at - began;
+  if (workerTaskHead < workerTasks.length) setTimeout(pumpWorkers, 10);
+  else {
+    workerTasks.length = 0;
+    workerTaskHead = 0;
+    workerPumping = false;
   }
 };
+const queueWorkerTask = (label, run) => {
+  workerTasks.push({ label, run });
+  if (!workerPumping) {
+    workerPumping = true;
+    setTimeout(pumpWorkers, 0);
+  }
+};
+const messageLabel = (worker, toWorker, data) => workerDebug
+  ? `${worker._script} ${toWorker ? '<-' : '->'} ${typeof data?.type === 'string' ? data.type : Array.isArray(data) ? 'array' : typeof data}`
+  : '';
+
+class WorkerScope extends WorkerScopeBase {
+  constructor(worker) {
+    super(worker._name);
+    this._worker = worker;
+    this.structuredClone = (value, options) => cloneMessage(value, transferList(options));
+    this.postMessage = (data, options) => {
+      if (this._closed) return;
+      const message = cloneMessage(data, transferList(options));
+      queueWorkerTask(messageLabel(worker, false, data), () => {
+        if (!worker._terminated) worker.dispatchEvent(new DOMEvent('message', { data: message }));
+      });
+    };
+    this.close = () => { this._closed = true; };
+  }
+  _uncaught(err) {
+    this._worker._fail(err);
+  }
+}
+
+class PageWorker extends WorkerBase {
+  constructor(script, options) {
+    super(script, options);
+    const scope = this._scope = new WorkerScope(this);
+    // the script starts after the constructor returns, as a worker's thread would; messages sent before then wait for it
+    queueWorkerTask(workerDebug ? `${this._script} start` : '', () => {
+      if (this._terminated) return;
+      try {
+        script(scope, scope.postMessage, scope.addEventListener, scope.removeEventListener, scope.close);
+      } catch (err) {
+        this._fail(err);
+      }
+    });
+  }
+  postMessage(data, options) {
+    if (this._terminated) return;
+    const message = cloneMessage(data, transferList(options));
+    const scope = this._scope;
+    queueWorkerTask(messageLabel(this, true, data), () => {
+      if (!this._terminated && !scope._closed) scope.dispatchEvent(new DOMEvent('message', { data: message }));
+    });
+  }
+  terminate() {
+    this._terminated = true;
+    this._scope._closed = true;
+  }
+}
+// a process per worker where processes can be started (runtime/workers.js), else turns on the main thread
+globalThis.Worker = processWorkers ? ProcessWorker : PageWorker;
 
 // --- interfaces pages name without using: `x instanceof VideoFrame` must find a class to say no to
 
@@ -312,12 +447,6 @@ for (const name of [
   'ProgressEvent', 'GamepadEvent', 'ClipboardEvent', 'DragEvent',
 ]) globalThis[name] = class extends DOMEvent {};
 
-// paths keep no geometry until the 2d context can fill them
-class Path2D {}
-for (const name of [ 'addPath', 'closePath', 'moveTo', 'lineTo', 'bezierCurveTo', 'quadraticCurveTo', 'arc', 'arcTo', 'ellipse', 'rect', 'roundRect' ]) {
-  Path2D.prototype[name] = function () {};
-}
-globalThis.Path2D = Path2D;
 globalThis.OffscreenCanvasRenderingContext2D = globalThis.CanvasRenderingContext2D;
 
 globalThis.CSS = { supports: () => false, escape: text => String(text) };

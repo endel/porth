@@ -1,6 +1,7 @@
 // the platform layer's JS face: platform/porth.c does the work, built per target by zig
 Porffor.c`
 #include "porth.h"
+#include "porth_html.h"
 
 // porffor may type a local as f64 or jsval: read either as a number
 static inline f64 pw_f64(f64 x) { return x; }
@@ -35,6 +36,13 @@ static char *pw_cstr(jsval v) {
 
 static jsval pw_str(const char *s) { return porf_bstr_of(s ? s : "", s ? (u32)strlen(s) : 0); }
 `;
+
+// the page's thread's CPU time in ms (PORTH_BENCH's script cpu)
+export const threadTime = () => {
+  let out = 0;
+  Porffor.c`out = porth_thread_time();`;
+  return out;
+};
 
 export const screenScale = () => {
   let out = 1;
@@ -171,6 +179,98 @@ export const setCursor = keyword => {
   Porffor.c`{ char *k = pw_cstr(keyword); porth_cursor(k); free(k); }`;
 };
 
+// --- the page's HTML and CSS over the canvas: platform/porth_html.cpp, runtime/overlay.js
+
+/** Lays out and paints the document: whether anything shows. */
+export const htmlRender = (html, width, height, scale) => {
+  let out = 0;
+  Porffor.c`{ char *h = pw_cstr(html); out = porth_html_render(h, NUM(width), NUM(height), NUM(scale)); free(h); }`;
+  return out === 1;
+};
+
+/** Makes the content of the element numbered id (data-porth) again from its markup: whether it could (the page is
+ * written whole when not). Laid out at the next htmlUpdate. */
+export const htmlPatch = (id, inner) => {
+  let out = 0;
+  Porffor.c`{ char *h = pw_cstr(inner); out = porth_html_patch((int)NUM(id), h); free(h); }`;
+  return out === 1;
+};
+
+/** Sets the style attribute of the element numbered id, its styles computed again in place: whether it could (the page
+ * is written whole when not). Laid out at the next htmlUpdate. */
+export const htmlStyle = (id, text) => {
+  let out = 0;
+  Porffor.c`{ char *s = pw_cstr(text); out = porth_html_style((int)NUM(id), s); free(s); }`;
+  return out === 1;
+};
+
+/** Lays out the document again where parts were made again or the size changed, and paints it where it changed, with
+ * the canvases in it drawn on since (an Int32Array of their ids): whether anything shows. */
+export const htmlUpdate = (width, height, scale, canvases) => {
+  let out = 0;
+  const count = canvases.length;
+  Porffor.c`out = porth_html_update(NUM(width), NUM(height), NUM(scale), (const int *)PW_VIEW(canvases), (int)NUM(count));`;
+  return out === 1;
+};
+
+/** Paints the laid-out document again, or where its animations moved and the canvases in it, if they were drawn on: whether anything shows. */
+export const htmlRepaint = canvases => {
+  let out = 0;
+  const count = canvases.length;
+  Porffor.c`out = porth_html_repaint((const int *)PW_VIEW(canvases), (int)NUM(count));`;
+  return out === 1;
+};
+
+/** A data: URL kept for the page as porth-data:id, which the overlay writes in its place: not the URL's text in the
+ * page each frame. */
+export const htmlData = (id, url) => {
+  Porffor.c`{ char *u = pw_cstr(url); porth_html_data((int)NUM(id), u); free(u); }`;
+};
+
+/** Sets the frame's values of what animates or is in a transition: whether any changed (paint again then). */
+export const htmlTick = () => {
+  let out = 0;
+  Porffor.c`out = porth_html_tick();`;
+  return out === 1;
+};
+
+/** An element's border box as the page was last laid out, then its borders: [x, y, width, height, left, top, right,
+ * bottom] in CSS pixels, or null when it was not laid out. */
+export const htmlBox = id => {
+  const out = new Float64Array(8);
+  let found = 0;
+  Porffor.c`found = porth_html_box((int)NUM(id), (double *)PW_VIEW(out));`;
+  return found === 1 ? out : null;
+};
+
+/** Paints again only where the canvases in the page are: whether it did. */
+export const htmlRepaintCanvases = canvases => {
+  let out = 0;
+  const count = canvases.length;
+  Porffor.c`out = porth_html_repaint_canvases((const int *)PW_VIEW(canvases), (int)NUM(count));`;
+  return out === 1;
+};
+
+/** The element under a point: its number times two, plus one when a :hover changed (0 or 1: none). */
+export const htmlHit = (x, y) => {
+  let out = 0;
+  Porffor.c`{ int repaint = 0; const int id = porth_html_hit(NUM(x), NUM(y), &repaint); out = id * 2 + repaint; }`;
+  return out;
+};
+
+
+/** The CSS cursor of the element last under the pointer. */
+export const htmlCursor = () => {
+  let out;
+  Porffor.c`out = pw_str(porth_html_cursor());`;
+  return out;
+};
+
+/** The overlay's pixels to the texture the window shows over the canvas. */
+export const overlayUpdate = () => {
+  Porffor.c`porth_overlay_update();`;
+};
+
 export const isFullscreen = () => {
   let out = 0;
   Porffor.c`out = porth_is_fullscreen();`;
@@ -215,6 +315,24 @@ export const decodeImageBytes = bytes => {
   const pixels = new Uint8Array(w * h * 4);
   Porffor.c`memcpy(PW_VIEW(pixels), porth_image_pixels(), (size_t)NUM(w) * (size_t)NUM(h) * 4);`;
   return { width: w, height: h, pixels };
+};
+
+/** A PNG of w x h straight RGBA pixels as a data: URL, or 'data:,' when it could not be made. */
+export const pngUrl = (pixels, w, h) => {
+  let size = 0, out = 'data:,';
+  Porffor.c`size = (f64)porth_encode_png((const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h));`;
+  if (size > 0) Porffor.c`out = pw_str(porth_encoded_png_url());`;
+  return out;
+};
+
+/** A PNG of w x h straight RGBA pixels, or null. */
+export const encodePng = (pixels, w, h) => {
+  let size = 0;
+  Porffor.c`size = (f64)porth_encode_png((const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h));`;
+  if (size === 0) return null;
+  const out = new Uint8Array(size);
+  Porffor.c`memcpy(PW_VIEW(out), porth_encoded_png(), (size_t)NUM(size));`;
+  return out;
 };
 
 // directory of the executable, with a trailing separator
@@ -556,4 +674,55 @@ export const audioCollect = out => {
   let count = 0;
   Porffor.c`count = porth_audio_collect((double *)PW_VIEW(out), (int)NUM(capacity));`;
   return count;
+};
+
+// --- workers as processes (platform/porth_workers.c)
+
+export const workerSupported = () => {
+  let out = 0;
+  Porffor.c`out = porth_worker_supported();`;
+  return out === 1;
+};
+
+export const workerSpawn = name => {
+  let out = -1;
+  Porffor.c`{ char *n = pw_cstr(name); out = porth_worker_spawn(n); free(n); }`;
+  return out;
+};
+
+export const workerSend = (handle, bytes, length) => {
+  let out = 0;
+  Porffor.c`out = porth_worker_send((int)NUM(handle), PW_VIEW(bytes), (uint32_t)NUM(length));`;
+  return out === 1;
+};
+
+export const workerNext = handle => {
+  let out = -2;
+  Porffor.c`out = porth_worker_next((int)NUM(handle));`;
+  return out;
+};
+
+export const workerTake = (handle, bytes) => {
+  const capacity = bytes.length;
+  Porffor.c`porth_worker_take((int)NUM(handle), PW_VIEW(bytes), (uint32_t)NUM(capacity));`;
+};
+
+export const workerKill = handle => {
+  Porffor.c`porth_worker_kill((int)NUM(handle));`;
+};
+
+export const workerExit = code => {
+  Porffor.c`porth_worker_exit((int)NUM(code));`;
+};
+
+export const workerStatus = handle => {
+  let out = -1;
+  Porffor.c`out = porth_worker_status((int)NUM(handle));`;
+  return out;
+};
+
+export const workerCores = () => {
+  let out = 4;
+  Porffor.c`out = porth_worker_cores();`;
+  return out;
 };

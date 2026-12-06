@@ -1,6 +1,6 @@
 // the frame loop: window events become DOM events, then requestAnimationFrame callbacks run and the frame is shown
 import {
-  arenaBase, drawCount, openWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus,
+  arenaBase, threadTime, drawCount, openWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus,
 } from './native.js';
 import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
@@ -9,6 +9,8 @@ import { pollAudio } from './audio.js';
 import { pollGamepads } from './gamepads.js';
 import { saveStorage } from './storage.js';
 import { stats } from './stats.js';
+import { overlayFrame, overlayTarget, overlayCursor } from './overlay.js';
+import { touch, ATTRS } from './dom-changes.js';
 
 let surface = null; // the canvas drawing into the window
 let shownDraws = 0; // the draw count when the window was last presented
@@ -24,13 +26,25 @@ if (!uncaught) process.on('unhandledRejection', reason => console.error('Uncaugh
 // PORTH_BENCH=1200 measures that many frames and exits: no cap, and the page's clock steps 1/60 s a frame
 // whatever the frame took, so two runs of a page that moves by its clock draw the same frames
 const benchFrames = Number(process.env.PORTH_BENCH ?? 0), benchWarmup = Number(process.env.PORTH_BENCH_WARMUP ?? 180);
+// PORTH_BENCH_AFTER=<selector>: the warm-up counted from the first frame the selector matches (a game's HUD shown once it
+// is in play), as scripts/bench-url.mjs --after counts it in a browser: the two load in different numbers of frames
+const benchAfter = process.env.PORTH_BENCH_AFTER ?? '';
+// PORTH_BENCH_EPOCH=<ms>: Date.now() stays there, as scripts/bench-url.mjs --epoch keeps it in a browser: a game whose
+// world runs from the wall clock (its weather, its season) then plays the same on both sides, whenever each runs
+if (benchFrames > 0 && process.env.PORTH_BENCH_EPOCH) {
+  const epoch = Number(process.env.PORTH_BENCH_EPOCH);
+  Date.now = () => epoch;
+}
+let benchSeen = 0, benchCounting = benchAfter === '';
 const fpsCap = benchFrames > 0 ? '0' : process.env.PORTH_MAX_FPS;
 const displayInterval = () => fpsCap === undefined ? 1000 / maxFps() : Number(fpsCap) > 0 ? 1000 / Number(fpsCap) : 0;
 // the real clock, for what frames cost, once the page's has been replaced
 const wallClock = performance.now.bind(performance);
-const benchScript = [], benchWhole = [];
-// real time until the first frame: loading waits on the clock
+const benchScript = [], benchWhole = [], benchCpu = [];
+// real time until the first frame: loading waits on the clock. PORTH_BENCH_START=<ms>: the clock's value at the first
+// frame, so two runs of a page that draws by it match exactly (from the wall clock otherwise)
 let benchClock = 0;
+const benchStart = Number(process.env.PORTH_BENCH_START ?? 0);
 if (benchFrames > 0) performance.now = () => benchClock > 0 ? benchClock : wallClock();
 const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
 const benchLine = (name, samples) => {
@@ -88,9 +102,14 @@ const glCanvases = [];
 const pickSurface = () => {
   const shown = glCanvases.find(x => document.contains(x)) ?? glCanvases[glCanvases.length - 1];
   if (shown === surface) return;
-  if (surface !== null) surface._surface = false;
+  // the overlay writes the window's canvas as a hole, another as its pixels
+  if (surface !== null) {
+    surface._surface = false;
+    touch(surface, ATTRS, 'surface');
+  }
   surface = shown;
   surface._surface = true;
+  touch(surface, ATTRS, 'surface');
 };
 
 // the first canvas to ask for a context opens the window, with the graphics API it asked for: `open` is
@@ -161,10 +180,14 @@ const modifiers = (init, mods) => {
 let pointerX = 0, pointerY = 0, buttons = 0;
 const buttonBit = button => button === 0 ? 1 : button === 1 ? 4 : button === 2 ? 2 : 1 << button;
 
-const pointerTarget = () => document.pointerLockElement ?? pointerCapture.target ?? surface ?? document.body;
+// a locked or captured pointer goes where it was sent; otherwise to the page's element under it (runtime/overlay.js),
+// and to the canvas where none takes it
+const pointerTarget = (x = pointerX, y = pointerY) => document.pointerLockElement ?? pointerCapture.target ?? overlayTarget(x, y, DOMEvent) ?? surface ?? document.body;
 
 const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0) => {
-  const target = pointerTarget();
+  const target = pointerTarget(x, y);
+  // PORTH_DEBUG names the element a button press went to
+  if (button >= 0) debug(`  to <${target.localName ?? 'canvas'}${target.id ? '#' + target.id : ''}${target.className && typeof target.className === 'string' ? '.' + target.className.trim().split(/\s+/).join('.') : ''}>`);
   for (const type of types) {
     const init = modifiers({
       bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, offsetX: x, offsetY: y,
@@ -190,14 +213,15 @@ const touchList = target => [ ...touches.values() ].map(t => ({
 }));
 
 const dispatchTouch = (type, id, x, y, force, mods) => {
-  const target = pointerCapture.target ?? surface ?? document.body;
   const down = type === 7, up = type === 8, cancel = type === 10;
   let touch = touches.get(id);
   if (down) {
     if (touches.size === 0) primaryTouch = id;
-    touch = { id, x, y, startX: x, startY: y, moved: false, force };
+    // the element under the finger as it came down keeps the touch, as in a browser
+    touch = { id, x, y, startX: x, startY: y, moved: false, force, target: pointerCapture.target ?? overlayTarget(x, y, null) ?? surface ?? document.body };
     touches.set(id, touch);
   } else if (!touch) return;
+  const target = pointerCapture.target ?? touch.target;
   const movementX = x - touch.x, movementY = y - touch.y;
   touch.x = x;
   touch.y = y;
@@ -286,8 +310,8 @@ const dispatchInput = () => {
 // nothing lays out, so no element is under the pointer: the window's canvas stands for whatever is
 let cursorStyle = '';
 const syncCursor = () => {
-  // inherited, as in CSS: the canvas's own, else the nearest ancestor's that has one
-  let style = '';
+  // the page's element under the pointer, else, inherited as in CSS, the canvas's own or its nearest ancestor's
+  let style = document.pointerLockElement ? '' : overlayCursor();
   for (let node = surface; node && !style; node = node.parentNode) style = node.style?.cursor;
   // a canvas not on the page still shows in the window
   style = style || document.body.style.cursor || document.documentElement.style.cursor || '';
@@ -354,6 +378,8 @@ const tick = () => {
     }
     // drawing done outside a frame callback (a page that renders on change, from a listener or a load) is shown too
     if (surface !== null && visible) {
+      const at = wallClock(), changed = overlayFrame();
+      stats.overlay += wallClock() - at;
       const draws = drawCount();
       if (dumpPath && dumpEvery === 0) {
         // no swap while waiting to dump: the drawing stays in the back buffer
@@ -361,7 +387,7 @@ const tick = () => {
           dumpFrame(dumpPath);
           quit();
         }
-      } else if (draws !== shownDraws) {
+      } else if (draws !== shownDraws || changed) {
         presented++;
         present();
       }
@@ -380,8 +406,8 @@ const tick = () => {
   }
   yielded = false;
   pollAudio();
-  if (benchFrames > 0) benchClock = benchClock > 0 ? benchClock + 1000 / 60 : wallClock();
-  const queue = frameQueue, now = performance.now(), began = wallClock();
+  if (benchFrames > 0) benchClock = benchClock > 0 ? benchClock + 1000 / 60 : benchStart > 0 ? benchStart : wallClock();
+  const queue = frameQueue, now = performance.now(), began = wallClock(), beganCpu = benchFrames > 0 ? threadTime() : 0;
   frameQueue = [];
   for (const [ handle, callback ] of queue) {
     if (cancelledFrames.delete(handle)) continue;
@@ -401,6 +427,8 @@ const tick = () => {
   // PORTH_DEBUG: frames shown and time spent in the page's callbacks, every two seconds
   // a callback that asked for the window's texture may have slept until the display had one free
   const worked = wallClock() - began - (stats.wait - seenWait);
+  // the same span in the page's thread's CPU time: what the frame cost it whatever else ran on the machine
+  const workedCpu = benchFrames > 0 ? threadTime() - beganCpu : 0;
   seenWait = stats.wait;
   statFrames++;
   statWork += worked;
@@ -415,10 +443,14 @@ const tick = () => {
   if (statLast > 0 && now - statLast > statGap) statGap = now - statLast;
   statLast = now;
   if (now - statSince >= 2000) {
-    debug(`${(statFrames * 1000 / (now - statSince)).toFixed(1)} fps, script ${(statWork / statFrames).toFixed(2)} ms per frame (worst ${statWorst.toFixed(1)}), longest gap between frames ${statGap.toFixed(1)} ms, present ${(statPresent / statFrames).toFixed(2)} ms; shaders ${stats.shaders.toFixed(0)} ms, texture uploads ${stats.uploads.toFixed(0)} ms, 2d canvas ${stats.canvas.toFixed(0)} ms`);
+    debug(`${(statFrames * 1000 / (now - statSince)).toFixed(1)} fps, script ${(statWork / statFrames).toFixed(2)} ms per frame (worst ${statWorst.toFixed(1)}), longest gap between frames ${statGap.toFixed(1)} ms, present ${(statPresent / statFrames).toFixed(2)} ms; shaders ${stats.shaders.toFixed(0)} ms, texture uploads ${stats.uploads.toFixed(0)} ms, 2d canvas ${stats.canvas.toFixed(0)} ms${stats.overlay > 0 ? `; page elements ${(stats.overlay / statFrames).toFixed(2)} ms per frame` : ''}${stats.workerTasks > 0 ? `; workers ${stats.workers.toFixed(0)} ms in ${stats.workerTasks} tasks (longest ${stats.workerWorst.toFixed(1)})` : ''}`);
     stats.shaders = 0;
     stats.uploads = 0;
     stats.canvas = 0;
+    stats.workers = 0;
+    stats.overlay = 0;
+    stats.workerTasks = 0;
+    stats.workerWorst = 0;
     seenShaders = 0;
     seenUploads = 0;
     seenCanvas = 0;
@@ -431,6 +463,9 @@ const tick = () => {
   }
 
   if (surface !== null) {
+    const overlayAt = wallClock();
+    overlayFrame();
+    stats.overlay += wallClock() - overlayAt;
     presented++;
     if (presented === 1) debug(`first frame after ${Math.round(now)}ms`);
     if (dumpPath && dumpEvery > 0) {
@@ -445,12 +480,31 @@ const tick = () => {
     present();
     statPresent += wallClock() - swapAt;
     shownDraws = drawCount();
-    if (benchFrames > 0 && presented > benchWarmup) {
+    if (benchFrames > 0 && !benchCounting && document.querySelector(benchAfter) !== null) {
+      benchCounting = true;
+      // how long the page took to get there from the program's start (scripts/bench-url.mjs prints the browser's)
+      console.error(`porth: bench counting from ${(wallClock() / 1000).toFixed(1)} s`);
+    }
+    if (benchCounting) benchSeen++;
+    if (benchFrames > 0 && benchSeen > benchWarmup) {
       benchScript.push(worked);
+      benchCpu.push(workedCpu);
       benchWhole.push(wallClock() - began);
       if (benchScript.length === benchFrames) {
         console.error(`porth: bench ${benchFrames} frames after ${benchWarmup}: ${benchLine('script', benchScript)}`);
         console.error(`porth: bench ${benchLine('script and present', benchWhole)}`);
+        console.error(`porth: bench ${benchLine('script cpu', benchCpu)}`);
+        // the frames as they went, 600 at a time: a game's scene changes as it plays, and two runs compare moment by moment
+        let timeline = '';
+        for (let i = 0; i + 600 <= benchWhole.length; i += 600) {
+          let script = 0, whole = 0;
+          for (let k = i; k < i + 600; k++) {
+            script += benchScript[k];
+            whole += benchWhole[k];
+          }
+          timeline += ` ${(whole / 600).toFixed(1)}(${(script / 600).toFixed(1)})`;
+        }
+        console.error(`porth: bench every 600 frames, ms a frame (script):${timeline}`);
         quit();
       }
     }

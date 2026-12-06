@@ -1,6 +1,8 @@
 #include "porth.h"
 #include "porth_window.h"
 #include "porth_audio.h"
+#include "porth_html.h"
+#include "porth_glq.h"
 #ifdef PORTH_XR
 #include "porth_xr_gl.h"
 #endif
@@ -70,6 +72,13 @@ static void stay_awake(void) {}
 static int init(void) {
   static int done;
   if (done) return done > 0;
+  // a worker's process (platform/porth_workers.c) has no window, and starting the video subsystem makes one: on
+  // Windows a hidden window whose creation loads the desktop's hook libraries, which now and then fault in a
+  // process the page started a moment before (the worker never ran). Its screen is the page's: devicePixelRatio 1
+  if (porth_is_worker()) {
+    done = -1;
+    return 0;
+  }
   SDL_SetMainReady();
   // iOS draws GLES itself; elsewhere it is ANGLE's or the system's EGL
   if (!PORTH_MOBILE) SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
@@ -97,6 +106,16 @@ double porth_screen_scale(void) {
   return init() ? display_scale(SDL_GetPrimaryDisplay()) : 1;
 }
 
+#ifndef _WIN32
+#include <time.h>
+// the calling thread's CPU time in ms: what a frame cost the page's thread, without the time other programs had it
+double porth_thread_time(void) {
+  struct timespec t;
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) return 0;
+  return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+}
+#endif
+
 // window coordinates per CSS pixel
 static double window_units(void) {
   const float density = window ? SDL_GetWindowPixelDensity(window) : 1;
@@ -115,6 +134,13 @@ static void measure(void) {
 }
 
 static void *gl_symbol(const char *name) { return (void *)SDL_GL_GetProcAddress(name); }
+
+// the context is current on the GL thread when there is one (PORTH_GL_THREAD=1)
+static void interval_run(void *on) { SDL_GL_SetSwapInterval(*(int *)on); }
+static void swap_interval(int on) {
+  if (porth_glq_on) porth_glq_call(interval_run, &on);
+    else SDL_GL_SetSwapInterval(on);
+}
 
 #if defined(__APPLE__) && !PORTH_MOBILE
 // ANGLE ships beside the executable (or in the bundle's Frameworks), not on any dlopen search path
@@ -220,6 +246,9 @@ int porth_open(const char *title, double w, double h, int antialias) {
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+  // PORTH_GL_NO_ERROR=1: a context that does not check calls (KHR_no_error): ANGLE skips validating each one, and
+  // getError says nothing is wrong
+  if (getenv("PORTH_GL_NO_ERROR")) SDL_GL_SetAttribute(SDL_GL_CONTEXT_NO_ERROR, 1);
 
   // the window's framebuffer is single-sampled, and an antialiased canvas has a multisampled buffer of its own:
   // a canvas at another size than the window (any page that leaves devicePixelRatio alone on a scaled display)
@@ -247,7 +276,17 @@ int porth_open(const char *title, double w, double h, int antialias) {
 #endif
   default_framebuffer = system_framebuffer;
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
-  SDL_GL_SetSwapInterval(1);
+  // GL calls queued for a thread of their own, as a browser's GPU process runs them: the default on Windows (where it
+  // has run), PORTH_GL_THREAD=1 elsewhere, PORTH_GL_THREAD=0 not at all. An XR session takes the context back
+  // (porth_glq_release)
+  const char *gl_thread = getenv("PORTH_GL_THREAD");
+#ifdef _WIN32
+  const int gl_threaded = !(gl_thread && strcmp(gl_thread, "0") == 0);
+#else
+  const int gl_threaded = gl_thread && strcmp(gl_thread, "0") != 0;
+#endif
+  if (gl_threaded && !porth_glq_start(window, context)) fprintf(stderr, "porth: no GL thread, GL stays on the main thread\n");
+  swap_interval(1);
   shown();
   return 1;
 }
@@ -339,11 +378,186 @@ void porth_canvas_size(double cw, double ch) {
   glBindFramebuffer(GL_READ_FRAMEBUFFER, (unsigned)read == was ? default_framebuffer : (GLuint)read);
 }
 
-// the canvas's buffer into the window's, filling it
-static void compose(void) {
+// --- the page's HTML and CSS, laid out and painted by porth_html.cpp: a texture over the window, drawn after the canvas
+
+static GLuint overlay_tex, overlay_prog, overlay_vao;
+static int overlay_w, overlay_h, overlay_on;
+
+// px is the first pixel to upload, across pixels to a row: the whole w by h page, or the part x, y, dw, dh painted
+typedef struct { const unsigned char *px; int across, whole, w, h, x, y, dw, dh; } overlay_pixels;
+
+static void overlay_upload(const overlay_pixels *o) {
+  // the page's unpack state and bindings stay as it set them
+  GLint unit = 0, tex = 0, unpack_buffer = 0, align = 0, row = 0, skip_px = 0, skip_rows = 0;
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+  glActiveTexture(GL_TEXTURE0);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+  glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack_buffer);
+  glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+  glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row);
+  glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skip_px);
+  glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skip_rows);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, o->across);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  if (!overlay_tex) {
+    glGenTextures(1, &overlay_tex);
+    glBindTexture(GL_TEXTURE_2D, overlay_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+  glBindTexture(GL_TEXTURE_2D, overlay_tex);
+  // plutovg's premultiplied ARGB words are B, G, R, A bytes here: uploaded as they are, swizzled when drawn
+  if (o->whole) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, o->w, o->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, o->px);
+    else glTexSubImage2D(GL_TEXTURE_2D, 0, o->x, o->y, o->dw, o->dh, GL_RGBA, GL_UNSIGNED_BYTE, o->px);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, row);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_px);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, skip_rows);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)unpack_buffer);
+  glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+  glActiveTexture((GLenum)unit);
+}
+
+static void overlay_upload_run(void *p) {
+  overlay_pixels *o = p;
+  overlay_upload(o);
+  free((void *)o->px);
+}
+
+void porth_overlay_update(void) {
+  int w = 0, h = 0, stride = 0;
+  const unsigned char *px = porth_html_pixels(&w, &h, &stride);
+  overlay_on = px != NULL;
+  if (!px || !context) return;
+  // only the part painted since the last upload goes up again
+  overlay_pixels o = { px, stride / 4, w != overlay_w || h != overlay_h, w, h, 0, 0, w, h };
+  if (!o.whole) {
+    if (!porth_html_dirty(&o.x, &o.y, &o.dw, &o.dh)) return;
+    o.px = px + (size_t)o.y * stride + (size_t)o.x * 4;
+  } else porth_html_dirty(&o.x, &o.y, &o.dw, &o.dh);
+  overlay_w = w;
+  overlay_h = h;
+  if (!porth_glq_on) {
+    overlay_upload(&o);
+    return;
+  }
+  // the GL thread uploads a copy: porth_html paints the next frame meanwhile
+  const int cw = o.whole ? w : o.dw, ch = o.whole ? h : o.dh;
+  unsigned char *copy = malloc((size_t)cw * ch * 4);
+  if (!copy) return;
+  for (int r = 0; r < ch; r++) memcpy(copy + (size_t)r * cw * 4, o.px + (size_t)r * stride, (size_t)cw * 4);
+  o.px = copy;
+  o.across = cw;
+  porth_glq_post(overlay_upload_run, &o, sizeof o);
+}
+
+static GLuint overlay_shader(GLenum type, const char *source) {
+  const GLuint s = glCreateShader(type);
+  glShaderSource(s, 1, &source, NULL);
+  glCompileShader(s);
+  return s;
+}
+
+// the overlay over the window's buffer, every piece of GL state it touches put back as the page left it
+static void overlay_draw(int pw, int ph, int on) {
+  if (!on || !overlay_tex) return;
+  if (!overlay_prog) {
+    // a quad from the vertex ids, no buffers
+    const GLuint vs = overlay_shader(GL_VERTEX_SHADER, "#version 300 es\nout vec2 uv;\nvoid main() {\n"
+      "  vec2 p = vec2(float((gl_VertexID & 1) << 1), float(gl_VertexID & 2));\n"
+      "  uv = vec2(p.x * 0.5, 1.0 - p.y * 0.5);\n  gl_Position = vec4(p - 1.0, 0.0, 1.0);\n}\n");
+    const GLuint fs = overlay_shader(GL_FRAGMENT_SHADER, "#version 300 es\nprecision mediump float;\nin vec2 uv;\n"
+      "uniform sampler2D tex;\nout vec4 color;\nvoid main() { color = texture(tex, uv).bgra; }\n");
+    overlay_prog = glCreateProgram();
+    glAttachShader(overlay_prog, vs);
+    glAttachShader(overlay_prog, fs);
+    glLinkProgram(overlay_prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    glGenVertexArrays(1, &overlay_vao);
+    GLint program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    glUseProgram(overlay_prog);
+    glUniform1i(glGetUniformLocation(overlay_prog, "tex"), 0);
+    glUseProgram((GLuint)program);
+  }
+  GLint program = 0, vao = 0, unit = 0, tex = 0, sampler = 0, draw = 0, viewport[4];
+  GLint src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0, eq_rgb = 0, eq_a = 0;
+  GLboolean mask[4];
+  glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+  glActiveTexture(GL_TEXTURE0);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+  glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  glGetIntegerv(GL_VIEWPORT, viewport);
+  glGetIntegerv(GL_BLEND_SRC_RGB, &src_rgb);
+  glGetIntegerv(GL_BLEND_DST_RGB, &dst_rgb);
+  glGetIntegerv(GL_BLEND_SRC_ALPHA, &src_a);
+  glGetIntegerv(GL_BLEND_DST_ALPHA, &dst_a);
+  glGetIntegerv(GL_BLEND_EQUATION_RGB, &eq_rgb);
+  glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &eq_a);
+  glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+  const GLenum caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_CULL_FACE, GL_SCISSOR_TEST, GL_SAMPLE_ALPHA_TO_COVERAGE, GL_RASTERIZER_DISCARD, GL_POLYGON_OFFSET_FILL };
+  GLboolean was[sizeof caps / sizeof caps[0]];
+  for (size_t i = 0; i < sizeof caps / sizeof caps[0]; i++) {
+    was[i] = glIsEnabled(caps[i]);
+    if (i == 0) glEnable(caps[i]);
+      else glDisable(caps[i]);
+  }
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, system_framebuffer);
+  glViewport(0, 0, pw, ph);
+  glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glUseProgram(overlay_prog);
+  glBindVertexArray(overlay_vao);
+  glBindTexture(GL_TEXTURE_2D, overlay_tex);
+  glBindSampler(0, 0);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  glBindSampler(0, (GLuint)sampler);
+  glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+  glActiveTexture((GLenum)unit);
+  glBindVertexArray((GLuint)vao);
+  glUseProgram((GLuint)program);
+  glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  glBlendEquationSeparate((GLenum)eq_rgb, (GLenum)eq_a);
+  glBlendFuncSeparate((GLenum)src_rgb, (GLenum)dst_rgb, (GLenum)src_a, (GLenum)dst_a);
+  glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+  for (size_t i = 0; i < sizeof caps / sizeof caps[0]; i++) {
+    if (was[i]) glEnable(caps[i]);
+      else glDisable(caps[i]);
+  }
+}
+
+// the canvas's buffer into the window's, filling it, and the page's HTML over it
+static void compose_canvas(int pw, int ph);
+static void compose(int pw, int ph, int overlay) {
+  compose_canvas(pw, ph);
+  overlay_draw(pw, ph, overlay);
+}
+
+// a frame's end, the window's size in pixels and whether the overlay is drawn taken when it was queued
+typedef struct { int w, h, overlay; } frame_end;
+static void compose_run(void *p) {
+  const frame_end *f = p;
+  compose(f->w, f->h, f->overlay);
+}
+static void present_run(void *p) {
+  compose_run(p);
+  SDL_GL_SwapWindow(window);
+  porth_glq_presented();
+}
+
+static void compose_canvas(int pw, int ph) {
   if (!back) return;
-  int pw = 0, ph = 0;
-  SDL_GetWindowSizeInPixels(window, &pw, &ph);
   GLint draw = 0, read = 0;
   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
   glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
@@ -403,7 +617,7 @@ int porth_has_focus(void) { return focused; }
 
 void porth_vsync(int on) {
   if (presenter) presenter->vsync(on);
-    else SDL_GL_SetSwapInterval(on ? 1 : 0);
+    else swap_interval(on ? 1 : 0);
 }
 
 double porth_max_fps(void) {
@@ -415,7 +629,14 @@ unsigned porth_draws;
 void porth_present(void) {
   if (presenter) presenter->present();
   else {
-    compose();
+    frame_end f = { 0, 0, overlay_on };
+    SDL_GetWindowSizeInPixels(window, &f.w, &f.h);
+    if (porth_glq_on) {
+      porth_glq_post(present_run, &f, sizeof f);
+      porth_glq_pace();
+      return;
+    }
+    compose(f.w, f.h, f.overlay);
     SDL_GL_SwapWindow(window);
   }
 }
@@ -799,7 +1020,9 @@ void porth_dump(const char *path) {
   int w = 0, h = 0;
   SDL_GetWindowSizeInPixels(window, &w, &h);
   uint8_t *px = malloc((size_t)w * h * 4);
-  compose();
+  frame_end end = { w, h, overlay_on };
+  if (porth_glq_on) porth_glq_call(compose_run, &end);
+    else compose_run(&end);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, system_framebuffer);
   if (!system_framebuffer) glReadBuffer(GL_BACK);
   glPixelStorei(GL_PACK_ALIGNMENT, 4);
@@ -823,6 +1046,52 @@ static uint8_t *image_px;
 static int image_w, image_h;
 
 const uint8_t *porth_image_pixels(void) { return image_px; }
+
+// --- PNG out (canvas.toDataURL, toBlob): SDL writes it into memory, kept until the next one
+
+static uint8_t *png_out;
+static size_t png_size;
+
+size_t porth_encode_png(const uint8_t *rgba, int w, int h) {
+  SDL_free(png_out);
+  png_out = NULL;
+  png_size = 0;
+  SDL_Surface *surface = w > 0 && h > 0 ? SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, (void *)rgba, w * 4) : NULL;
+  SDL_IOStream *io = surface ? SDL_IOFromDynamicMem() : NULL;
+  if (io && SDL_SavePNG_IO(surface, io, false)) {
+    const Sint64 size = SDL_TellIO(io);
+    const void *bytes = SDL_GetPointerProperty(SDL_GetIOProperties(io), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL);
+    if (bytes && size > 0 && (png_out = SDL_malloc((size_t)size))) {
+      memcpy(png_out, bytes, (size_t)size);
+      png_size = (size_t)size;
+    }
+  }
+  if (io) SDL_CloseIO(io);
+  SDL_DestroySurface(surface);
+  return png_size;
+}
+const uint8_t *porth_encoded_png(void) { return png_out; }
+
+// the last PNG as a data: URL, until the next one
+const char *porth_encoded_png_url(void) {
+  static char *url;
+  static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  static const char head[] = "data:image/png;base64,";
+  SDL_free(url);
+  url = SDL_malloc(sizeof head + (png_size + 2) / 3 * 4);
+  if (!url) return "data:,";
+  memcpy(url, head, sizeof head - 1);
+  char *out = url + sizeof head - 1;
+  for (size_t i = 0; i < png_size; i += 3) {
+    const unsigned a = png_out[i], b = i + 1 < png_size ? png_out[i + 1] : 0, c = i + 2 < png_size ? png_out[i + 2] : 0;
+    *out++ = digits[a >> 2];
+    *out++ = digits[((a & 3) << 4) | (b >> 4)];
+    *out++ = i + 1 < png_size ? digits[((b & 15) << 2) | (c >> 6)] : '=';
+    *out++ = i + 2 < png_size ? digits[c & 63] : '=';
+  }
+  *out = 0;
+  return url;
+}
 int porth_image_width(void) { return image_w; }
 int porth_image_height(void) { return image_h; }
 
@@ -830,6 +1099,11 @@ int porth_decode_memory(const uint8_t *bytes, size_t size) {
   stbi_image_free(image_px);
   int channels = 0;
   image_px = stbi_load_from_memory(bytes, (int)size, &image_w, &image_h, &channels, 4);
+  // an SVG (<img src="logo.svg">): drawn at its own size by nanosvg, in platform/porth_html.cpp
+  if (!image_px) {
+    unsigned char *rgba = NULL;
+    if (porth_html_decode_svg(bytes, size, &image_w, &image_h, &rgba)) image_px = rgba;
+  }
   return image_px != NULL;
 }
 

@@ -39,6 +39,86 @@ static DWORD protection(int prot) {
   return prot & PROT_WRITE ? PAGE_READWRITE : prot & PROT_READ ? PAGE_READONLY : PAGE_NOACCESS;
 }
 
+// --- PORTH_LARGE_PAGES=<MB>: the first so many megabytes of the heap arena on 2 MB pages.
+// A game's heap is hundreds of megabytes read all over each frame, which is some 100,000 4 KB pages against the
+// 2,048 the processor remembers the places of: most reads of memory that is not in the cache also walk the page
+// tables. On 2 MB pages the whole heap's places are remembered.
+// Windows gives such pages only to an account holding "Lock pages in memory" (SeLockMemoryPrivilege: Local Security
+// Policy, User Rights Assignment; it takes effect at the next sign-in), only committed all at once and never paged
+// out: so this is asked for, not a default, and without the right the arena is as it always was (said on stderr).
+// NOT YET RUN WITH THE RIGHT HELD (2026-12-05: the machine it was written on does not hold it): only the way back
+// to ordinary pages has been seen to work.
+// The part on large pages stays committed: committing it again does nothing, and what the runtime gives back
+// (a decommit, or a fixed mapping over it, which is how it asks for zeroed pages) is zeroed in place.
+static uintptr_t large_lo, large_hi;
+
+static int lock_memory_right(void) {
+  HANDLE token;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) return 0;
+  TOKEN_PRIVILEGES tp;
+  memset(&tp, 0, sizeof tp);
+  tp.PrivilegeCount = 1;
+  tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+  // (AdjustTokenPrivileges succeeds without giving what the token does not hold: the last error says)
+  const int ok = LookupPrivilegeValueW(NULL, L"SeLockMemoryPrivilege", &tp.Privileges[0].Luid)
+    && AdjustTokenPrivileges(token, FALSE, &tp, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS;
+  CloseHandle(token);
+  return ok;
+}
+
+// the arena at one of the 4GB boundaries from `addr` on, its start on large pages; NULL where that cannot be had
+static void *arena_on_large_pages(void *addr, size_t length) {
+  const char *want = getenv("PORTH_LARGE_PAGES");
+  // the page's process only: each worker is a process of its own, and would lock as much memory again
+  if (!want || large_hi || getenv("PORTH_WORKER")) return NULL;
+  const size_t page = GetLargePageMinimum();
+  size_t large = (size_t)strtoull(want, NULL, 10) << 20;
+  if (!page || !large) return NULL;
+  if (!lock_memory_right()) {
+    fprintf(stderr, "porth: PORTH_LARGE_PAGES: this account does not hold \"Lock pages in memory\" (SeLockMemoryPrivilege); the heap is on ordinary pages\n");
+    return NULL;
+  }
+  large = (large + page - 1) & ~(page - 1);
+  if (large > length) large = length;
+  DWORD why = 0;
+  // less where the system has not that much memory in whole 2 MB pieces (it has less the longer it has been up)
+  for (; large >= ((size_t)64 << 20); large = (large / 2 + page - 1) & ~(page - 1)) {
+    for (uintptr_t base = (uintptr_t)addr; base < (1ull << 46); base += 1ull << 32) {
+      // a boundary with the whole arena free behind it
+      void *whole = VirtualAlloc((void *)base, length, MEM_RESERVE, PAGE_NOACCESS);
+      if (!whole) continue;
+      VirtualFree(whole, 0, MEM_RELEASE);
+      void *big = VirtualAlloc((void *)base, large, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
+      if (!big) {
+        why = GetLastError();
+        break;
+      }
+      if (large < length && !VirtualAlloc((void *)(base + large), length - large, MEM_RESERVE, PAGE_NOACCESS)) {
+        VirtualFree(big, 0, MEM_RELEASE);
+        continue;
+      }
+      large_lo = base;
+      large_hi = base + large;
+      fprintf(stderr, "porth: PORTH_LARGE_PAGES: the heap's first %llu MB are on %llu KB pages\n", (unsigned long long)(large >> 20), (unsigned long long)(page >> 10));
+      return big;
+    }
+  }
+  fprintf(stderr, "porth: PORTH_LARGE_PAGES: no large pages to be had (error %lu); the heap is on ordinary pages\n", (unsigned long)why);
+  return NULL;
+}
+
+// the part of [addr, addr + length) on large pages is dealt with here (zeroed when `zero`); returns where the
+// rest starts and leaves its length in *rest
+static void *past_large(void *addr, size_t length, int zero, size_t *rest) {
+  const uintptr_t a = (uintptr_t)addr, e = a + length;
+  *rest = length;
+  if (a >= large_hi || e <= large_lo) return addr;
+  const uintptr_t end = e < large_hi ? e : large_hi;
+  if (zero) memset(addr, 0, end - a);
+  *rest = e - end;
+  return (void *)end;
+}
+
 // anonymous memory only: a fresh mapping reserves (and commits when accessible), a fixed one inside an
 // earlier reservation recommits zeroed pages or decommits them
 void *porth_mmap(void *addr, size_t length, int prot, int flags, int fd, long long offset) {
@@ -46,11 +126,18 @@ void *porth_mmap(void *addr, size_t length, int prot, int flags, int fd, long lo
   if (fd >= 0) return MAP_FAILED;
   const int accessible = (prot & (PROT_READ | PROT_WRITE)) != 0;
   if (flags & MAP_FIXED) {
-    VirtualFree(addr, length, MEM_DECOMMIT);
+    size_t rest;
+    void *from = past_large(addr, length, 1, &rest);
+    if (!rest) return addr;
+    VirtualFree(from, rest, MEM_DECOMMIT);
     if (!accessible) return addr;
-    return VirtualAlloc(addr, length, MEM_COMMIT, protection(prot)) ? addr : MAP_FAILED;
+    return VirtualAlloc(from, rest, MEM_COMMIT, protection(prot)) ? addr : MAP_FAILED;
   }
   const DWORD type = MEM_RESERVE | (accessible ? MEM_COMMIT : 0);
+  if (addr && !accessible && ((uintptr_t)addr & 0xffffffffull) == 0 && length >= (1ull << 32)) {
+    void *arena = arena_on_large_pages(addr, length);
+    if (arena) return arena;
+  }
   void *got = addr ? VirtualAlloc(addr, length, type, protection(prot)) : NULL;
   // a 4GB-aligned hint is the heap arena, which the collector needs on such a boundary (see ../porth_mem.c)
   if (!got && addr && ((uintptr_t)addr & 0xffffffffull) == 0) {
@@ -70,7 +157,10 @@ int porth_munmap(void *addr, size_t length) {
 
 // the runtime grows its heap by making reserved pages accessible
 int porth_mprotect(void *addr, size_t length, int prot) {
-  if (prot & (PROT_READ | PROT_WRITE)) return VirtualAlloc(addr, length, MEM_COMMIT, protection(prot)) ? 0 : -1;
+  const int accessible = (prot & (PROT_READ | PROT_WRITE)) != 0;
+  addr = past_large(addr, length, !accessible, &length);
+  if (!length) return 0;
+  if (accessible) return VirtualAlloc(addr, length, MEM_COMMIT, protection(prot)) ? 0 : -1;
   return VirtualFree(addr, length, MEM_DECOMMIT) ? 0 : -1;
 }
 
@@ -229,3 +319,32 @@ int getrusage(int who, struct rusage *out) {
   return 0;
 }
 #endif
+
+// the calling thread's CPU time in ms: what a frame cost the page's thread, without the time other programs had its
+// core (PORTH_BENCH's "script cpu", steadier than the wall clock on a shared machine). QueryThreadCycleTime counts
+// the time-stamp counter; its rate is taken from the performance counter once
+double porth_thread_time(void) {
+  static double ms_per_cycle;
+#if defined(__x86_64__) || defined(_M_X64)
+  if (ms_per_cycle == 0) {
+    LARGE_INTEGER f, q0, q1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&q0);
+    const unsigned long long c0 = __builtin_ia32_rdtsc();
+    Sleep(20);
+    QueryPerformanceCounter(&q1);
+    const unsigned long long c1 = __builtin_ia32_rdtsc();
+    ms_per_cycle = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)f.QuadPart / (double)(c1 - c0);
+  }
+  ULONG64 cycles = 0;
+  QueryThreadCycleTime(GetCurrentThread(), &cycles);
+  return (double)cycles * ms_per_cycle;
+#else
+  // elsewhere the kernel's times, in 100 ns units at the scheduler's resolution
+  FILETIME created, exited, kernel, user;
+  if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0;
+  const ULONGLONG k = ((ULONGLONG)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime, u = ((ULONGLONG)user.dwHighDateTime << 32) | user.dwLowDateTime;
+  (void)ms_per_cycle;
+  return (double)(k + u) / 10000.0;
+#endif
+}

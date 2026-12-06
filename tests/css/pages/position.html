@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { margin: 0; font-family: Arial; font-size: 13px; background: #fff; }
+  .rel { position: relative; left: 20px; top: 10px; width: 200px; height: 80px; background: #eef; margin: 10px; }
+  .rel .abs { position: absolute; right: 10px; bottom: 10px; width: 60px; height: 30px; background: #7ab; }
+  .rel .pct { position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; margin: -10px 0 0 -10px; background: #c33; }
+  .inset { position: absolute; inset: 120px auto auto 300px; width: 150px; height: 90px; background: #fea; }
+  .inset2 { position: absolute; inset: 0; margin: auto; width: 100px; height: 60px; background: #9c9; }
+  .fill { position: absolute; left: 10px; top: 240px; width: 260px; height: 140px; background: #eee; }
+  .fill > div { position: absolute; inset: 10px; border: 2px solid #888; }
+  .z { position: absolute; left: 480px; top: 20px; width: 260px; height: 200px; }
+  .z div { position: absolute; width: 120px; height: 90px; opacity: 0.9; }
+  .z .a { left: 0; top: 0; background: #c44; z-index: 3; }
+  .z .b { left: 50px; top: 40px; background: #4c4; z-index: 1; }
+  .z .c { left: 100px; top: 80px; background: #44c; z-index: 2; }
+  .z .d { left: 140px; top: 10px; background: #cc4; }
+  .fixed { position: fixed; right: 0; bottom: 0; width: 160px; height: 40px; background: #333; color: #fff; }
+  .float { width: 360px; margin: 10px; background: #f4f4f4; position: absolute; left: 400px; top: 260px; }
+  .float .l { float: left; width: 80px; height: 60px; background: #e94; margin: 0 8px 4px 0; }
+  .float .r { float: right; width: 60px; height: 40px; background: #49e; margin: 0 0 4px 8px; }
+  .sticky { position: absolute; left: 10px; top: 400px; width: 300px; }
+  .sticky span { position: relative; top: -4px; left: 4px; background: #fcc; }
+  .center { position: absolute; left: 50%; bottom: 60px; width: 200px; margin-left: -100px; height: 30px; background: #a6c; }
+  .auto { position: absolute; top: 480px; left: 10px; background: #8ce; padding: 6px; }
+</style>
+</head>
+<body>
+  <div class="rel"><div class="abs"></div><div class="pct"></div></div>
+  <div class="inset"></div>
+  <div class="inset2"></div>
+  <div class="fill"><div></div></div>
+  <div class="z"><div class="a"></div><div class="b"></div><div class="c"></div><div class="d"></div></div>
+  <div class="float"><div class="l"></div><div class="r"></div>Floats: text wraps around the left float and the right float, line after line, until it clears both of them below.</div>
+  <div class="sticky">inline <span>relative span</span> after</div>
+  <div class="center"></div>
+  <div class="auto">shrink to fit width</div>
+  <div class="fixed">fixed corner</div>
+</body>
+</html>

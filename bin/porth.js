@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { buildSync, transformSync } from 'esbuild';
+import { fetchStylesheet } from './remote-sheets.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cache = path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache'), 'porth');
@@ -50,6 +51,7 @@ const usage = () => {
   --target <t>   macos, linux, windows, ios, or a zig triple (default: this machine)
   --release      optimize for speed (slower build)
   --debug        name the function in runtime error messages, keep symbols
+  --symbols      keep symbols only: the code a profile samples is a plain build's (--debug changes it)
   --porffor=<flag>  pass a flag to the porffor compiler (repeatable), like --porffor=--no-ic
   --no-gc        never collect garbage (memory only grows): to tell a collector fault from a program's
   --full-gc      only full collections, no minor ones
@@ -80,7 +82,8 @@ for (let i = 0; i < argv.length; i++) {
   const arg = argv[i];
   if (arg === '--') { programArgs = argv.slice(i + 1); break; }
   if (arg === '--release') options.release = true;
-  else if (arg === '--debug') options.debug = true;
+  else if (arg === '--debug') options.debug = options.symbols = true;
+  else if (arg === '--symbols') options.symbols = true;
   else if (arg === '--no-gc') options.noGc = true;
   else if (arg.startsWith('--porffor=')) options.porffor.push(arg.slice(10));
   else if (arg === '--full-gc') options.fullGc = true;
@@ -109,6 +112,62 @@ if (!entry) die('no entry file given');
 if (!fs.existsSync(entry)) die(`cannot find ${entry}`);
 entry = fs.realpathSync(entry);
 
+// an index.html entry: its scripts are the program, in order, and what its markup gives a page (a title, the head's
+// stylesheets, the body's elements) is set by a module that runs before them. The scripts' own imports resolve from
+// where they are, as a bundler resolves them
+const readPage = file => {
+  const html = fs.readFileSync(file, 'utf8').replace(/<!--[\s\S]*?-->/g, ''), dir = path.dirname(file);
+  const attribute = (attrs, name) => new RegExp(`\\b${name}\\s*=\\s*(["'])([^"']*)\\1`, 'i').exec(attrs)?.[2] ?? null;
+  const local = ref => path.resolve(dir, ref.replace(/^\//, '').replace(/[?#].*$/, ''));
+  const scripts = [];
+  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const src = attribute(m[1], 'src'), type = attribute(m[1], 'type');
+    if (type && !/module|javascript|text\/babel/i.test(type)) continue;
+    if (src) {
+      if (!/^[a-z]+:/i.test(src) && fs.existsSync(local(src))) scripts.push({ file: local(src) });
+    } else if (m[2].trim() !== '') scripts.push({ inline: m[2] });
+  }
+  const head = /<head\b[^>]*>([\s\S]*?)<\/head\s*>/i.exec(html)?.[1] ?? '';
+  const sheets = [];
+  for (const m of head.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>|<link\b([^>]*)>/gi)) {
+    if (m[1] !== undefined) sheets.push({ css: m[1], from: file });
+    else if (/\brel\s*=\s*["']?stylesheet/i.test(m[2])) {
+      const href = attribute(m[2], 'href');
+      if (href && /^(https?:)?\/\//i.test(href)) sheets.push({ remote: href });
+      else if (href && !/^[a-z]+:/i.test(href) && fs.existsSync(local(href))) sheets.push({ css: fs.readFileSync(local(href), 'utf8'), from: local(href) });
+    }
+  }
+  const body = /<body\b([^>]*)>([\s\S]*?)(?:<\/body\s*>|$)/i.exec(html);
+  const bodyAttributes = {};
+  for (const m of (body?.[1] ?? '').matchAll(/([\w-]+)\s*=\s*(["'])([^"']*)\2/g)) bodyAttributes[m[1]] = m[3];
+  return {
+    file,
+    title: /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(head)?.[1].trim() ?? null,
+    sheets,
+    body: (body?.[2] ?? '').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ''),
+    bodyAttributes,
+    scripts,
+  };
+};
+const page = /\.html?$/i.test(entry) ? readPage(entry) : null;
+// the stylesheets it links from elsewhere (a web font's, as fonts.googleapis.com's), fetched with their files into the
+// cache: the build has them as its own. Without a network the page's text falls back to the fonts installed
+for (const sheet of page?.sheets ?? []) {
+  if (!sheet.remote) continue;
+  try {
+    Object.assign(sheet, await fetchStylesheet(sheet.remote, path.join(cache, 'remote')));
+  } catch (err) {
+    console.warn(`porth: ${sheet.remote} not fetched (${err.message}): its fonts fall back to the ones installed`);
+    Object.assign(sheet, { css: '', from: entry });
+  }
+}
+const pageFile = entry;
+if (page) {
+  if (page.scripts.length === 0) die(`${entry} names no script to run`);
+  // the first script's file stands for the entry where one is needed (where packages resolve from, where it runs)
+  entry = page.scripts.find(x => x.file)?.file ?? entry;
+}
+
 const triples = { macos: `${hostArch}-macos`, linux: 'x86_64-linux-gnu', windows: 'x86_64-windows-gnu', ios: 'aarch64-ios.15.0' };
 const triple = triples[options.target] ?? options.target;
 const targetOs = [ 'macos', 'linux', 'windows', 'ios' ].find(x => triple.includes(x)) ?? die(`unsupported target '${options.target}'`);
@@ -125,9 +184,10 @@ if (options.webgpu && !dawnAvailable) die(`no WebGPU for ${dawnTarget} yet`);
 const xrAvailable = targetOs === 'macos' || targetOs === 'windows';
 if (options.xr && !xrAvailable) die(`no WebXR for ${targetOs} yet`);
 
-const name = options.name ?? path.basename(entry).replace(/\.[^.]+$/, '');
+// a page is named after its directory: index.html says nothing
+const name = options.name ?? (page ? path.basename(path.dirname(pageFile)) : path.basename(entry).replace(/\.[^.]+$/, ''));
 const outDir = path.resolve(options.out ?? path.join('dist', options.target));
-const work = path.join(cache, 'build', crypto.createHash('sha1').update(`${entry}\0${triple}`).digest('hex').slice(0, 16));
+const work = path.join(cache, 'build', crypto.createHash('sha1').update(`${pageFile}\0${triple}`).digest('hex').slice(0, 16));
 
 const step = (label, fn) => {
   const start = performance.now();
@@ -140,11 +200,55 @@ const step = (label, fn) => {
 // imports made modules, import.meta.env filled in. One output module per source module, so porffor emits one
 // C unit each: units compile in parallel, and only changed ones again.
 
-const assetExtensions = [ 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'glb', 'gltf', 'bin', 'ktx2', 'mp3', 'ogg', 'wav', 'woff', 'woff2', 'ttf' ];
+const assetExtensions = [ 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'glb', 'gltf', 'bin', 'ktx2', 'mp3', 'ogg', 'wav', 'woff', 'woff2', 'ttf', 'wasm' ];
 const scriptLoaders = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.json': 'json' };
 const importedAssets = path.join(work, 'assets');
 // esbuild names the graph's files relative to this: '/', or the entry's drive on Windows
 const fsRoot = path.parse(entry).root;
+
+// a graph file's path on disk
+const onDisk = file => path.resolve(fsRoot, file.replace(/[?#].*$/, ''));
+
+// a file served from the page's root, as a bundler's asset url: copied in, named after it and a hash of its bytes
+const emitAsset = file => {
+  const bytes = fs.readFileSync(file), ext = path.extname(file);
+  const name = `${path.basename(file, ext)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${ext}`;
+  fs.mkdirSync(importedAssets, { recursive: true });
+  fs.writeFileSync(path.join(importedAssets, name), bytes);
+  return `/assets/${name}`;
+};
+
+// a stylesheet's url()s of files beside it, served from the page's root like imported assets
+const rootUrls = (css, from) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (whole, quote, ref) => {
+  if (/^(data:|[a-z]+:|#|\/)/i.test(ref)) return whole;
+  const asset = path.resolve(path.dirname(from), ref.replace(/[?#].*$/, ''));
+  return fs.existsSync(asset) ? `url("${emitAsset(asset)}")` : whole;
+});
+
+// a stylesheet as a <style> in the page's head, as a bundler's dev server makes it, which the overlay
+// (runtime/overlay.js) lays the page out with
+const styleCode = css => `{ const style = document.createElement('style'); style.textContent = ${JSON.stringify(css)}; document.head.appendChild(style); }\n`;
+
+// the markup's event handler attributes (<img onload="this.classList.add('in')">), compiled here as functions, since
+// a program cannot compile code at run time: each set on its element, as a browser sets it from the attribute
+const handlerCode = markup => {
+  const decode = text => text.replace(/&(quot|apos|amp|lt|gt|#39|#34);/g, (_, name) => ({ quot: '"', apos: "'", amp: '&', lt: '<', gt: '>', '#39': "'", '#34': '"' })[name]);
+  const byName = new Map();
+  for (const [ tag ] of markup.matchAll(/<[a-zA-Z][\w-]*\b(?:[^>"']|"[^"]*"|'[^']*')*>/g)) {
+    for (const m of tag.matchAll(/\s(on[a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+      const name = m[1].toLowerCase();
+      if (!byName.has(name)) byName.set(name, []);
+      byName.get(name).push(decode(m[2] ?? m[3]));
+    }
+  }
+  let code = '';
+  for (const [ name, bodies ] of byName) {
+    code += `{ const found = document.body.querySelectorAll('[${name}]');\n`;
+    bodies.forEach((body, i) => { code += `  if (found[${i}]) found[${i}].${name} = function (event) {\n${body}\n};\n`; });
+    code += '}\n';
+  }
+  return code;
+};
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
 const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'ReadableStreamDefaultReader', 'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream', 'WebAssembly', 'navigator' ];
@@ -165,8 +269,31 @@ const prepare = () => {
     ...Object.fromEntries(browserGlobals.flatMap(x => [ [ x, `__porth_${x}` ], [ `globalThis.${x}`, `globalThis.__porth_${x}` ], [ `window.${x}`, `globalThis.__porth_${x}` ] ])),
   };
 
+  const workersMark = '/* porth: workers */';
   // library settings a native build needs, in a module of their own: imports run before any statement beside them
   let start = `import ${JSON.stringify(entry)};\n`;
+  if (page) {
+    // what the markup gave the page, then its scripts in order: an inline one is a module beside the build
+    const prelude = path.join(work, 'page.js');
+    let code = page.title !== null ? `document.title = ${JSON.stringify(page.title)};\n` : '';
+    for (const sheet of page.sheets) code += styleCode(rootUrls(sheet.css, sheet.from));
+    for (const [ key, value ] of Object.entries(page.bodyAttributes)) code += `document.body.setAttribute(${JSON.stringify(key)}, ${JSON.stringify(value)});\n`;
+    if (page.body.trim() !== '') code += `document.body.innerHTML = ${JSON.stringify(page.body)};\n`;
+    code += handlerCode(page.body);
+    fs.mkdirSync(work, { recursive: true });
+    fs.writeFileSync(prelude, code);
+    start = `import ${JSON.stringify(prelude)};\n`;
+    page.scripts.forEach((script, i) => {
+      let file = script.file;
+      if (!file) {
+        file = path.join(work, `page-script-${i}.js`);
+        fs.writeFileSync(file, script.inline);
+      }
+      start += `import ${JSON.stringify(file)};\n`;
+    });
+  }
+  // where the workers' module goes (see below), after the libraries' settings and before the page's first import
+  start = `${workersMark}\n${start}`;
   const nodePaths = [];
   try {
     // pixi: its no-eval build, main-thread image decoding, and functions for uniform parsers given as code
@@ -180,58 +307,132 @@ const prepare = () => {
   } catch {}
 
   // a bundle that is never written: esbuild's resolution of every import in the graph is what's wanted
+  const resolveGraph = from => buildSync({
+    ...from,
+    absWorkingDir: fsRoot,
+    nodePaths,
+    bundle: true,
+    write: false,
+    metafile: true,
+    outdir: path.join(fsRoot, 'out'),
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2022',
+    jsx: 'automatic',
+    external: [ 'node:*' ],
+    loader: { ...Object.fromEntries(assetExtensions.map(x => [ `.${x}`, 'file' ])), '.css': 'empty' },
+    define,
+    logLevel: 'warning',
+  }).metafile.inputs;
   let graph;
   try {
-    graph = buildSync({
-      // resolved as if it sat beside the entry
-      stdin: { contents: start, resolveDir: path.dirname(entry), loader: 'js' },
-      absWorkingDir: fsRoot,
-      nodePaths,
-      bundle: true,
-      write: false,
-      metafile: true,
-      outdir: path.join(fsRoot, 'out'),
-      format: 'esm',
-      platform: 'browser',
-      target: 'es2022',
-      jsx: 'automatic',
-      external: [ 'node:*' ],
-      loader: { ...Object.fromEntries(assetExtensions.map(x => [ `.${x}`, 'file' ])), '.css': 'empty' },
-      define,
-      logLevel: 'warning',
-    }).metafile.inputs;
+    // resolved as if it sat beside the entry
+    graph = resolveGraph({ stdin: { contents: start, resolveDir: path.dirname(entry), loader: 'js' } });
   } catch {
     die('could not resolve the program\'s imports');
   }
 
   // CommonJS by what the file says, not by its package: a file that only imports, in a package whose "type" is
-  // "commonjs" (what `npm init` writes), is called cjs by esbuild, and is a module all the same
-  const commonJs = file => graph[file]?.format === 'cjs' && !graph[file].imports.some(x => x.kind === 'import-statement');
+  // "commonjs" (what `npm init` writes), is called cjs by esbuild, and is a module all the same. A define's value
+  // shows as an import of `<define:...>` in every file, CommonJS or not, and a file naming require as a value (a
+  // UMD wrapper's `typeof require`) imports esbuild's `<runtime>`: those are no import the file makes
+  const commonJs = file => graph[file]?.format === 'cjs' && !graph[file].imports.some(x => x.kind === 'import-statement' && !x.path.startsWith('<define:') && x.path !== '<runtime>');
   // a file on another drive than the entry's keeps its drive's name, as a directory
   const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '').replace(/^([A-Za-z]):/, '$1') + (commonJs(file) ? '.cjs' : '.mjs'));
   // a string literal's text, its escapes read
   const unescape = text => text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]+)\}|([^]))/g, (_, x, u, point, other) =>
     other === undefined ? String.fromCodePoint(parseInt(x ?? u ?? point, 16)) : { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }[other] ?? other);
+
+  // workers, named the way bundlers find them: new Worker(new URL('./x.js', import.meta.url)). esbuild follows no
+  // such URL, so each script is resolved here and its own imports joined to the graph, until no new one turns up.
+  // runtime/web.js runs each on the main thread
+  const workerUrl = /new\s+Worker\s*\(\s*new\s+URL\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n])*)\1\s*,\s*import\.meta\.url\s*\)/g;
+  const workerScript = (from, text) => {
+    const script = path.resolve(path.dirname(from), unescape(text));
+    if (!fs.existsSync(script)) die(`cannot find the worker ${script}, started in ${from}`);
+    return script;
+  };
+  // the scripts' text, read once for the scan and the transform after it
+  const workers = new Set(), scanned = new Set(), texts = new Map();
+  for (let found = [ null ]; found.length > 0;) {
+    found = [];
+    for (const file in graph) {
+      if (scanned.has(file) || file[0] === '<' || !(path.extname(file.replace(/[?#].*$/, '')).toLowerCase() in scriptLoaders)) continue;
+      scanned.add(file);
+      const source = onDisk(file), text = fs.readFileSync(source, 'utf8');
+      texts.set(source, text);
+      if (!text.includes('import.meta.url')) continue;
+      for (const match of text.matchAll(workerUrl)) {
+        const script = workerScript(source, match[2]);
+        if (!workers.has(script)) found.push(script);
+        workers.add(script);
+      }
+    }
+    if (found.length === 0) break;
+    let more;
+    try {
+      more = resolveGraph({ entryPoints: found });
+    } catch {
+      die('could not resolve the imports of the program\'s workers');
+    }
+    for (const file in more) graph[file] ??= more[file];
+  }
+  // a worker's script, compiled as a function of its global scope: its imports stay at the top, the rest runs
+  // each time a Worker starts it, with its own `self` and what a worker calls by bare name
+  const workerModule = script => path.join(out, path.relative(fsRoot, script) + '.worker.mjs');
+  // each one's function named after its file, for what PORTH_DEBUG says of it, and unique: a worker's process finds its
+  // script by that name (two worker.ts in different folders)
+  const workerNames = new Map(), takenNames = new Set();
+  for (const script of workers) {
+    const base = `porth_worker_${path.basename(script).replace(/\.[^.]+$/, '').replace(/\W/g, '_')}`;
+    let name = base;
+    for (let n = 2; takenNames.has(name); n++) name = `${base}_${n}`;
+    takenNames.add(name);
+    workerNames.set(script, name);
+  }
+  const asWorker = (code, script) => {
+    const imports = [];
+    const body = code
+      .replace(/^import\b(?![.(])[^]*?;[ \t]*$/gm, statement => {
+        imports.push(statement);
+        return '';
+      })
+      .replace(/^export\s+(?=(?:async\s+)?(?:function|class|const|let|var)\b)/gm, '')
+      .replace(/^export\s*\{[^}]*\}\s*;?[ \t]*$/gm, '');
+    const left = body.match(/^(?:import\b(?![.(])|export\b).*$/m);
+    if (left) die(`the worker ${script} has an import or export porth cannot move out of its body: ${left[0].slice(0, 80)}`);
+    const name = workerNames.get(script);
+    return `${imports.join('\n')}\nexport default function ${name}(self, postMessage, addEventListener, removeEventListener, close) {\n${body}\n}\n`;
+  };
+
   for (const file in graph) {
     // esbuild's own helper modules (<define:...>) have nothing on disk
     if (file !== '<stdin>' && (file[0] === '<' || /^[a-z-]{2,}:/.test(file))) continue;
-    const source = path.resolve(fsRoot, file.replace(/[?#].*$/, '')), extension = path.extname(source).toLowerCase();
+    const source = onDisk(file), extension = path.extname(source).toLowerCase();
     let code;
     if (file === '<stdin>') {
       code = start;
+      // every worker's script, in a module the page's imports come after: in a worker's process (runtime/workers.js)
+      // it runs that worker and ends the process before the page's modules would run
+      if (workers.size > 0) {
+        const boot = path.join(out, 'porth-workers.mjs');
+        const scripts = [ ...workers ];
+        fs.mkdirSync(out, { recursive: true });
+        const imports = scripts.map((script, i) => `import __porth_worker_${i} from ${JSON.stringify(workerModule(script))};\n`).join('');
+        const run = `import { workerChild } from ${JSON.stringify(path.join(root, 'runtime/workers.js'))};\n`;
+        fs.writeFileSync(boot, `${imports}${run}workerChild([ ${scripts.map((_, i) => `__porth_worker_${i}`).join(', ')} ]);\n`);
+        code = code.replace(workersMark, `import ${JSON.stringify(boot)};`);
+      }
     } else if (assetExtensions.includes(extension.slice(1))) {
-      // served from the page's root, like a bundler's asset url
-      const bytes = fs.readFileSync(source);
-      const name = `${path.basename(source, extension)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${extension}`;
-      fs.mkdirSync(importedAssets, { recursive: true });
-      fs.writeFileSync(path.join(importedAssets, name), bytes);
-      code = `export default ${JSON.stringify(`/assets/${name}`)};\n`;
+      code = `export default ${JSON.stringify(emitAsset(source))};\n`;
     } else if (extension === '.css') {
-      code = file.includes('?raw') ? `export default ${JSON.stringify(fs.readFileSync(source, 'utf8'))};\n` : '';
+      const css = fs.readFileSync(source, 'utf8');
+      if (file.includes('?raw')) code = `export default ${JSON.stringify(css)};\n`;
+      else code = styleCode(rootUrls(css, source));
     } else {
       const loader = scriptLoaders[extension] ?? 'js';
       try {
-        code = transformSync(fs.readFileSync(source, 'utf8'), {
+        code = transformSync(texts.get(source) ?? fs.readFileSync(source, 'utf8'), {
           loader, sourcefile: source, target: 'es2022', jsx: 'automatic', define, logLevel: 'warning',
           ...(loader === 'json' ? { format: 'esm' } : {}),
         }).code;
@@ -250,6 +451,20 @@ const prepare = () => {
         const target = targets.get(unescape(text));
         return target === undefined ? whole : before + target;
       });
+    }
+    // a worker is started from its compiled-in script, not a URL
+    if (code && code.includes('import.meta.url')) {
+      const scripts = [];
+      code = code.replace(workerUrl, (whole, quote, text) => {
+        scripts.push(`import __porth_worker_${scripts.length} from ${JSON.stringify(workerModule(workerScript(source, text)))};`);
+        return `new Worker(__porth_worker_${scripts.length - 1}`;
+      });
+      if (scripts.length > 0) code = `${scripts.join('\n')}\n${code}`;
+    }
+    if (workers.has(source)) {
+      const to = workerModule(source);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to, asWorker(code, source));
     }
     // the interpreter is linked only into programs that name WebAssembly
     if (options.wasm === undefined && code && code.includes('__porth_WebAssembly')) options.wasm = true;
@@ -280,13 +495,17 @@ const emitUnits = script => {
   const webgpu = options.webgpu ? `import ${JSON.stringify(path.join(root, 'runtime/webgpu.js'))};\n` : '';
   const webtransport = options.webtransport ? `import ${JSON.stringify(path.join(root, 'runtime/webtransport.js'))};\n` : '';
   const xr = options.xr ? `import ${JSON.stringify(path.join(root, 'runtime/xr.js'))};\n` : '';
-  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${webgpu}${webtransport}${xr}import ${JSON.stringify(script)};\n`);
+  const compiledWasm = aot ? `import ${JSON.stringify(aot.glue)};\n` : '';
+  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${compiledWasm}${webgpu}${webtransport}${xr}import ${JSON.stringify(script)};\n`);
 
-  // emitted aside: only what changed replaces the last build's units
+  // emitted aside: only what changed replaces the last build's units. The static data's layout is kept from build to
+  // build (--layout): data that did not change keeps its address, and units nobody edited keep their text, so zig
+  // compiles only what an edit touched
   const units = path.join(work, 'units'), fresh = path.join(work, 'units.new');
   fs.rmSync(fresh, { recursive: true, force: true });
   const porf = spawnSync(process.execPath, [
-    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', fresh + '/', '--quiet', ...(options.debug ? [ '-d' ] : []), ...(options.noGc ? [ '--no-gc' ] : []), ...options.porffor,
+    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', fresh + '/', '--quiet', `--layout=${path.join(work, 'layout.json')}`,
+    ...(options.debug ? [ '-d' ] : []), ...(options.noGc ? [ '--no-gc' ] : []), ...options.porffor,
   ], { stdio: 'inherit', cwd: path.dirname(entry) });
   if (porf.status === 9) die(`node ${process.version} lacks --experimental-import-text, which porffor needs: use a newer node`);
   if (porf.status !== 0) die('porffor could not compile the program');
@@ -393,6 +612,346 @@ const fetchOpenxr = () => {
   return dir;
 };
 
+// --- WebAssembly ahead of time: wasm2c (wabt) turns each module the program can load (the assets', and what it
+// imports as a URL) into C built into the executable, and runtime/wasm-aot.js runs that when the page instantiates
+// those bytes: compiled code, its memory an ArrayBuffer the page reads in place. Any other module stays interpreted
+// (wasmz, runtime/wasm.js). PORTH_WASM_AOT=0 compiles none
+
+const wabtRelease = '1.0.42';
+const wabtHosts = new Set([ 'windows-x64', 'linux-x64', 'linux-arm64', 'macos-arm64' ]);
+const wasm2cIn = wabt => path.join(wabt, 'bin', hostOs === 'windows' ? 'wasm2c.exe' : 'wasm2c');
+
+const fetchWabt = () => {
+  const asset = `${hostOs}-${process.arch}`;
+  if (!wabtHosts.has(asset)) return null;
+  const dir = path.join(cache, `wabt-${wabtRelease}-${asset}`);
+  if (fs.existsSync(wasm2cIn(dir))) return dir;
+  const url = `https://github.com/WebAssembly/wabt/releases/download/${wabtRelease}/wabt-${wabtRelease}-${asset}.tar.gz`;
+  const temp = `${dir}.part`;
+  fs.rmSync(temp, { recursive: true, force: true });
+  fs.mkdirSync(temp, { recursive: true });
+  const archive = path.join(temp, 'wabt.tar.gz');
+  const ran = (tool, ...args) => spawnSync(tool, args, { stdio: 'inherit' }).status === 0;
+  const got = ran('curl', '-fsSL', url, '-o', archive) && ran(tar, '-xf', archive, '-C', temp, '--strip-components', '1');
+  fs.rmSync(archive, { force: true });
+  if (!got) {
+    fs.rmSync(temp, { recursive: true, force: true });
+    console.error(`porth: could not download wabt from ${url}: WebAssembly stays interpreted`);
+    return null;
+  }
+  fs.renameSync(temp, dir);
+  return dir;
+};
+
+// the key a module is found by at run time, from its bytes (runtime/wasm-aot.js computes the same in C)
+const wasmKey = bytes => {
+  let a = 0x811c9dc5, b = (0x01000193 ^ bytes.length) >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    a = Math.imul(a ^ bytes[i], 0x01000193);
+    b = (Math.imul(b ^ bytes[i], 0x5bd1e995) ^ (b >>> 15)) >>> 0;
+  }
+  return (a >>> 0).toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+};
+
+// the .wasm files the program can load: its assets' and what it imports as a URL
+const wasmFiles = () => {
+  const found = new Set();
+  const walk = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && !entry.name.startsWith('.')) walk(file);
+      } else if (entry.name.toLowerCase().endsWith('.wasm')) found.add(file);
+    }
+  };
+  if (options.assets && fs.existsSync(options.assets)) walk(path.resolve(options.assets));
+  if (fs.existsSync(importedAssets)) walk(importedAssets);
+  return [ ...found ];
+};
+
+// what wasm2c's header says a module imports and exports: each declaration follows a comment naming it
+const kindOf = type => type === 'wasm_rt_memory_t' ? 'memory' : type.endsWith('table_t') ? 'table' : 'global';
+const readWasmHeader = (text, module) => {
+  const lines = text.split('\n').map(line => line.trim());
+  const imports = [], exports = [];
+  let instantiate = null;
+  const types = /^(void|u32|u64|f32|f64)$/;
+  // an imported memory or global is declared once with the context it is asked of, before the instance's struct
+  const contexts = new Map();
+  for (const line of lines) {
+    const declared = line.match(/^extern \w+\* (w2c_\w+)\(struct (w2c_\w+)\*\);$/);
+    if (declared) contexts.set(declared[1], declared[2]);
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const given = line.match(/^void (wasm2c_\w+_instantiate)\((\w+)\*((?:, struct w2c_\w+\*)*)\);$/);
+    if (given) instantiate = { name: given[1], modules: [ ...given[3].matchAll(/struct (w2c_\w+)\*/g) ].map(x => x[1]) };
+    const imported = line.match(/^\/\* import: '((?:[^'\\]|\\.)*)' '((?:[^'\\]|\\.)*)' \*\/$/);
+    const exported = line.match(/^\/\* export: '((?:[^'\\]|\\.)*)' \*\/$/);
+    if (!imported && !exported) continue;
+    const next = lines[i + 1] ?? '';
+    if (imported) {
+      const [ , moduleName, fieldName ] = imported;
+      const fn = next.match(/^(\w+) (w2c_\w+)\(struct (w2c_\w+)\*((?:, \w+)*)\);$/);
+      const field = next.match(/^(wasm_rt_memory_t|wasm_rt_funcref_table_t|wasm_rt_externref_table_t|u32|u64|f32|f64) \*(w2c_\w+);$/);
+      if (fn) {
+        const params = fn[4] ? fn[4].slice(2).split(', ') : [];
+        if (!types.test(fn[1]) || params.some(x => !types.test(x) || x === 'void')) return { unsupported: `the import ${moduleName}.${fieldName} takes or gives a ${[ fn[1], ...params ].find(x => !types.test(x))}` };
+        imports.push({ module: moduleName, name: fieldName, kind: 'function', c: fn[2], context: fn[3], result: fn[1], params });
+      } else if (field) {
+        const kind = kindOf(field[1]);
+        if (kind === 'table') return { unsupported: `the import ${moduleName}.${fieldName} is a table` };
+        imports.push({ module: moduleName, name: fieldName, kind, c: field[2], type: field[1], context: contexts.get(field[2]) ?? 'w2c_env' });
+      } else return { unsupported: `wasm2c declared the import ${moduleName}.${fieldName} in a way porth does not read` };
+      continue;
+    }
+    const name = exported[1];
+    const fn = next.match(/^(\w+) (w2c_\w+)\(w2c_\w+\*((?:, \w+)*)\);$/);
+    const ref = next.match(/^(wasm_rt_memory_t|wasm_rt_funcref_table_t|wasm_rt_externref_table_t|u32|u64|f32|f64)\* (w2c_\w+)\(w2c_\w+\* instance\);$/);
+    if (ref) {
+      exports.push({ name, kind: kindOf(ref[1]), c: ref[2], type: ref[1] });
+    } else if (fn) {
+      const params = fn[3] ? fn[3].slice(2).split(', ') : [];
+      // a function with another type (v128, a reference) is not exported to the page
+      if (types.test(fn[1]) && params.every(x => types.test(x) && x !== 'void')) exports.push({ name, kind: 'function', c: fn[2], result: fn[1], params });
+    }
+  }
+  if (!instantiate) return { unsupported: 'wasm2c named no instantiate function' };
+  return { module, imports, exports, instantiate };
+};
+
+// what a value of a C type is as a double, and back
+const toDouble = (type, value) => type === 'u32' ? `(f64)(int32_t)${value}` : type === 'u64' ? `(f64)(int64_t)${value}` : `(f64)${value}`;
+const fromDouble = (type, value) => type === 'u32' ? `(u32)(int32_t)(int64_t)${value}` : type === 'u64' ? `(u64)(int64_t)${value}` : `(${type})${value}`;
+
+const compileWasm = () => {
+  if (process.env.PORTH_WASM_AOT === '0') return null;
+  const files = wasmFiles();
+  if (files.length === 0) return null;
+  const wabt = fetchWabt();
+  if (!wabt) return null;
+  const dir = path.join(work, 'aot');
+  fs.mkdirSync(dir, { recursive: true });
+  const wasm2c = wasm2cIn(wabt);
+  const modules = [], seen = new Set(), keep = new Set([ 'porth_aot.c', 'files.txt' ]);
+  for (const file of files) {
+    const bytes = fs.readFileSync(file);
+    const key = wasmKey(bytes);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = `m${key}`;
+    // big modules in several C files, which zig compiles side by side
+    const outputs = Math.max(1, Math.min(16, Math.ceil(bytes.length / (256 * 1024))));
+    const header = path.join(dir, `${name}.h`);
+    const sources = outputs === 1 ? [ `${name}.c` ] : Array.from({ length: outputs }, (_, i) => `${name}_${i}.c`);
+    if (!fs.existsSync(header) || sources.some(x => !fs.existsSync(path.join(dir, x)))) {
+      const made = spawnSync(wasm2c, [ file, '-n', name, '-o', path.join(dir, `${name}.c`), ...(outputs > 1 ? [ `--num-outputs=${outputs}` ] : []) ], { encoding: 'utf8' });
+      if (made.status !== 0) {
+        console.error(`porth: wasm2c could not compile ${path.relative(process.cwd(), file)}, which stays interpreted: ${(made.stderr || made.error?.message || '').trim().split('\n')[0]}`);
+        continue;
+      }
+    }
+    const read = readWasmHeader(fs.readFileSync(header, 'utf8'), name);
+    if (read.unsupported) {
+      console.error(`porth: ${path.relative(process.cwd(), file)} stays interpreted: ${read.unsupported}`);
+      continue;
+    }
+    for (const source of sources) keep.add(source);
+    keep.add(`${name}.h`);
+    modules.push({ ...read, key, file, sources });
+  }
+  // what a module that is gone left behind
+  for (const entry of fs.readdirSync(dir)) if (!keep.has(entry)) fs.rmSync(path.join(dir, entry), { force: true });
+  if (modules.length === 0) return null;
+
+  // an import function is named for its module and field alone, so modules importing the same one share it: one
+  // definition, the instance it is called for telling them apart. Two that want it with different types cannot share
+  const importFns = new Map();
+  for (const module of [ ...modules ]) {
+    const clash = module.imports.find(x => x.kind === 'function' && importFns.has(x.c) && importFns.get(x.c).signature !== [ x.result, ...x.params ].join());
+    if (clash) {
+      console.error(`porth: ${path.relative(process.cwd(), module.file)} stays interpreted: its import ${clash.module}.${clash.name} has another type than another module's`);
+      modules.splice(modules.indexOf(module), 1);
+      continue;
+    }
+    for (const x of module.imports) if (x.kind !== 'function' || !importFns.has(x.c)) importFns.set(x.c, { ...x, signature: x.kind === 'function' ? [ x.result, ...x.params ].join() : x.kind, id: importFns.size });
+  }
+  const contexts = new Set();
+  for (const x of importFns.values()) if (x.context) contexts.add(x.context);
+  for (const module of modules) for (const context of module.instantiate.modules) contexts.add(context);
+
+  const c = [];
+  c.push('// generated by bin/porth.js: the WebAssembly modules compiled in (wasm2c), and what runtime/wasm-aot.js calls them by');
+  c.push('#include <stdlib.h>', '#include <string.h>', '#include "wasm-rt.h"', '#include "wasm-rt-exceptions.h"', '#include "wasm-rt-impl.h"');
+  for (const module of modules) c.push(`#include "${module.module}.h"`);
+  c.push('');
+  c.push('// the page\'s side, set by runtime/wasm-aot.js: an import called, a memory\'s bytes (an ArrayBuffer of its own) made or grown');
+  c.push('f64 (*porth_aot_import_hook)(void *instance, int import, int argc);');
+  c.push('void *(*porth_aot_import_ref_hook)(void *instance, int import);');
+  c.push('uint8_t *(*porth_aot_memory_hook)(wasm_rt_memory_t *memory, uint64_t bytes);');
+  c.push('void (*porth_aot_memory_free_hook)(wasm_rt_memory_t *memory);');
+  c.push('f64 porth_aot_args[64];');
+  c.push('// set by the page when an import threw: the module is left by a trap, and the page throws what was thrown');
+  c.push('int porth_aot_threw;');
+  c.push('');
+  c.push('// each import module\'s context is the instance: what an import is called for');
+  for (const context of contexts) c.push(`struct ${context} { int unused; };`);
+  c.push('');
+  c.push('void wasm_rt_allocate_memory(wasm_rt_memory_t *memory, uint64_t initial_pages, uint64_t max_pages, bool is64, uint32_t page_size) {');
+  c.push('  memory->page_size = page_size;');
+  c.push('  memory->pages = initial_pages;');
+  c.push('  memory->max_pages = max_pages;');
+  c.push('  memory->is64 = is64;');
+  c.push('  memory->size = initial_pages * page_size;');
+  c.push('  memory->data = porth_aot_memory_hook(memory, memory->size);');
+  c.push('  memory->data_end = memory->data + memory->size;');
+  c.push('}');
+  c.push('uint64_t wasm_rt_grow_memory(wasm_rt_memory_t *memory, uint64_t delta) {');
+  c.push('  const uint64_t old = memory->pages, pages = old + delta;');
+  c.push('  if (delta == 0) return old;');
+  c.push('  if (pages < old || pages > memory->max_pages || pages > (memory->is64 ? (1ull << 48) : 65536ull)) return (uint64_t)-1;');
+  c.push('  uint8_t *data = porth_aot_memory_hook(memory, pages * memory->page_size);');
+  c.push('  if (!data) return (uint64_t)-1;');
+  c.push('  memory->pages = pages;');
+  c.push('  memory->size = pages * memory->page_size;');
+  c.push('  memory->data = data;');
+  c.push('  memory->data_end = data + memory->size;');
+  c.push('  return old;');
+  c.push('}');
+  c.push('void wasm_rt_free_memory(wasm_rt_memory_t *memory) { porth_aot_memory_free_hook(memory); }');
+  c.push('bool wasm_rt_memory_is_default32(const wasm_rt_memory_t *memory) { return !memory->is64 && memory->page_size == WASM_DEFAULT_PAGE_SIZE; }');
+  c.push('');
+  c.push('// the imports');
+  for (const x of importFns.values()) {
+    if (x.kind === 'function') {
+      const params = x.params.map((type, i) => `${type} a${i}`);
+      c.push(`${x.result} ${x.c}(struct ${x.context} *instance${params.map(p => `, ${p}`).join('')}) {`);
+      x.params.forEach((type, i) => c.push(`  porth_aot_args[${i}] = ${toDouble(type, `a${i}`)};`));
+      c.push(`  const f64 result = porth_aot_import_hook(instance, ${x.id}, ${x.params.length});`);
+      c.push('  if (porth_aot_threw) wasm_rt_trap(WASM_RT_TRAP_UNREACHABLE);');
+      if (x.result !== 'void') c.push(`  return ${fromDouble(x.result, 'result')};`);
+      c.push('}');
+    } else {
+      c.push(`${x.type} *${x.c}(struct ${x.context} *instance) { return (${x.type} *)porth_aot_import_ref_hook(instance, ${x.id}); }`);
+    }
+  }
+  c.push('');
+  c.push('// a trap jumps back here: the page throws it');
+  c.push('#if defined(_WIN32)');
+  c.push('#define PORTH_AOT_TRY() (WASM_RT_SAVE_STACK_DEPTH(), wasm_rt_set_unwind_target(&g_wasm_rt_jmp_buf), g_wasm_rt_jmp_buf.initialized = true, _setjmp(g_wasm_rt_jmp_buf.buffer, NULL))');
+  c.push('#else');
+  c.push('#define PORTH_AOT_TRY() wasm_rt_impl_try()');
+  c.push('#endif');
+  c.push('');
+  c.push('static uint32_t porth_aot_key(const uint8_t *bytes, size_t n, uint32_t *second) {');
+  c.push('  uint32_t a = 0x811c9dc5u, b = 0x01000193u ^ (uint32_t)n;');
+  c.push('  for (size_t i = 0; i < n; i++) {');
+  c.push('    a = (a ^ bytes[i]) * 0x01000193u;');
+  c.push('    const uint32_t next = ((b ^ bytes[i]) * 0x5bd1e995u) ^ (b >> 15);');
+  c.push('    b = next;');
+  c.push('  }');
+  c.push('  *second = b;');
+  c.push('  return a;');
+  c.push('}');
+  c.push('');
+  c.push('// which compiled module these bytes are, or -1');
+  c.push('int porth_aot_find(const uint8_t *bytes, size_t n) {');
+  c.push('  uint32_t b, a = porth_aot_key(bytes, n, &b);');
+  modules.forEach((module, i) => c.push(`  if (a == 0x${module.key.slice(0, 8)}u && b == 0x${module.key.slice(8)}u) return ${i};`));
+  c.push('  return -1;');
+  c.push('}');
+  c.push('');
+  c.push('static int porth_aot_initialized;');
+  c.push('');
+  c.push('// an instance of a module: made, then started once the page knows it (its imports\' context is the instance)');
+  c.push('void *porth_aot_alloc(int module) {');
+  c.push('  if (!porth_aot_initialized) {');
+  c.push('    wasm_rt_init();');
+  c.push('    porth_aot_initialized = 1;');
+  c.push('  }');
+  c.push('  switch (module) {');
+  modules.forEach((module, i) => c.push(`  case ${i}: return calloc(1, sizeof(w2c_${module.module}));`));
+  c.push('  }');
+  c.push('  return NULL;');
+  c.push('}');
+  c.push('// 0, or the trap that stopped its start');
+  c.push('int porth_aot_start(int module, void *instance) {');
+  c.push('  wasm_rt_jmp_buf saved = g_wasm_rt_jmp_buf;');
+  c.push('  int trap = PORTH_AOT_TRY();');
+  c.push('  if (trap == 0) {');
+  c.push('    switch (module) {');
+  modules.forEach((module, i) => c.push(`    case ${i}: ${module.instantiate.name}((w2c_${module.module} *)instance${module.instantiate.modules.map(x => `, (struct ${x} *)instance`).join('')}); break;`));
+  c.push('    }');
+  c.push('  }');
+  c.push('  g_wasm_rt_jmp_buf = saved;');
+  c.push('  return trap;');
+  c.push('}');
+  c.push('');
+  c.push('// an exported function called, its arguments and result in porth_aot_args. 0, or the trap that stopped it');
+  c.push('int porth_aot_call(int module, int index, void *instance) {');
+  c.push('  wasm_rt_jmp_buf saved = g_wasm_rt_jmp_buf;');
+  c.push('  int trap = PORTH_AOT_TRY();');
+  c.push('  if (trap == 0) {');
+  c.push('    f64 *args = porth_aot_args;');
+  c.push('    switch (module) {');
+  modules.forEach((module, i) => {
+    c.push(`    case ${i}:`);
+    c.push('      switch (index) {');
+    module.exports.forEach((x, j) => {
+      if (x.kind !== 'function') return;
+      const call = `${x.c}((w2c_${module.module} *)instance${x.params.map((type, k) => `, ${fromDouble(type, `args[${k}]`)}`).join('')})`;
+      c.push(`      case ${j}: ${x.result === 'void' ? `${call}; break;` : `args[0] = ${toDouble(x.result, call)}; break;`}`);
+    });
+    c.push('      }');
+    c.push('      break;');
+  });
+  c.push('    }');
+  c.push('  }');
+  c.push('  g_wasm_rt_jmp_buf = saved;');
+  c.push('  return trap;');
+  c.push('}');
+  c.push('');
+  c.push('// an exported memory, table or global: where it is');
+  c.push('void *porth_aot_export(int module, int index, void *instance) {');
+  c.push('  switch (module) {');
+  modules.forEach((module, i) => {
+    c.push(`  case ${i}:`);
+    c.push('    switch (index) {');
+    module.exports.forEach((x, j) => {
+      if (x.kind !== 'function') c.push(`    case ${j}: return ${x.c}((w2c_${module.module} *)instance);`);
+    });
+    c.push('    }');
+    c.push('    break;');
+  });
+  c.push('  }');
+  c.push('  return NULL;');
+  c.push('}');
+  c.push('');
+  c.push('const char *porth_aot_trap_message(int trap) { return wasm_rt_strerror((wasm_rt_trap_t)trap); }');
+  c.push('');
+  c.push('// a memory as the page knows one: made by new WebAssembly.Memory, read and grown');
+  c.push('void *porth_aot_memory_new(uint64_t initial, uint64_t maximum) {');
+  c.push('  wasm_rt_memory_t *memory = calloc(1, sizeof(wasm_rt_memory_t));');
+  c.push('  wasm_rt_allocate_memory(memory, initial, maximum, false, WASM_DEFAULT_PAGE_SIZE);');
+  c.push('  return memory;');
+  c.push('}');
+  c.push('uint64_t porth_aot_memory_grow(void *memory, uint64_t delta) { return wasm_rt_grow_memory((wasm_rt_memory_t *)memory, delta); }');
+  fs.writeFileSync(path.join(dir, 'porth_aot.c'), c.join('\n') + '\n');
+  fs.writeFileSync(path.join(dir, 'files.txt'), [ 'porth_aot.c', ...modules.flatMap(x => x.sources) ].join('\n') + '\n');
+
+  // what the page needs to link an instance and wrap its exports: names, kinds and types, in import id order
+  const typeOf = x => x.kind === 'function' ? { result: x.result, params: x.params } : { type: x.type };
+  const imports = [ ...importFns.values() ].map(x => ({ module: x.module, name: x.name, kind: x.kind, ...typeOf(x) }));
+  const table = modules.map(module => ({
+    key: module.key,
+    imports: module.imports.map(x => importFns.get(x.c).id),
+    exports: module.exports.map(x => ({ name: x.name, kind: x.kind, ...typeOf(x) })),
+  }));
+  const glue = path.join(dir, 'porth-wasm-aot.mjs');
+  fs.writeFileSync(glue, `// generated by bin/porth.js: the WebAssembly modules compiled in\nimport { registerAot } from ${JSON.stringify(path.join(root, 'runtime/wasm-aot.js'))};\nregisterAot(${JSON.stringify(imports)}, ${JSON.stringify(table)});\n`);
+  return { dir, glue, wabt };
+};
+
 // --- zig: PORTH_ZIG, or the one on the path when it is the pinned minor version, or a download
 
 const zigPkgs = path.join(cache, 'zig-pkg');
@@ -468,9 +1027,26 @@ const link = (units, angle, dawn, openxr) => {
       ...(triple === triples[hostOs] && hostOs !== 'windows' ? [] : [ `-Dtarget=${triple}` ]),
       `-Droot=${root}`, `-Dname=${name}`, `-Dunits=${units}`, `-Dunit-list=${unitList}`,
       ...(options.release ? [ '-Drelease' ] : []),
-      ...(options.debug ? [ '-Dsymbols' ] : []),
+      // PORTH_CPU=x86_64_v2: the CPU the program may assume, past the target's baseline (zig's -Dcpu)
+      ...(process.env.PORTH_CPU ? [ `-Dcpu=${process.env.PORTH_CPU}` ] : []),
+      // PORTH_LTO=thin (or full): link-time optimization, porffor's builtins inlined across units
+      ...(process.env.PORTH_LTO ? [ `-Dlto=${process.env.PORTH_LTO}` ] : []),
+      // PORTH_PGO=<file>: a sample profile written by a --symbols build's PORTH_PROFILE_SAMPLES, compiled into the units
+      ...(process.env.PORTH_PGO ? [ `-Dpgo=${path.resolve(process.env.PORTH_PGO)}` ] : []),
+      // PORTH_PGO_GEN=<libclang_rt.profile archive of zig's LLVM version>: the units count their branches and calls, and a
+      // run writes them to LLVM_PROFILE_FILE (%p: one file a process). PORTH_PGO_USE=<llvm-profdata merge of those>:
+      // the units compiled with the counts
+      ...(process.env.PORTH_PGO_GEN ? [ `-Dpgo-gen=${path.resolve(process.env.PORTH_PGO_GEN)}` ] : []),
+      ...(process.env.PORTH_PGO_USE ? [ `-Dpgo-use=${path.resolve(process.env.PORTH_PGO_USE)}` ] : []),
+      // PORTH_UNWIND=0: a --symbols build without unwind tables, its code the plain build's (to name where that faults)
+      ...(process.env.PORTH_UNWIND ? [ `-Dunwind=${process.env.PORTH_UNWIND === '0' ? 'false' : 'true'}` ] : []),
+      // PORTH_CFLAGS="-fno-omit-frame-pointer -mllvm -inline-threshold=500": further compiler flags for the program's units, after
+      // the build's own (so they can take one back), to try a compiler switch
+      ...(process.env.PORTH_CFLAGS ? [ `-Dcflags=${process.env.PORTH_CFLAGS}` ] : []),
+      ...(options.symbols ? [ '-Dsymbols' ] : []),
       ...(angle ? [ `-Dangle=${angle}` ] : []),
       ...(options.wasm ? [ '-Dwasm' ] : []),
+      ...(aot ? [ `-Daot=${aot.dir}`, `-Dwabt=${aot.wabt}` ] : []),
       ...(dawn ? [ `-Ddawn=${dawn}` ] : []),
       ...(openxr ? [ `-Dopenxr=${openxr}` ] : []),
       // PORTH_UNIT_OBJECTS=<dir>: link units compiled by another C compiler, to compare
@@ -695,6 +1271,8 @@ const script = step('prepared modules', prepare);
 // the header runtime/webgpu.js compiles against comes with the library
 const dawn = options.webgpu ? fetchDawn() : null;
 const openxr = options.xr ? fetchOpenxr() : null;
+// the WebAssembly modules it can load, compiled to C
+const aot = options.wasm ? step('compiled WebAssembly to C', compileWasm) : null;
 const units = step('compiled to C', () => emitUnits(script));
 const angle = fetchAngle();
 const bin = step(`built for ${triple}`, () => link(units, angle, dawn, openxr));
@@ -722,8 +1300,8 @@ if (options.assets) fs.cpSync(options.assets, inApp('Resources'), { recursive: t
 // files the script imported: it refers to them as /assets/<name>
 if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(inApp('Resources'), 'assets'), { recursive: true });
 for (const file of fs.readdirSync(bin)) {
-  // a --debug build's symbols go with it: PORTH_PROFILE and debuggers look for them beside the executable
-  if (file.endsWith('.pdb') && !options.debug) continue;
+  // a --debug or --symbols build's symbols go with it: PORTH_PROFILE and debuggers look for them beside the executable
+  if (file.endsWith('.pdb') && !options.symbols) continue;
   const to = path.join(inApp(file.endsWith('.dylib') ? 'Frameworks' : 'MacOS'), file);
   // a new file, not new bytes in the old one: macOS kills a program whose executable changed under its cached signature
   fs.rmSync(to, { force: true });

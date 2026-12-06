@@ -4,7 +4,8 @@
 //   node scripts/bench.js pages [name ...]   whole pages: script time per frame, uncapped frame time, first frame
 //   node scripts/bench.js micro [suite ...]  examples/bench/micro/<suite>.js: nanoseconds per operation
 //
-//   --browser "Google Chrome"   the app to compare with (a Chromium: it is given Chromium's flags)
+//   --browser "Google Chrome"   the app to compare with (a Chromium: it is given Chromium's flags), or its executable;
+//                               on Windows and Linux Chrome, else Edge (whose V8 is Chrome's)
 //   --frames 600                frames measured per page, after --warmup 180
 //   --only native|browser       run one side; the other comes from the last run's results
 //
@@ -21,16 +22,18 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const examples = path.join(root, 'examples'), out = path.join(root, 'dist/bench');
 const resultsFile = path.join(out, 'results.json');
 
-// name: [ native entry, the page's directory under examples/, query ]
+// name: [ native entry, the page's directory under examples/, query ]. A seed in the query is the browser probe's
+// (Math.random from mulberry32) and is given to the native build as PORF_RANDOM_SEED: the same numbers on both sides
 const pages = {
   minecraft: [ 'minecraft/game.js', 'minecraft', '' ],
+  crashcat: [ 'crashcat/index.html', 'crashcat', 'count=1000&seed=7&fixed=1' ],
   triangle: [ 'triangle/main.js', 'triangle', '' ],
   'webgl-cubes': [ 'bench/webgl-cubes/main.js', 'bench/webgl-cubes', 'count=4000' ],
   'webgpu-triangle': [ 'webgpu-triangle/main.js', 'webgpu-triangle', '' ],
   'webgpu-cubes': [ 'webgpu-cubes/main.js', 'webgpu-cubes', 'count=4000' ],
   'webgpu-draws': [ 'bench/webgpu-draws/main.js', 'bench/webgpu-draws', 'count=20000' ],
 };
-const suites = [ 'js', 'three', 'webgl', 'canvas2d', 'webgpu' ];
+const suites = [ 'js', 'three', 'physics', 'webgl', 'canvas2d', 'webgpu' ];
 
 const args = process.argv.slice(2), mode = args.shift(), names = [];
 const options = { browser: 'Google Chrome', frames: 600, warmup: 180, only: null };
@@ -51,10 +54,11 @@ const save = () => fs.writeFileSync(resultsFile, JSON.stringify(results, null, 1
 
 // --- the browser's side: the examples served as pages, and where they post their figures
 
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.wasm': 'application/wasm' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.wasm': 'application/wasm' };
 const importMap = JSON.stringify({ imports: {
   three: '/node_modules/three/build/three.module.js', 'three/webgpu': '/node_modules/three/build/three.webgpu.js',
   'three/tsl': '/node_modules/three/build/three.tsl.js', 'three/addons/': '/node_modules/three/examples/jsm/',
+  mathcat: '/node_modules/mathcat/dist/index.js',
 } });
 let posted = null;
 
@@ -89,7 +93,18 @@ const server = http.createServer((request, response) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
-const browserBinary = path.join('/Applications', `${options.browser}.app`, 'Contents/MacOS', options.browser);
+// the browser's executable: a path given, a macOS app by its name, or Chrome (else Edge) where it is installed
+const browserBinary = (() => {
+  if (fs.existsSync(options.browser)) return options.browser;
+  if (process.platform === 'darwin') return path.join('/Applications', `${options.browser}.app`, 'Contents/MacOS', options.browser);
+  const candidates = process.platform === 'win32'
+    ? [ path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'), path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', 'Google/Chrome/Application/chrome.exe'),
+      path.join(process.env.LOCALAPPDATA ?? '', 'Google/Chrome/Application/chrome.exe'), path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe'),
+      path.join(process.env.PROGRAMFILES ?? 'C:/Program Files', 'Microsoft/Edge/Application/msedge.exe') ]
+    : [ '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge' ];
+  return candidates.find(x => fs.existsSync(x)) ?? candidates[0];
+})();
+if (process.platform !== 'darwin' && fs.existsSync(browserBinary)) options.browser = path.basename(browserBinary, '.exe');
 const inBrowser = (pathAndQuery, uncapped, seconds = 180) => new Promise(resolve => {
   if (!fs.existsSync(browserBinary)) throw new Error(`no browser at ${browserBinary}`);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'porth-bench-'));
@@ -103,8 +118,17 @@ const inBrowser = (pathAndQuery, uncapped, seconds = 180) => new Promise(resolve
   const finish = value => {
     clearTimeout(timer);
     posted = null;
-    child.kill('SIGKILL');
-    setTimeout(() => { fs.rmSync(profile, { recursive: true, force: true }); resolve(value); }, 500);
+    // its helper processes too: on Windows they outlive the one started (which hands off to them, so its tree is
+    // empty), and an uncapped page left drawing in one takes the CPU from every run after it. Each names its profile
+    if (process.platform === 'win32') {
+      child.kill('SIGKILL');
+      spawnSync('powershell', [ '-NoProfile', '-Command', `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${path.basename(profile)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }` ], { stdio: 'ignore' });
+    } else child.kill('SIGKILL');
+    // on Windows the browser's helper processes hold its profile a little after it is killed
+    setTimeout(() => {
+      try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch {}
+      resolve(value);
+    }, 500);
   };
   const timer = setTimeout(() => finish(null), seconds * 1000);
   posted = finish;
@@ -120,7 +144,7 @@ const build = (entry, name) => {
     console.error((built.stdout + built.stderr).replace(/\x1b\[[0-9;]*m/g, '').split('\n').filter(x => /error|porth:/.test(x)).slice(0, 12).join('\n'));
     return null;
   }
-  return path.join(out, 'bin', name);
+  return path.join(out, 'bin', process.platform === 'win32' ? `${name}.exe` : name);
 };
 
 const native = (exe, cwd, env, seconds = 300) => {
@@ -155,9 +179,10 @@ if (mode === 'pages') {
       if (!exe) { result.native = { error: 'build failed' }; save(); continue; }
       // the browser's window, so both draw the same number of pixels
       const size = result.browser?.width ? `${result.browser.width}x${result.browser.height}` : '1280x793';
+      const seed = new URLSearchParams(query).get('seed'), seeded = seed === null ? {} : { PORF_RANDOM_SEED: seed };
       // a new executable's first launch is the system checking it, not the page starting
-      native(exe, path.join(examples, dir), { PORTH_DUMP: os.devNull, PORTH_DUMP_AT: '2', PORTH_HIDDEN: '1', PORTH_URL: `http://localhost/?${query}` }, 60);
-      const output = native(exe, path.join(examples, dir), { PORTH_BENCH: String(options.frames), PORTH_BENCH_WARMUP: String(options.warmup), PORTH_DEBUG: '1', PORTH_WINDOW_SIZE: size, PORTH_URL: `http://localhost/?${query}` });
+      native(exe, path.join(examples, dir), { PORTH_DUMP: os.devNull, PORTH_DUMP_AT: '2', PORTH_HIDDEN: '1', PORTH_URL: `http://localhost/?${query}`, ...seeded }, 60);
+      const output = native(exe, path.join(examples, dir), { PORTH_BENCH: String(options.frames), PORTH_BENCH_WARMUP: String(options.warmup), PORTH_DEBUG: '1', PORTH_WINDOW_SIZE: size, PORTH_URL: `http://localhost/?${query}`, ...seeded });
       const script = output.match(/bench \d+ frames after \d+: script mean ([\d.]+) ms, median ([\d.]+), p95 ([\d.]+), p99 ([\d.]+), worst ([\d.]+)/);
       result.native = script ? {
         script: { mean: Number(script[1]), median: Number(script[2]), p95: Number(script[3]), p99: Number(script[4]), worst: Number(script[5]) },

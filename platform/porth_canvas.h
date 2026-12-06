@@ -38,6 +38,10 @@ void porth_canvas_rect(int id, float x, float y, float w, float h);
 void porth_canvas_round_rect(int id, float x, float y, float w, float h, float r);
 void porth_canvas_close(int id);
 void porth_canvas_fill(int id, int even_odd);
+/** A Path2D's commands (7 numbers each: an op's code, then its numbers) filled (mode 0), stroked (1) or clipped (2). */
+void porth_canvas_path(int id, int mode, int even_odd, const float *ops, int count);
+/** SVG path data as Path2D commands into out (capacity of them at most): how many it has. */
+int porth_canvas_parse_path(const char *data, float *out, int capacity);
 void porth_canvas_stroke(int id);
 void porth_canvas_clip(int id, int even_odd);
 
@@ -45,6 +49,9 @@ void porth_canvas_fill_rect(int id, float x, float y, float w, float h);
 void porth_canvas_stroke_rect(int id, float x, float y, float w, float h);
 void porth_canvas_clear_rect(int id, float x, float y, float w, float h);
 void porth_canvas_draw_image(int id, const uint8_t *rgba, int w, int h, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh);
+void porth_canvas_draw_image_kept(int id, const uint8_t *rgba, int w, int h, double key, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh);
+void porth_canvas_draw_canvas(int id, int src, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh);
+void porth_canvas_pattern_kept(int id, const uint8_t *rgba, int w, int h, double key);
 
 /** Selects a face by CSS family name: 1 found, 0 a fallback stands in, -1 no font at all. */
 int porth_canvas_font(int id, const char *family, float size, int bold, int italic);

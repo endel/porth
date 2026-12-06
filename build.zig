@@ -25,9 +25,15 @@ pub fn build(b: *std.Build) void {
     const sdk = b.option([]const u8, "sdk", "Apple SDK to compile against (iOS)");
     const main_unit = b.option([]const u8, "main-unit", "The unit defining main, renamed where the platform owns it (iOS)");
     const wasm = b.option(bool, "wasm", "Link wasmz, the interpreter behind the page's WebAssembly") orelse false;
+    const aot = b.option([]const u8, "aot", "Directory of the page's WebAssembly modules compiled to C by wasm2c (files.txt lists them)");
+    const wabt = b.option([]const u8, "wabt", "Directory of a wabt release: wasm2c's runtime, for -Daot");
     const resources = b.option([]const u8, "resources", "Resource script compiled into a Windows executable: its icon");
     const dawn = b.option([]const u8, "dawn", "Directory of a Dawn build (include/, lib/libwebgpu_dawn.a): links WebGPU");
     const openxr = b.option([]const u8, "openxr", "Directory of Khronos's OpenXR-SDK (include/, src/loader): links WebXR");
+    const pgo = b.option([]const u8, "pgo", "A sample profile (PORTH_PROFILE_SAMPLES) the program's units are compiled with: clang's -fprofile-sample-use");
+    const pgo_gen = b.option([]const u8, "pgo-gen", "Instrument the program's units (clang's -fprofile-generate) and link this profile runtime (libclang_rt.profile of zig's LLVM version): a run writes LLVM_PROFILE_FILE");
+    const pgo_use = b.option([]const u8, "pgo-use", "An instrumentation profile (llvm-profdata merge of a -Dpgo-gen build's runs) the program's units are compiled with: clang's -fprofile-use");
+    const lto = b.option(std.zig.LtoMode, "lto", "Link-time optimization: thin or full (porffor's builtins inlined into the program's units)");
 
     // iOS is compiled here and linked by Apple's toolchain, which knows its SDK and signing
     const ios = os == .ios;
@@ -93,12 +99,42 @@ pub fn build(b: *std.Build) void {
         // nothing reads errno after a math call: without it sqrt is an instruction, not a call into the C library
         "-fno-math-errno",
     }) catch @panic("OOM");
+    // zig keeps a frame pointer in every function (-fno-omit-frame-pointer), clang's own default at -O leaves it out:
+    // a register more and three instructions fewer a call. Nothing here walks frames by it (the collector scans the
+    // stack whole, a throw is a plain jump, the Windows profile reads unwind tables). birds: 3.7% fewer instructions
+    // and 2% fewer cycles a frame. Not where PORTH_TRACE_THROWS names a throw's chain by them (above)
+    if (release and !(symbols and os != .windows)) c_flags.append(b.allocator, "-fomit-frame-pointer") catch @panic("OOM");
+    // the program's units only: the C library built as bitcode loses symbols the link then asks for
+    // samples are matched to code by line: the units carry line tables (stripped from a release program at its link)
+    if (pgo) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-sample-use={s}", .{file}), "-gline-tables-only" }) catch @panic("OOM");
+    // counted, not sampled: every branch and call of the units. zig ships no profile runtime, so the build is given
+    // one; names stay uncompressed, for an llvm-profdata built without zlib
+    // with a profile given as well, a second round: counted after the first profile's inlining (context-sensitive),
+    // its counts merged with the first's (llvm-profdata merge first.profdata second.profraw) for the final build
+    if (pgo_gen) |runtime| {
+        c_flags.appendSlice(b.allocator, &.{ if (pgo_use != null) "-fcs-profile-generate" else "-fprofile-generate", "-mllvm", "-enable-name-compression=false" }) catch @panic("OOM");
+        mod.addObjectFile(.{ .cwd_relative = runtime });
+    }
+    if (pgo_use) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-use={s}", .{file}), "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date" }) catch @panic("OOM");
+    // With counts LLVM knows which blocks of a function never run: moved out into functions of their own
+    // (hot/cold splitting), what does run lies closer together. birds' Bird.write is 655 KB of code, a frame's
+    // instructions come from 2.2 MB of it all: 2% fewer cycles a frame (12 runs against 9). Needs porffor from
+    // 83a4ca9c on, which keeps a function with a try in it whole (the pass has no check for a setjmp it moves).
+    // Not under ThinLTO, where the pass would run at the link and this flag does not reach it
+    if (pgo_use != null) c_flags.appendSlice(b.allocator, &.{ "-mllvm", "-hot-cold-split" }) catch @panic("OOM");
+    if (lto) |mode| if (mode != .none) c_flags.append(b.allocator, if (mode == .thin) "-flto=thin" else "-flto") catch @panic("OOM");
     // No unwind tables, except where a profile walks stacks by them: PORTH_PROFILE on Windows reads each frame's
     // caller from its function's entry in .pdata, and a function without one sends the walk astray
-    if (symbols and os == .windows) {
+    // -Dunwind=false keeps a symbols build's code the plain build's, to name where that one faults
+    if (b.option(bool, "unwind", "Unwind tables (default: with symbols on Windows)") orelse (symbols and os == .windows)) {
         c_flags.appendSlice(b.allocator, &.{"-fasynchronous-unwind-tables"}) catch @panic("OOM");
     } else {
         c_flags.appendSlice(b.allocator, &.{ "-fno-unwind-tables", "-fno-asynchronous-unwind-tables" }) catch @panic("OOM");
+    }
+    // last, so they can take back any of the above: a compiler switch tried on the units without a change here
+    if (b.option([]const u8, "cflags", "Further compiler flags for the program's units, separated by spaces")) |more| {
+        var it = std.mem.tokenizeScalar(u8, more, ' ');
+        while (it.next()) |flag| c_flags.append(b.allocator, flag) catch @panic("OOM");
     }
 
     var files: std.ArrayList([]const u8) = .empty;
@@ -120,6 +156,23 @@ pub fn build(b: *std.Build) void {
         mod.addCSourceFile(.{ .file = .{ .cwd_relative = b.pathJoin(&.{ units, main_unit.? }) }, .flags = main_flags.items });
     }
     mod.addIncludePath(.{ .cwd_relative = units });
+    // WebAssembly compiled ahead of time (bin/porth.js, runtime/wasm-aot.js): the modules' C and wasm2c's runtime, its
+    // memory checked by bounds (no guard pages to reserve, no signal handlers), the call depth counted. The runtime's
+    // memory functions are porth_aot.c's: a memory is an ArrayBuffer of porffor's, which the page reads in place
+    if (aot) |dir| {
+        const rt = b.pathJoin(&.{ wabt orelse fatal("-Daot needs -Dwabt"), "share/wabt/wasm2c" });
+        const aot_flags: []const []const u8 = &.{ "-O2", "-w", "-DWASM_RT_USE_MMAP=0", "-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1", "-DWASM_RT_STACK_DEPTH_COUNT=1", "-DWASM_RT_MAX_CALL_STACK_DEPTH=20000", "-DWASM_RT_SKIP_SIGNAL_RECOVERY=1", "-fno-strict-aliasing" };
+        const listed = std.Io.Dir.cwd().readFileAlloc(b.graph.io, b.pathJoin(&.{ dir, "files.txt" }), b.allocator, .unlimited) catch
+            fatal("cannot read the compiled WebAssembly's file list");
+        var aot_files: std.ArrayList([]const u8) = .empty;
+        var lines = std.mem.tokenizeAny(u8, listed, "\r\n");
+        while (lines.next()) |file| aot_files.append(b.allocator, file) catch @panic("OOM");
+        mod.addIncludePath(.{ .cwd_relative = dir });
+        mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ wabt.?, "include" }) });
+        mod.addIncludePath(.{ .cwd_relative = rt });
+        mod.addCSourceFiles(.{ .root = .{ .cwd_relative = dir }, .files = aot_files.items, .flags = aot_flags });
+        mod.addCSourceFiles(.{ .root = .{ .cwd_relative = rt }, .files = &.{ "wasm-rt-impl.c", "wasm-rt-exceptions-impl.c" }, .flags = aot_flags });
+    }
     mod.addIncludePath(b.path("platform"));
     mod.addIncludePath(b.path("platform/include"));
     // headers only: porf.h includes these whenever the node runtime is in the program
@@ -128,7 +181,7 @@ pub fn build(b: *std.Build) void {
     const platform_flags: []const []const u8 = &.{ "-O2", "-ffunction-sections", "-fdata-sections" };
     mod.addCSourceFiles(.{
         .root = b.path("platform"),
-        .files = &.{ "porth_gl.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c" },
+        .files = &.{ "porth_gl.c", "porth_glq.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c", "porth_workers.c" },
         .flags = platform_flags,
     });
     // the name is which directory the program's saved data goes in
@@ -301,12 +354,58 @@ pub fn build(b: *std.Build) void {
     if (ios) {
         // headers only: the app links Apple's SDL3.framework build
         mod.addIncludePath(b.dependency("sdl", .{}).path("include"));
+        // the page's HTML is not drawn there yet: litehtml is C++, which iOS links with Apple's libc++, as it does ada
+        mod.addCSourceFile(.{ .file = b.path("platform/porth_html_none.c"), .flags = platform_flags });
     } else {
         mod.linkLibrary(b.dependency("sdl", .{ .target = target, .optimize = .fast }).artifact("SDL3"));
         mod.addCSourceFile(.{
             .file = ada.path("ada.cpp"),
             .flags = &.{ "-std=c++20", "-O2", "-fno-exceptions", "-fno-rtti", "-ffunction-sections", "-fdata-sections" },
         });
+        // the page's HTML and CSS: litehtml lays them out (gumbo parses), porth_html.cpp paints them with plutovg and
+        // nanosvg (litehtml's copy, for SVG images)
+        const litehtml = b.dependency("litehtml", .{});
+        // the archive keeps its top directory
+        const lh = "litehtml-a4df1a0e3eb269f56682644517c0048ca3ffc56f/";
+        mod.addCSourceFiles(.{
+            .root = litehtml.path(lh ++ "src/gumbo/src"),
+            .files = &.{ "attribute.c", "char_ref.c", "char_ref_gperf.c", "error.c", "parser.c", "string_buffer.c", "string_piece.c", "tag.c", "tokenizer.c", "utf8.c", "util.c", "vector.c" },
+            .flags = &.{ "-O2", "-std=c99", "-ffunction-sections", "-fdata-sections" },
+        });
+        const cxx: []const []const u8 = &.{ "-std=c++17", "-O2", "-ffunction-sections", "-fdata-sections", "-Wno-everything" };
+        mod.addCSourceFiles(.{
+            .root = litehtml.path(lh ++ "src"),
+            .files = &.{
+                "codepoint.cpp",         "css_length.cpp",         "css_grid.cpp",           "grid_placement.cpp",    "grid_sizing.cpp",
+                "css_selector.cpp",      "css_tokenizer.cpp",      "css_parser.cpp",         "document.cpp",          "document_container.cpp",
+                "control_text_layout.cpp", "el_anchor.cpp",        "el_base.cpp",            "el_before_after.cpp",   "el_body.cpp",
+                "el_break.cpp",          "el_cdata.cpp",           "el_comment.cpp",        "el_div.cpp",
+                "element.cpp",           "el_font.cpp",            "el_image.cpp",           "el_input.cpp",          "el_label.cpp",
+                "el_link.cpp",           "el_form.cpp",            "el_optgroup.cpp",        "el_option.cpp",         "el_para.cpp",
+                "el_script.cpp",         "el_select.cpp",          "el_space.cpp",           "el_style.cpp",          "el_svg.cpp",
+                "el_table.cpp",          "el_td.cpp",              "el_text.cpp",            "el_textarea.cpp",       "el_title.cpp",
+                "el_tr.cpp",             "encodings.cpp",          "html.cpp",               "html_tag.cpp",          "html_microsyntaxes.cpp",
+                "iterators.cpp",         "media_query.cpp",        "style.cpp",              "stylesheet.cpp",        "table.cpp",
+                "url.cpp",               "url_path.cpp",           "utf8_strings.cpp",       "web_color.cpp",         "num_cvt.cpp",
+                "strtod.cpp",            "string_id.cpp",          "css_properties.cpp",     "css_borders.cpp",
+                "render_item.cpp",       "render_block_context.cpp", "render_block.cpp",     "render_multicol.cpp",   "render_inline_context.cpp",
+                "render_table.cpp",      "render_flex.cpp",        "render_grid.cpp",        "render_image.cpp",      "formatting_context.cpp",
+                "flex_item.cpp",         "flex_line.cpp",          "background.cpp",         "gradient.cpp",          "mask.cpp",
+                "render_text.cpp",
+            },
+            .flags = cxx,
+        });
+        mod.addIncludePath(litehtml.path(lh ++ "include"));
+        mod.addIncludePath(litehtml.path(lh ++ "include/litehtml"));
+        mod.addIncludePath(litehtml.path(lh ++ "src/gumbo/src"));
+        // its internal headers, for porth's copies of its files (platform/litehtml)
+        mod.addIncludePath(litehtml.path(lh ++ "src"));
+        mod.addIncludePath(litehtml.path(lh ++ "containers/cairo/nanosvg"));
+        // litehtml's line boxes and buttons with a change of porth's each (see the files)
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/line_box.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/el_button.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/porth_html.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/porth_svg.cpp"), .flags = cxx });
     }
 
     if (os == .macos) mod.addRPathSpecial("@executable_path");

@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { margin: 10px; font-family: Arial; font-size: 15px; background: #fff; }
+  .q::before { content: "\201C"; color: #c63; font-size: 24px; } .q::after { content: "\201D"; color: #c63; font-size: 24px; }
+  .dot { position: relative; padding-left: 20px; } .dot::before { content: ""; position: absolute; left: 4px; top: 50%; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; background: #3a3; }
+  .tag::after { content: " (" attr(data-x) ")"; color: #888; }
+  .list div:first-child { color: #c33; } .list div:last-child { color: #33c; } .list div:nth-child(2n) { background: #eee; }
+  .list div:not(.skip) { padding-left: 10px; }
+  .list div + div { border-top: 1px solid #ccc; }
+  [data-kind="a"] { background: #fd9; } [data-kind^="b"] { background: #9df; }
+  .bar { height: 10px; background: #ddd; position: relative; width: 300px; margin: 10px 0; }
+  .bar::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 40%; background: #e94; }
+  .count { counter-reset: n; } .count p { margin: 2px 0; } .count p::before { counter-increment: n; content: counter(n) ". "; font-weight: bold; }
+  .first::first-letter { font-size: 28px; color: #c33; }
+  .ph:empty { height: 20px; background: repeating-linear-gradient(45deg, #ccc 0 6px, #eee 6px 12px); width: 200px; }
+  .over::before { content: "overlay"; position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.4); color: #fff; }
+  .over { position: relative; width: 200px; height: 60px; background: #69c; margin: 10px 0; }
+</style>
+</head>
+<body>
+  <div class="q">Quoted with pseudo elements</div>
+  <div class="dot">Dot before, centred</div>
+  <div class="tag" data-x="attr">attr() content</div>
+  <div class="list"><div>first child</div><div>second</div><div class="skip">third (skip)</div><div>last child</div></div>
+  <div data-kind="a">attribute equals</div><div data-kind="bee">attribute starts with</div>
+  <div class="bar"></div>
+  <div class="count"><p>counted</p><p>counted</p><p>counted</p></div>
+  <p class="first">First letter styled paragraph</p>
+  <div class="ph"></div>
+  <div class="over"></div>
+</body>
+</html>

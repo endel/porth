@@ -20,6 +20,8 @@ double porth_height(void);
 double porth_scale(void);
 /** devicePixelRatio of the primary display, usable before a window exists. */
 double porth_screen_scale(void);
+// the calling thread's CPU time in ms (win32/porth_win32.c on Windows)
+double porth_thread_time(void);
 
 /** Whether the window can be seen: not minimized, covered or, on a phone, in the background. */
 int porth_on_screen(void);
@@ -139,7 +141,25 @@ int porth_decode_memory(const uint8_t *bytes, size_t size);
 /** Decodes an image file to straight-alpha RGBA8, row 0 at the top. The pixels stay valid until the next call. */
 int porth_decode(const char *path);
 const uint8_t *porth_image_pixels(void);
+/** A PNG of w x h straight RGBA pixels: its size (0 when it failed), its bytes in porth_encoded_png until the next. */
+size_t porth_encode_png(const uint8_t *rgba, int w, int h);
+const uint8_t *porth_encoded_png(void);
+/** The last PNG as a data: URL (base64), until the next. */
+const char *porth_encoded_png_url(void);
 int porth_image_width(void);
 int porth_image_height(void);
+
+// workers as processes (porth_workers.c): a child of the program's own executable per Worker, messages framed over
+// pipes. Handle 0 is the parent, in a worker's process
+int porth_worker_spawn(const char *name);
+int porth_worker_send(int handle, const void *bytes, uint32_t length);
+int porth_worker_next(int handle);
+int porth_worker_take(int handle, void *bytes, uint32_t capacity);
+void porth_worker_kill(int handle);
+int porth_worker_status(int handle);
+int porth_worker_supported(void);
+void porth_worker_exit(int code);
+int porth_worker_cores(void);
+int porth_is_worker(void);
 
 #endif

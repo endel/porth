@@ -40,14 +40,31 @@ const writeCanvas = (id, pixels, x, y, w, h) => {
 const setGradient = (id, radial, geometry, stops, count) => {
   Porffor.c`porth_canvas_gradient((int)NUM(id), (int)NUM(radial), (const float *)PW_VIEW(geometry), (const float *)PW_VIEW(stops), (int)NUM(count));`;
 };
-const setPattern = (id, pixels, w, h) => {
-  Porffor.c`porth_canvas_pattern((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h));`;
-};
 const setDash = (id, offset, dashes, count) => {
   Porffor.c`porth_canvas_dash((int)NUM(id), (float)NUM(offset), (const float *)PW_VIEW(dashes), (int)NUM(count));`;
 };
 const drawPixels = (id, pixels, w, h, box) => {
   Porffor.c`{ const float *b = (const float *)PW_VIEW(box); porth_canvas_draw_image((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
+};
+const drawPixelsKept = (id, pixels, w, h, key, box) => {
+  Porffor.c`{ const float *b = (const float *)PW_VIEW(box); porth_canvas_draw_image_kept((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), NUM(key), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
+};
+const drawCanvas = (id, src, box) => {
+  Porffor.c`{ const float *b = (const float *)PW_VIEW(box); porth_canvas_draw_canvas((int)NUM(id), (int)NUM(src), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
+};
+const setPatternKept = (id, pixels, w, h, key) => {
+  Porffor.c`porth_canvas_pattern_kept((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), NUM(key));`;
+};
+// pixels that never change (an image's, a bitmap's, a pattern's copy) get a key once, which porth_canvas.c keeps
+// their converted surface by; never reused, so a buffer freed and another at its address can't share one. Kept on
+// what holds the pixels, with them (an <img> given another src has other pixels, and another key)
+let nextPixelKey = 1;
+const pixelKey = (owner, pixels) => {
+  if (owner._keyedPixels !== pixels) {
+    owner._keyedPixels = pixels;
+    owner._pixelKey = nextPixelKey++;
+  }
+  return owner._pixelKey;
 };
 const selectFont = (id, family, size, bold, italic) => {
   let out = 0;
@@ -56,6 +73,22 @@ const selectFont = (id, family, size, bold, italic) => {
 };
 const drawText = (id, text, x, y, stroke) => {
   Porffor.c`{ char *s = pw_cstr(text); porth_canvas_text((int)NUM(id), s, (float)NUM(x), (float)NUM(y), (int)NUM(stroke)); free(s); }`;
+};
+// a Path2D's commands filled (0), stroked (1) or clipped (2)
+const drawPath = (id, mode, evenOdd, path) => {
+  const ops = path._buffer(), count = ops.length / 7;
+  Porffor.c`porth_canvas_path((int)NUM(id), (int)NUM(mode), (int)NUM(evenOdd), (const float *)PW_VIEW(ops), (int)NUM(count));`;
+};
+// SVG path data's commands, as plutovg parses it
+const parsePath = (data, into) => {
+  let buffer = new Float32Array(7 * 64), n = 0, capacity = 0;
+  for (;;) {
+    capacity = buffer.length / 7;
+    Porffor.c`{ char *s = pw_cstr(data); n = porth_canvas_parse_path(s, (float *)PW_VIEW(buffer), (int)NUM(capacity)); free(s); }`;
+    if (n <= capacity) break;
+    buffer = new Float32Array(7 * n);
+  }
+  for (let i = 0; i < n * 7; i++) into.push(buffer[i]);
 };
 const measure = (id, text, out) => {
   Porffor.c`{ char *s = pw_cstr(text); porth_canvas_measure((int)NUM(id), s, (float *)PW_VIEW(out)); free(s); }`;
@@ -178,6 +211,93 @@ const stateKeys = [
   'shadowOffsetX', 'shadowOffsetY', 'filter',
 ];
 
+// --- Path2D: a path of its own, its commands kept here (7 numbers each, an op's code and its numbers) and drawn by
+// fill(path), stroke(path) or clip(path). new Path2D("M0 0L10 10") is SVG path data, as plutovg reads it
+
+class Path2D {
+  constructor(source) {
+    this._ops = [];
+    this._penX = 0;
+    this._penY = 0;
+    this._floats = null;
+    if (source instanceof Path2D) {
+      this._ops = source._ops.slice();
+      this._penX = source._penX;
+      this._penY = source._penY;
+    } else if (typeof source === 'string' && source !== '') {
+      parsePath(source, this._ops);
+      const n = this._ops.length;
+      if (n >= 7) {
+        this._penX = this._ops[n - 6];
+        this._penY = this._ops[n - 5];
+      }
+    }
+  }
+  _push(code, a, b, c, d, e, f) {
+    this._ops.push(code, a, b, c, d, e, f);
+    this._floats = null;
+  }
+  _buffer() {
+    if (this._floats === null) this._floats = new Float32Array(this._ops);
+    return this._floats;
+  }
+  moveTo(x, y) {
+    this._penX = x; this._penY = y;
+    this._push(MOVE, x, y, 0, 0, 0, 0);
+  }
+  lineTo(x, y) {
+    this._penX = x; this._penY = y;
+    this._push(LINE_TO, x, y, 0, 0, 0, 0);
+  }
+  quadraticCurveTo(cx, cy, x, y) {
+    this._penX = x; this._penY = y;
+    this._push(QUAD, cx, cy, x, y, 0, 0);
+  }
+  bezierCurveTo(c1x, c1y, c2x, c2y, x, y) {
+    this._penX = x; this._penY = y;
+    this._push(CUBIC, c1x, c1y, c2x, c2y, x, y);
+  }
+  arc(x, y, radius, start, end, counterclockwise) {
+    this._penX = x + Math.cos(end) * radius; this._penY = y + Math.sin(end) * radius;
+    this._push(ARC, x, y, radius, start, end, counterclockwise ? 1 : 0);
+  }
+  rect(x, y, w, h) {
+    this._penX = x; this._penY = y;
+    this._push(RECT, x, y, w, h, 0, 0);
+  }
+  roundRect(x, y, w, h, radii) {
+    const first = Array.isArray(radii) ? radii[0] : radii, radius = typeof first === 'object' && first !== null ? first.x : first ?? 0;
+    this._penX = x; this._penY = y;
+    this._push(ROUND_RECT, x, y, w, h, Math.min(radius, Math.abs(w) / 2, Math.abs(h) / 2), 0);
+  }
+  closePath() { this._push(CLOSE, 0, 0, 0, 0, 0, 0); }
+  // another path's commands after these, through a matrix ({ a, b, c, d, e, f }) when one is given
+  addPath(path, m) {
+    const ops = path._ops;
+    const a = m?.a ?? 1, b = m?.b ?? 0, c = m?.c ?? 0, d = m?.d ?? 1, e = m?.e ?? 0, f = m?.f ?? 0;
+    const identity = a === 1 && b === 0 && c === 0 && d === 1 && e === 0 && f === 0;
+    for (let i = 0; i < ops.length; i += 7) {
+      const code = ops[i];
+      const v = [ ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4], ops[i + 5], ops[i + 6] ];
+      if (!identity) {
+        // the points' coordinates (an arc's or a rectangle's sizes are only scaled: the matrix is taken to be a
+        // translation and a uniform scale there)
+        const points = code === MOVE || code === LINE_TO ? 1 : code === QUAD ? 2 : code === CUBIC ? 3 : code === ARC || code === RECT || code === ROUND_RECT ? 1 : 0;
+        for (let p = 0; p < points; p++) {
+          const x = v[p * 2], y = v[p * 2 + 1];
+          v[p * 2] = a * x + c * y + e;
+          v[p * 2 + 1] = b * x + d * y + f;
+        }
+        const scale = Math.hypot(a, b);
+        if (code === ARC) v[2] *= scale;
+        else if (code === RECT || code === ROUND_RECT) { v[2] *= scale; v[3] *= scale; v[4] *= scale; }
+      }
+      this._push(code, v[0], v[1], v[2], v[3], v[4], v[5]);
+    }
+  }
+}
+globalThis.Path2D = Path2D;
+
 class CanvasRenderingContext2D {
   constructor(canvas) {
     this.canvas = canvas;
@@ -185,7 +305,10 @@ class CanvasRenderingContext2D {
     this._height = wholeSize(canvas.height);
     this._id = createCanvas(this._width, this._height);
     this._pixelCache = null;
-    this._dirty = true;
+    // what was drawn, counted: readback compares it, as does the page's overlay to repaint a canvas shown in the page
+    // (runtime/overlay.js)
+    this._version = 0;
+    this._readVersion = -1;
     this._stack = [];
     this._reset();
   }
@@ -217,6 +340,16 @@ class CanvasRenderingContext2D {
     this._penY = 0;
   }
 
+  // the canvas's width or height set: cleared, with fresh state
+  _resized() {
+    this._width = wholeSize(this.canvas.width);
+    this._height = wholeSize(this.canvas.height);
+    op(this._id, RESIZE, this._width, this._height, 0, 0, 0, 0);
+    this._version++;
+    this._pixelCache = null;
+    this._stack = [];
+    this._reset();
+  }
   // every call starts here: a resized canvas is a cleared one with fresh state
   _begin() {
     const canvas = this.canvas;
@@ -224,6 +357,7 @@ class CanvasRenderingContext2D {
       this._width = wholeSize(canvas.width);
       this._height = wholeSize(canvas.height);
       op(this._id, RESIZE, this._width, this._height, 0, 0, 0, 0);
+      this._version++;
       this._pixelCache = null;
       this._stack = [];
       this._reset();
@@ -231,7 +365,7 @@ class CanvasRenderingContext2D {
     return this._id;
   }
   _draw() {
-    this._dirty = true;
+    this._version++;
     const id = this._begin();
     op(id, ALPHA, this.globalAlpha, 0, 0, 0, 0, 0);
     op(id, OPERATOR, operators[this.globalCompositeOperation] ?? 0, 0, 0, 0, 0, 0);
@@ -239,7 +373,7 @@ class CanvasRenderingContext2D {
   }
   _paint(id, style) {
     if (style instanceof CanvasGradient) setGradient(id, style._radial ? 1 : 0, style._geometry, style._pack(), style._stops.length);
-    else if (style instanceof CanvasPattern) setPattern(id, style._pixels, style._width, style._height);
+    else if (style instanceof CanvasPattern) setPatternKept(id, style._pixels, style._width, style._height, pixelKey(style, style._pixels));
     else {
       const color = parseColor(style);
       op(id, COLOR, color[0], color[1], color[2], color[3], 0, 0);
@@ -256,12 +390,12 @@ class CanvasRenderingContext2D {
     const id = this._begin(), size = this._width * this._height * 4;
     if (this._pixelCache === null || this._pixelCache.length !== size) {
       this._pixelCache = new Uint8Array(size);
-      this._dirty = true;
+      this._readVersion = -1;
     }
-    if (this._dirty) {
+    if (this._readVersion !== this._version) {
       const start = performance.now();
       readCanvas(id, this._pixelCache);
-      this._dirty = false;
+      this._readVersion = this._version;
       stats.canvas += performance.now() - start;
     }
     return this._pixelCache;
@@ -288,7 +422,7 @@ class CanvasRenderingContext2D {
     op(id, RESIZE, this._width, this._height, 0, 0, 0, 0);
     this._stack = [];
     this._reset();
-    this._dirty = true;
+    this._version++;
   }
 
   // transforms
@@ -370,20 +504,24 @@ class CanvasRenderingContext2D {
     op(this._begin(), ROUND_RECT, x, y, w, h, Math.min(radius, Math.abs(w) / 2, Math.abs(h) / 2), 0);
   }
 
+  // each with a Path2D, or the current path
   fill(a, b) {
-    const id = this._draw(), rule = typeof a === 'string' ? a : b;
+    const id = this._draw(), path = a instanceof Path2D ? a : null, rule = path ? b : typeof a === 'string' ? a : b;
     this._paint(id, this.fillStyle);
-    op(id, FILL, rule === 'evenodd' ? 1 : 0, 0, 0, 0, 0, 0);
+    if (path) drawPath(id, 0, rule === 'evenodd' ? 1 : 0, path);
+      else op(id, FILL, rule === 'evenodd' ? 1 : 0, 0, 0, 0, 0, 0);
   }
-  stroke() {
+  stroke(path) {
     const id = this._draw();
     this._paint(id, this.strokeStyle);
     this._line(id);
-    op(id, STROKE, 0, 0, 0, 0, 0, 0);
+    if (path instanceof Path2D) drawPath(id, 1, 0, path);
+      else op(id, STROKE, 0, 0, 0, 0, 0, 0);
   }
   clip(a, b) {
-    const rule = typeof a === 'string' ? a : b;
-    op(this._begin(), CLIP, rule === 'evenodd' ? 1 : 0, 0, 0, 0, 0, 0);
+    const path = a instanceof Path2D ? a : null, rule = path ? b : typeof a === 'string' ? a : b;
+    if (path) drawPath(this._begin(), 2, rule === 'evenodd' ? 1 : 0, path);
+      else op(this._begin(), CLIP, rule === 'evenodd' ? 1 : 0, 0, 0, 0, 0, 0);
   }
   isPointInPath() { return false; }
   isPointInStroke() { return false; }
@@ -400,7 +538,7 @@ class CanvasRenderingContext2D {
     op(id, STROKE_RECT, x, y, w, h, 0, 0);
   }
   clearRect(x, y, w, h) {
-    this._dirty = true;
+    this._version++;
     op(this._begin(), CLEAR_RECT, x, y, w, h, 0, 0);
   }
 
@@ -409,10 +547,20 @@ class CanvasRenderingContext2D {
 
   // images
   drawImage(source, ...a) {
-    const pixels = sourcePixels(source), w = sourceWidth(source), h = sourceHeight(source);
+    const w = sourceWidth(source), h = sourceHeight(source);
+    const box = () => new Float32Array(a.length === 2 ? [ 0, 0, w, h, a[0], a[1], w, h ] : a.length === 4 ? [ 0, 0, w, h, a[0], a[1], a[2], a[3] ] : a);
+    // another 2d canvas: drawn from its own surface, not read back to rgba and converted again
+    if (source?._contextType === '2d' && source._context instanceof CanvasRenderingContext2D) {
+      if (!w || !h) return;
+      const src = source._context._begin();
+      drawCanvas(this._draw(), src, box());
+      return;
+    }
+    const pixels = sourcePixels(source);
     if (pixels === null || !w || !h) return;
-    const box = new Float32Array(a.length === 2 ? [ 0, 0, w, h, a[0], a[1], w, h ] : a.length === 4 ? [ 0, 0, w, h, a[0], a[1], a[2], a[3] ] : a);
-    drawPixels(this._draw(), pixels, w, h, box);
+    // an image's or a bitmap's pixels never change: converted once
+    if (source.naturalWidth > 0 || source instanceof globalThis.ImageBitmap) drawPixelsKept(this._draw(), pixels, w, h, pixelKey(source, pixels), box());
+      else drawPixels(this._draw(), pixels, w, h, box());
   }
   createPattern(source) {
     const pixels = sourcePixels(source);
@@ -431,7 +579,7 @@ class CanvasRenderingContext2D {
   }
   createImageData(w, h) { return new ImageData(typeof w === 'number' ? w : w.width, typeof w === 'number' ? h : w.height); }
   putImageData(image, dx, dy) {
-    this._dirty = true;
+    this._version++;
     writeCanvas(this._begin(), image.data, dx, dy, image.width, image.height);
   }
 
@@ -482,6 +630,9 @@ class CanvasRenderingContext2D {
 }
 
 contextFactories['2d'] = canvas => new CanvasRenderingContext2D(canvas);
+// a path's arcTo and ellipse, as the context's: drawn with its lineTo and arc, from its pen
+Path2D.prototype.arcTo = CanvasRenderingContext2D.prototype.arcTo;
+Path2D.prototype.ellipse = CanvasRenderingContext2D.prototype.ellipse;
 globalThis.CanvasRenderingContext2D = CanvasRenderingContext2D;
 globalThis.CanvasGradient = CanvasGradient;
 globalThis.CanvasPattern = CanvasPattern;

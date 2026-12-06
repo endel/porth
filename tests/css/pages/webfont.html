@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+<head>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;800&family=Dancing+Script:wght@600;700&display=swap" rel="stylesheet">
+<style>
+  body { margin: 16px; background: #f4efe4; color: #2b2733; font-family: 'Nunito', ui-rounded, 'Segoe UI', system-ui, sans-serif; }
+  .r { font-size: 18px; } .b { font-size: 18px; font-weight: 700; } .x { font-size: 18px; font-weight: 800; }
+  .title { font-size: 44px; font-weight: 800; letter-spacing: 0.02em; margin: 8px 0; }
+  .script { font-family: 'Dancing Script', 'Segoe Script', cursive; font-size: 40px; font-weight: 700; margin: 4px 0; }
+  .script6 { font-family: 'Dancing Script', cursive; font-size: 28px; font-weight: 600; }
+  .para { font-size: 15px; line-height: 1.45; width: 420px; }
+  .chip { display: inline-block; padding: 6px 14px; border-radius: 999px; background: rgba(36, 32, 46, 0.62); color: #fbf6ea; font-size: 14px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+  .hud { position: absolute; right: 16px; top: 16px; width: 280px; padding: 14px 16px; border-radius: 14px; background: rgba(251, 246, 234, 0.9); box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+  .hud h2 { margin: 0 0 6px; font-size: 22px; font-weight: 800; }
+  .hud .row { display: flex; justify-content: space-between; font-size: 15px; margin-top: 4px; }
+  .hud .row b { font-weight: 800; }
+  .over { margin-top: 18px; padding: 14px; background: #4a6b8a; color: #fbf6ea; font-size: 26px; font-weight: 800;
+    --outline: -1px -1px 0 #3a2f45, 1px -1px 0 #3a2f45, -1px 1px 0 #3a2f45, 1px 1px 0 #3a2f45; text-shadow: var(--outline); }
+  .soft { text-shadow: 0 1px 2px rgba(20, 16, 30, 0.5), 0 1px 14px rgba(20, 16, 30, 0.55); color: #fff; font-size: 20px; font-weight: 700; }
+  .keys { margin-top: 8px; font-size: 12px; font-weight: 700; } .keys kbd { font: inherit; display: inline-block; padding: 0 4px; margin-right: 3px; border-radius: 3px; background: #fbf6ea; color: #2b2733; box-shadow: 0 1px 0 rgba(0,0,0,.3); }
+  .mono { font: 11px ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+  <div class="r">Nunito regular 400 — the quick brown fox</div>
+  <div class="b">Nunito bold 700 — the quick brown fox</div>
+  <div class="x">Nunito heavy 800 — the quick brown fox</div>
+  <div class="title">Birds of the Isle</div>
+  <div class="script">Dancing Script 700</div>
+  <div class="script6">Dancing Script 600, a name</div>
+  <p class="para">A paragraph in Nunito at fifteen pixels with a line height of 1.45, long enough to wrap over three lines in a box four hundred and twenty pixels wide.</p>
+  <span class="chip">Choose</span> <span class="chip">Sky dial</span>
+  <div class="hud"><h2>Today's finds</h2><div class="row"><span>Robins</span><b>12</b></div><div class="row"><span>Wrens</span><b>3</b></div><div class="row"><span>Best streak</span><b>7 days</b></div></div>
+  <div class="over">Outlined over a scene <span class="soft">soft shadow</span></div>
+  <div class="keys"><kbd>▲</kbd><kbd>▼</kbd> bird <kbd>Enter</kbd> choose</div>
+  <div class="mono">fps 60 · 16.6 ms · draw calls 214</div>
+</body>
+</html>
