@@ -16,7 +16,9 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   Chromium did not ("Where it stands" has what is known of that). Earlier that day 18% (before the GL ring's
   change), 23% (before room hints), and in the morning 24 to 29%. Figures older than 2026-12-05 compared a hidden
   porth window with a visible Chromium one, which is not the same test: see "The fair benchmark".
-- Commit as you go, **don't push**. Leave **the birds repo (`~/Projects/birds`) untouched**: read it, build from it,
+- Commit as you go, **don't push** (the other session pushed `birds-bringup` at abe892b and porffor's
+  `perf/math-storage` at 4e7b280b on 2026-12-05, at the user's word to it; what is committed after those is local).
+  Leave **the birds repo (`~/Projects/birds`) untouched**: read it, build from it,
   never write to it. Its working tree has the user's uncommitted edits, which change during sessions.
 - End every commit message with `Assisted-by: <model name>`. No Co-Authored-By or Claude-Session lines.
 - Measure only on plain release builds, with no screensaver running and the display's state known (below).
@@ -407,7 +409,11 @@ fewer cycles with the cold blocks moved out, "Where it stands"); `PORTH_CPU=x86_
 cycles a frame against 22.8 M and 164 K misses against 142 K, v2 25.09 M against 24.69 M); LLVM's budgets for
 finding a value already read (`-memdep-block-scan-limit`, `-memdep-block-number-limit`, `-memssa-check-limit`,
 `-gvn-max-num-deps`, `-earlycse-mssa-optimization-cap`, each ten times its default: bird.ts's unit compiles to
-297,347 instructions against 295,759, so the budgets are not what keeps reads in the generated C);
+297,347 instructions against 295,759, so the budgets are not what keeps reads in the generated C); large copies
+into the GL ring written past the cache (non-temporal stores for a call's data of 2 KB and more, so that a frame's
+330 to 640 KB of vertices and pixels would not pass through the page's thread's cache: one build both ways,
+windows shown, six runs each, 26.75 M cycles a frame with it against 26.14 M without, the same misses; the ring's
+lines are better kept between the two cores than sent to memory and fetched back);
 sample-based PGO (`PORTH_PGO`); a context-sensitive PGO round; four own words per IC site; WebGL constants moved off
 the context's prototype; a number-typed `hash2` copy; Math-call storage inference, f64 returns, the IC's second
 word (each in the spread); ANGLE's window surface as a DirectComposition flip swap chain
@@ -490,6 +496,20 @@ user's security policy (ask first).
    alias analysis keeps it apart from the u16, u32 and f64 reads. The bytes of a Uint8Array or a string must
    stay plain. `Bird.write` has 32 such stores in 7,800 lines of C and many more calls on slow paths that cut
    the same knowledge, so expect little there; a function that stores properties in a loop would show it.
+14. **Arithmetic that cannot be a BigInt's: 4% of the instructions and about 2% of the cycles, measured as an
+   upper bound, and a decision for the user.** Where a program names BigInt anywhere, `a * b`, `a - b`, `-a` and
+   `i++` on values of unknown type give the compiler a value of unknown type (`mayHaveBigInt` in codegen.js), and
+   every operator after it guards again. birds names it in @colyseus/schema, msgpackr and Pixi's ViewableBuffer;
+   every porth program does through `runtime/workers.js` and porffor's node buffer unit (the other session found
+   that). Compiled as if no unit did (one line in a scratch copy of 83a4ca9c,
+   `~/.cache/porth/porffor-snap/nobig` with `PORF_X_NOBIGINT=1`; not sound: a BigInt in untyped arithmetic would
+   compute garbage) and with a profile of its own, `birds-nbuse` runs 42.21 M instructions and 22.36 M cycles a
+   frame (median 22.12 M) against `birds-r17use`'s 44.01 M and 22.65 M (22.66 M), hidden, four runs each. The
+   other session timed the same switch on its physics micro rows: 1 to 7% on most, 17 to 20% on vector
+   arithmetic. A sound form has a price in what JS means: by unit, a module that names no BigInt compiling
+   untyped `a * b` as numbers with `+a * +b` as its slow path, so a BigInt handed to such a module's arithmetic
+   throws JS's own TypeError where JS would compute. Whether porth does that by default, behind a switch, or not
+   at all is the user's to say; proving that no BigInt reaches a module would take a whole-program analysis.
 
 ## Tools
 
