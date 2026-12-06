@@ -11,7 +11,7 @@ porth build game.ts --target ios       # dist/ios/game.app
 porth run game.ts
 ```
 
-The entry is the page's script, unchanged: no porth import, no shims. three.js works (`examples/minecraft`), and so does a pixi.js v8 + `@pixi/3d` + Colyseus game: rendering, HUD text, input, sound, and a live match against a local server.
+The entry is the page's script, unchanged: no porth import, no shims. three.js works (`examples/minecraft`), with a physics engine written in JavaScript stepping under it (`examples/crashcat`, [crashcat](https://github.com/isaac-mason/crashcat)'s cube heap), and so does a pixi.js v8 + `@pixi/3d` + Colyseus game: rendering, HUD text, input, sound, and a live match against a local server.
 
 The entry can be the page itself, `porth build index.html`: its title, its head's stylesheets (`<style>` and local `<link rel=stylesheet>`, their `url()`s served from the page's root) and its body's elements are set by a module that runs first, then its scripts run in order, inline ones too, and the executable is named after its directory.
 
@@ -93,7 +93,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - `platform/porth_mem.c`: keeps porffor's heap arena on a 4GB boundary. Its collector tells heap pointers by their low 32 bits and only hints at the address; a displaced arena (about one launch in seven of a windowed program on macOS) loses live objects.
 - `platform/win32/`: the POSIX surface porffor's C runtime expects, for Windows, and the `PORTH_PROFILE` sampler.
 - `platform/include/stub/`: libuv and OpenSSL headers only. Porffor's node runtime includes them, a browser-style program never calls them, and the linker strips the code. On Windows, where the linker resolves symbols first, the CLI generates trap stubs for them.
-- `scripts/bench.js`, `examples/bench/`: the same pages and microbenchmarks run in a porth build and in a browser, side by side (`npm run bench -- pages`, `npm run bench -- micro js three webgl canvas2d webgpu`). Results stay in `dist/bench/results.json`.
+- `scripts/bench.js`, `examples/bench/`: the same pages and microbenchmarks run in a porth build and in a browser, side by side (`npm run bench -- pages`, `npm run bench -- micro js three physics webgl canvas2d webgpu`). Results stay in `dist/bench/results.json`.
 - `scripts/wpt.js`, `tests/`: [web-platform-tests](https://github.com/web-platform-tests/wpt)' WebSocket and WebTransport tests and porth's own protocol tests (`tests/net/`), compiled into one native program and run against wpt's server (`npm run test:wpt`, or `npm run test:wpt -- Close --verbose` for the tests whose path has `Close`). The tests are fetched into `~/.cache/porth/wpt` on first use, and the server needs a Python with TLS 1.3; for the WebTransport tests it installs aioquic into `~/.cache/porth/wpt-venv`. `tests/wpt/expectations.json` lists the files left out and every subtest that fails; `--update` rewrites it.
 - `vendor/porffor`: the compiler, pinned and unmodified.
 

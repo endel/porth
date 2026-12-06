@@ -2,6 +2,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "crashcat": "0.0.5",
+    "lil-gui": "0.20.0",
+    "mathcat": "0.0.13",
     "three": "0.187.0"
   }
 }
