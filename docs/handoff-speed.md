@@ -46,15 +46,16 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
 
 ## Repos and where things are
 
-- porth: branch `birds-bringup`, in `main` since 2026-12-06. `vendor/porffor` shows as modified in porth's status,
-  and was before this work began: porth's submodule pointer is not committed, so `main` pins porffor 68fc53f7 (the
-  fork's `porth` branch, 80 commits behind `perf/math-storage`) and a fresh clone compiles without this work's
-  compiler changes. Moving the fork's `porth` branch and the pointer is the user's to ask for; until then leave
-  it so. `examples/.try/` (untracked) holds 37 small test programs
+- porth: branch `birds-bringup`, in `main` since 2026-12-06. `main` pins porffor 33000e28 since that day as well:
+  at the user's word the fork's `porth` branch (the one porth's submodule follows) was moved up the 80 commits to
+  `perf/math-storage` and the pointer committed, so a fresh clone compiles with this work's compiler changes.
+  A compiler commit after 33000e28 shows `vendor/porffor` as modified in porth's status again: leave the pointer
+  uncommitted then, moving it and the fork's `porth` branch is the user's to ask for. `examples/.try/` (untracked) holds 37 small test programs
   that copy birds' hot patterns (dabs, pack, mathstore, icpoly, absent, upchain, setters, mapiter, …), each checked
   against node (`try.sh` builds and runs them, `cmp.sh` compares with node's output).
 - porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at 33000e28**
-  (pushed; 33000e28 is the collector's `PORF_GC_STATS`): this work up
+  (pushed, and the fork's `porth` branch is at the same commit; 33000e28 is the collector's `PORF_GC_STATS`):
+  this work up
   to 83a4ca9c (functions with a try declared `noinline`), on it the other session's
   4e7b280b (arrays known by where they are made: what a function always returns, consts made by such calls,
   parameters given an array at every call; `PORF_NO_ARRAY_RETURN_TYPES=1` at compile time leaves it out). That
