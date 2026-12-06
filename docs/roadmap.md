@@ -5,7 +5,18 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
-**Where to pick up (2026-12-05, evening).** `docs/handoff-speed.md` is at its fourth issue. **Still about 15%
+**Where to pick up (2026-12-06).** `docs/handoff-speed.md` is at its fifth issue. **About 12% behind Chromium**
+with a build for processors with AVX2 (six alternating rounds, windows shown: 5.90-6.24 ms a frame against
+5.25-5.54; 25.2 M cycles a frame on the main thread against 22.7 M). What moved it: `PORTH_CPU=x86_64_v3` with a
+profile made at that level is 4 to 6% of the cycles, v2 3% (three builds counted in turn); the day before both
+had read slower, because a profile made at the baseline does not fit them (Math.floor compiles differently and
+every function that floors loses its counts, silently). The baseline build stays 2 to 6% behind the v3 one, about
+15% behind Chromium. Counted and dropped: non-temporal copies into the GL ring, a wider parameter limit for the
+cold-block move, the collector's nursery sized by cost or fixed small (the collector is under 1% of a run:
+`PORF_GC_STATS=1`, porffor 33000e28). Three decisions wait for the user: large pages, arithmetic that may throw
+on a BigInt in modules that name none (2% of the cycles), and the processor a release build may assume.
+
+**Where to pick up (2026-12-05, evening).** `docs/handoff-speed.md` was at its fourth issue. **Still about 15%
 behind Chromium** (six alternating rounds, windows shown: 6.31-6.51 ms a frame against 5.42-5.64; 26.7 M cycles a
 frame on the main thread against 23.2 M). The evening's two changes are compiler flags, 2% of the cycles each:
 generated units without a frame pointer (porth 8c32252) and, in builds with a profile, each function's cold blocks
