@@ -13,8 +13,8 @@
             .hash = "N-V-__8AAE2qEQCdZdIUkOLHqlnKMBJ2U17r1avu5QwE6dPh",
         },
         .quic = .{
-            .url = "git+https://github.com/endel/quic-zig#210710ae6dac11f8854c610787511d1c40f3f217",
-            .hash = "quic-0.6.0-TPyrNIF6OABbTG9c0__ziqi5SniKSBk-H33jpIfCiv2O",
+            .url = "git+https://github.com/endel/quic-zig#1063b87b466d33fb9a7dff3d9e5c77eefa44c378",
+            .hash = "quic-0.6.0-TPyrNCo9PAA2o_-Lo6ZNKQU0YVFTI99UMvHyRbSVT7E4",
         },
         .plutovg = .{
             .url = "https://github.com/sammycage/plutovg/archive/refs/tags/v1.3.3.tar.gz",
