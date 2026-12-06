@@ -94,6 +94,12 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
 - Scripts and tools of the 2026-12-04/05 sessions: copies in **`~/.cache/porth/speed-scripts/`** (they name that
   session's scratch directory in `S=`: change it). Profiles: `~/.cache/porth/pgo/`. LLVM's profile tools:
   `~/.cache/porth/tools/llvm-pgo-22.1.8/`.
+- What the measurements printed: **`~/.cache/porth/speed-results/`**. `series/` has the table every counted
+  series ended with, one file a series tag (`lvl`, `trio`, `nur`, `pol2`, `hcp`, `nt` and those of 2026-12-05).
+  `2026-12-06/` has that night's files run by run (counters, frame times, the builds' logs; the head-to-head's
+  rounds are `w1` to `w6`), the logs of the two profile chains and `nursery-by-cost.diff`. `earlier/` has the
+  runs of 2026-12-04 and 05 that were still in the scratch directory (the evening's head-to-head is `six`).
+  A scratch directory does not outlast a restart: copy a series there when it ends.
 - Memory (`~/.claude/projects/C--Users-endel-Projects-porth/memory/`): `birds-fair-benchmark.md`, `speed-goal.md`,
   `birds-native-build.md`, `birds-pgo-build.md`, `porffor-precompile-twice.md`, `hardware-counter-tools.md`,
   `bench-lock-with-other-sessions.md`.
@@ -330,7 +336,8 @@ build with it (`PORTH_PGO_USE=<file.profdata>`).
   - **The collector is not where the gap is** (porffor 33000e28: `PORF_GC_STATS=1` prints each process's
     collections at exit). birds' main process allocates 2.7 GB over a benchmark run, some 350 KB a frame, in a
     heap of 670 to 900 MB. It collects the nursery 86 to 150 times, 0.9 ms each (cards 0.34 ms, the marking past
-    them 0.21, the sweep 0.18, roots 0.16), and everything ten times, 7 to 8 ms each: under 1% of the run. A
+    them 0.21, the sweep 0.18, roots 0.16: 4,525 globals that hold a value are walked each time), and
+    everything ten times, 7 to 8 ms each: under 1% of the run. A
     second process (a worker, 400 MB of heap) allocates 2.0 to 2.3 GB. What the nursery's size does, one build
     under several settings of `PORF_GC_NURSERY` (`pmcenvn.sh`, hidden, display held awake):
     - 64 MB (25 collections of 2 ms): 21.33 M cycles a frame against 21.67 M for the rule's 8 to 32 MB, four
@@ -683,5 +690,8 @@ user's security policy (ask first).
   3 instructions a cycle and 10 K misses has lost the main thread from the trace (one in fifty did): throw it away.
 - Software prefetches that miss are counted as misses: a prefetch that does not help shows as more misses, not
   fewer.
+- Told by the other session, not tried here: Playwright's Chrome for Testing 158 stays on `about:blank` when it
+  is given an address on its command line. The head-to-head's Chromium (`chromium-1254`) is driven by
+  `bench-url` and is not touched by it; it matters to whoever starts a browser by hand for a benchmark page.
 - `git stash` and back changes porth's CRLF files' line endings; `git archive $(git stash create)` snapshots a
   working tree for `PORTH_PORFFOR` without touching it.
