@@ -5,6 +5,18 @@ Speed is a separate list, in `porffor-performance.md`; the plan for it is the ne
 
 ## Speed: the plan (2026-12-02)
 
+**Where to pick up (2026-12-05, evening).** `docs/handoff-speed.md` is at its fourth issue. **Still about 15%
+behind Chromium** (six alternating rounds, windows shown: 6.31-6.51 ms a frame against 5.42-5.64; 26.7 M cycles a
+frame on the main thread against 23.2 M). The evening's two changes are compiler flags, 2% of the cycles each:
+generated units without a frame pointer (porth 8c32252) and, in builds with a profile, each function's cold blocks
+moved out of it (LLVM's hot/cold splitting, porth a99bf2e; porffor 83a4ca9c declares functions with a try
+`noinline` so the pass leaves them whole). Run in turn with windows shown the new build (`birds-r17use`) costs 4.5%
+fewer cycles than the afternoon's; the ratio to Chromium did not follow because by evening one porth build cost 4%
+more cycles than in the afternoon and Chromium did not, which is not explained. Counted and dropped: ThinLTO (4 to
+5% fewer instructions, no fewer cycles), `PORTH_CPU=x86_64_v2/v3` (slower). A profile by line with inlined
+functions told apart says where the instructions are (the handoff's table): a few on every read, element, index
+and operator, no single construct to fix. Large pages remain the largest thing untried and wait for the user.
+
 **Where to pick up (2026-12-05).** Start from `docs/handoff-speed.md`: it has the benchmark, the scripts, what was
 tried and what is left. In short: **with both windows on a lit screen and neither held to the display's rate, birds'
 frame as a porth build is about 15% longer than Chromium's (6.33-6.48 ms against 5.37-5.78 in the day's last
