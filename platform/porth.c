@@ -3,6 +3,7 @@
 #include "porth_audio.h"
 #include "porth_html.h"
 #include "porth_glq.h"
+#include "porth_ab.h"
 #ifdef PORTH_XR
 #include "porth_xr_gl.h"
 #endif
@@ -15,6 +16,7 @@
 #include <unistd.h>
 #endif
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -673,8 +675,105 @@ double porth_max_fps(void) {
   return mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60;
 }
 
+// --- one run that measures a switch both ways
+// PORTH_AB=<switch>[:<frames>] turns the run-time switch named off for a block of <frames> frames (16) and on for
+// the next, in the order off on on off, and times every frame from present to present on the page's thread. Two
+// runs of one build differ by more than most switches change (the clock's speed, where the heap's objects lie, what
+// else the machine does); blocks a tenth of a second apart do not. A block's first frame is left out, and a block
+// counts as its middle frame: one frame in twenty of birds is two fifths longer than the middle one (a collection,
+// a chunk arriving), and a mean over 15 frames is mostly those. At exit: each side's mean over all its frames, and the mean
+// and the middle of the differences between neighbouring blocks. PORTH_AB_AFTER=<frames> (1200) leaves loading out.
+// The switches: canvas-compose (porth_html.cpp), and burn, which keeps the page's thread busy for 50 millionths of
+// a second a frame when off: what a run of this length can tell.
+// It tells nothing once the frames wait for the GL thread (in a long run of birds the frame goes from 5.5 ms to
+// 9.6 while its script stays at 6): keep runs short and rest the machine between them.
+int porth_ab_off;
+static const char *ab_name;
+#define AB_BLOCK 256
+static unsigned ab_block = 16, ab_after = 1200;
+#define AB_PAIRS 16384
+static float ab_diffs[AB_PAIRS];
+static unsigned ab_pairs, ab_count[2];
+static double ab_sum[2];
+static void ab_read(void) {
+  static bool read;
+  if (read) return;
+  read = true;
+  const char *env = getenv("PORTH_AB"), *after = getenv("PORTH_AB_AFTER");
+  if (!env || !env[0]) return;
+  static char name[48];
+  snprintf(name, sizeof name, "%s", env);
+  char *colon = strchr(name, ':');
+  if (colon) {
+    *colon = 0;
+    if (atoi(colon + 1) > 1 && atoi(colon + 1) <= AB_BLOCK) ab_block = (unsigned)atoi(colon + 1);
+  }
+  if (after && atoi(after) >= 0) ab_after = (unsigned)atoi(after);
+  ab_name = name;
+}
+int porth_ab_is(const char *name) {
+  ab_read();
+  return ab_name && !strcmp(ab_name, name);
+}
+static int ab_order(const void *a, const void *b) {
+  const float x = *(const float *)a, y = *(const float *)b;
+  return x < y ? -1 : x > y;
+}
+static void ab_report(void) {
+  if (!ab_pairs || !ab_count[0] || !ab_count[1]) return;
+  double sum = 0, squares = 0;
+  for (unsigned i = 0; i < ab_pairs; i++) sum += ab_diffs[i], squares += (double)ab_diffs[i] * ab_diffs[i];
+  const double mean = sum / ab_pairs, on = ab_sum[0] / ab_count[0], off = ab_sum[1] / ab_count[1];
+  const double error = ab_pairs > 1 ? sqrt((squares - sum * mean) / (ab_pairs - 1) / ab_pairs) : 0;
+  qsort(ab_diffs, ab_pairs, sizeof *ab_diffs, ab_order);
+  const double middle = ab_diffs[ab_pairs / 2];
+  fprintf(stderr, "porth: %s on %.4f ms a frame over %u frames, off %.4f over %u; off less on, the middle frames of %u pairs of blocks of %u: mean %+.4f ms (%+.2f%%, give or take %.2f%%), middle %+.4f ms (%+.2f%%)\n",
+    ab_name, on, ab_count[0], off, ab_count[1], ab_pairs, ab_block, mean, 100 * mean / on, 100 * error / on, middle, 100 * middle / on);
+}
+static void ab_frame(void) {
+  static Uint64 last;
+  static unsigned frames, blocks, in_block, timed;
+  static double sum, before;
+  static float times[AB_BLOCK];
+  static bool started;
+  const Uint64 now = SDL_GetPerformanceCounter();
+  if (!started) {
+    if (++frames > ab_after) {
+      started = true;
+      porth_ab_off = 1;
+      atexit(ab_report);
+    }
+    last = now;
+    return;
+  }
+  if (in_block > 0) {
+    const double ms = (double)(now - last) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+    sum += ms;
+    times[timed++] = (float)ms;
+  }
+  last = now;
+  if (++in_block < ab_block) return;
+  qsort(times, timed, sizeof *times, ab_order);
+  const double mean = times[timed / 2];
+  ab_sum[porth_ab_off] += sum;
+  ab_count[porth_ab_off] += timed;
+  // neighbours make a pair: off on, then on off
+  if (!(blocks & 1)) before = mean;
+  else if (ab_pairs < AB_PAIRS) ab_diffs[ab_pairs++] = (float)(porth_ab_off ? mean - before : before - mean);
+  blocks++;
+  in_block = 0, timed = 0, sum = 0;
+  porth_ab_off = (blocks & 3) == 0 || (blocks & 3) == 3;
+}
+
 unsigned porth_draws;
 void porth_present(void) {
+  ab_read();
+  if (ab_name) {
+    ab_frame();
+    static int burn = -1;
+    if (burn < 0) burn = porth_ab_is("burn");
+    if (burn && porth_ab_off) for (const Uint64 until = SDL_GetPerformanceCounter() + SDL_GetPerformanceFrequency() / 20000; SDL_GetPerformanceCounter() < until;) {}
+  }
   if (presenter) presenter->present();
   else {
     frame_end f = { 0, 0, overlay_on };

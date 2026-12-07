@@ -2,6 +2,7 @@
 // canvas (porth.c composes it). runtime/overlay.js serializes the DOM whenever it changes; this parses it, lays it
 // out, paints it, and says which element is under a point. Each element carries data-porth="<id>", the DOM node
 // the runtime knows it by.
+#include "porth_ab.h"
 #include <litehtml.h>
 #include <litehtml/css_parser.h>
 #include <litehtml/render_item.h>
@@ -4347,8 +4348,10 @@ int repaint_canvases(const int *canvases, int count) {
     // the cache changes while a job there may read it (what changes it below comes after porth_canvas_surface, which
     // waits for the canvas thread)
     static const bool apart = (!getenv("PORTH_CANVAS_COMPOSE_THREAD") || atoi(getenv("PORTH_CANVAS_COMPOSE_THREAD")) != 0) && !getenv("PORTH_REPAINT_CHECK");
+    // PORTH_AB=canvas-compose: one run both ways (porth.c)
+    static const bool ab_apart = porth_ab_is("canvas-compose") != 0;
     int cw = 0, ch = 0;
-    if (apart && !compose_here && !whole && cache.kept && cache.planned && cache.x0 == x0 && cache.y0 == y0 && cache.x1 == x1 && cache.y1 == y1 &&
+    if (apart && !(ab_apart && porth_ab_off) && !compose_here && !whole && cache.kept && cache.planned && cache.x0 == x0 && cache.y0 == y0 && cache.x1 == x1 && cache.y1 == y1 &&
         porth_canvas_queued_size(id, &cw, &ch) && cw == cache.draw.iw && ch == cache.draw.ih && porth_overlay_part_expect(x0, y0, x1 - x0, y1 - y0)) {
       const canvas_part part = { &cache, id };
       porth_canvas_post(compose_part, &part, sizeof part);
