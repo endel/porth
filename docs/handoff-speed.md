@@ -1,4 +1,4 @@
-# Handoff: birds speed against Chrome (2026-12-06, fifth issue)
+# Handoff: birds speed against Chrome (2026-12-07, sixth issue)
 
 For a fresh session picking up the speed work. Background and history are in `docs/roadmap.md` ("Speed: the plan",
 newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/gl-thread.md` and
@@ -8,9 +8,12 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
 
 - **Goal** (a Stop hook enforces it and fires after every turn): "benchmarks for 'birds' project built with
   porth+porffor should beat Chrome". It is **not met**. With both windows on a lit screen and neither held to the
-  display's rate, the best porth build's frame is **about 12% longer than Chromium's** (2026-12-06, about 02:50, six
-  alternating rounds of `birds-r21use`, a build for processors with AVX2: 5.90-6.24 ms against 5.25-5.54; the main
-  thread's cycles a frame 25.2 M against 22.7 M). The best build that runs on any 64-bit processor,
+  display's rate, the best porth build's frame is **about 10% longer than Chromium's** (nine alternating rounds in
+  two series, 2026-12-06 about 22:15 and 2026-12-07 about 01:25, builds for processors with AVX2: `birds-r26use`
+  5.90-6.09 ms against 5.37-5.61, `birds-r30use` 5.98-6.18 against 5.36-5.53; the main thread's cycles a frame
+  24.9 M and 25.4 M against 23.1 M and 22.9 M). The night before the same kind of build read 12% (about 02:50, six
+  rounds of `birds-r21use`: 5.90-6.24 ms against 5.25-5.54; 25.2 M cycles against 22.7 M). The best build that runs
+  on any 64-bit processor,
   `birds-r17use`, read 15% the evening before (six rounds: 6.31-6.51 ms against 5.42-5.64; 26.7 M cycles against
   23.2 M) and takes 2 to 6% more cycles than r21use when the two take turns (two series). The afternoon of 2026-12-05 read 15% as
   well (`birds-r10use`: 6.33-6.48 against 5.37-5.78, 26.9 M against 23.2 M), although r17use runs **4.5% fewer cycles than r10use** when the two take turns with
@@ -20,7 +23,10 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   porth window with a visible Chromium one, which is not the same test: see "The fair benchmark".
 - Commit as you go, and **push when the user says so**. On 2026-12-06, at their word, `birds-bringup` was merged
   into `main` (merge commit e394a82) and both were pushed, with porffor's `perf/math-storage` at 33000e28; what is
-  committed after those is local until they say so again. A push to `main` runs CI on Windows and macOS, and
+  committed after those is local until they say so again. Later that day, at their word again, `main` was moved to
+  pin porffor 33000e28 (c45a5c1) and pushed with this file (4e98e65), CI green on both. `birds-bringup` is ahead of
+  that by what the evening and the night added (3915c30, 3dbe223, 82856c8, d063cf7, 6f621e6 and this issue of the
+  file), not pushed. A push to `main` runs CI on Windows and macOS, and
   nothing else does but a pull request: see "Pitfalls that cost time" for what the merge's first run found.
   Leave **the birds repo (`~/Projects/birds`) untouched**: read it, build from it,
   never write to it. Its working tree has the user's uncommitted edits, which change during sessions.
@@ -293,11 +299,75 @@ build with it (`PORTH_PGO_USE=<file.profdata>`).
 
 ## Where it stands
 
-- **Under equal conditions porth's frame is about 12% longer than Chromium's** (5.90-6.24 ms against
-  5.25-5.54, `birds-r21use`, 2026-12-06, about 02:50). Counted on the main thread, both windows shown: 25.2 M cycles a
-  frame against 22.7 M, 198 K last-level cache misses against 196 K, 41.8 M instructions against 25.3 M. For
-  `birds-r17use`, which needs no AVX2, the evening before: 15% (6.31-6.51 ms against 5.42-5.64; 26.7 M cycles
-  against 23.2 M, 209 K misses against 199 K, 44.4 M instructions against 25.2 M).
+- **Under equal conditions porth's frame is about 10% longer than Chromium's.** Two series with windows shown:
+  `birds-r26use` on 2026-12-06 about 22:15, four rounds, 6.05, 5.90, 6.02 and 6.09 ms against 5.61, 5.37, 5.51
+  and 5.51 (9%); `birds-r30use` on 2026-12-07 about 01:25, five rounds, 5.98, 6.01, 6.18, 6.03 and 6.10 against
+  5.45, 5.36, 5.53, 5.47 and 5.47 (11%). Counted on the main thread: 24.89 M and 25.38 M cycles a frame against
+  23.10 M and 22.88 M, 189 K and 190 K last-level cache misses against 199 K and 197 K, 41.1 M and 41.6 M
+  instructions against 25.2 M. r30use is r26use with the batches below, which are worth half a percent: the two
+  series differ by what a series can tell. porth's instructions a frame went from 40.6 M to 43.0 M between rounds
+  of one build (Chromium's from 24.9 M to 25.4 M): the flight is not the same twice (what the workers send arrives
+  in other frames; two runs' dumps of one frame differ in 79% of their pixels). The night before, `birds-r21use`,
+  six rounds: 12% (5.90-6.24 ms against 5.25-5.54; 25.2 M cycles against 22.7 M, 198 K misses against 196 K,
+  41.8 M instructions against 25.3 M). For `birds-r17use`, which needs no AVX2, the evening before that: 15%
+  (6.31-6.51 ms against 5.42-5.64; 26.7 M cycles against 23.2 M, 209 K misses against 199 K, 44.4 M instructions
+  against 25.2 M).
+- What the evening of 2026-12-06 and the night after gained and learned (all in porth's platform code; the
+  compiler is where it was):
+  - **One run that measures a switch both ways** (porth 82856c8, `PORTH_AB`; "Tools"). Whole runs cannot tell
+    1%: one build under one setting counted 39.7 to 43.6 M instructions a frame over 18 hidden runs, and one
+    comparison read -2.1% of the cycles in one series and +1.5% in the next (`pb`, `pc`). Switched within the
+    run, block by block, a run of 6,600 frames tells half a percent and three a quarter: nothing switched read
+    +0.65, +0.21 and -0.26%, and 50 millionths of a second burned a frame (0.94% of it) +0.50, +0.79 and +0.63%.
+    **Measure anything in the platform code that can be turned at run time this way.** A compiler change cannot
+    be (it is another program), and stays with the counted series.
+  - **A canvas drawn each frame is composed into the page on the canvas thread** (porth 3915c30;
+    `PORTH_CANVAS_COMPOSE_THREAD=0` turns it off). The minimap's pixels were drawn on the canvas thread, composed
+    into the page on the page's thread and uploaded from there. Now the canvas thread composes the square by the
+    page's plan and hands the pixels to the GL thread itself (`porth_overlay_part`); the page's thread queues two
+    small jobs. **-1.65% of the frame** (in one run both ways, three runs: 1.35, 1.59 and 2.01% shorter, 0.09 ms).
+  - **An element whose animations have ended is passed by** (porth 3dbe223; `PORTH_MOTION_ENDED=0`). birds' HUD
+    had 20 elements looked at each frame, 17 of them for an animation that had ended (the keys' glyphs fade in
+    once, `animation: glyph-in 0.35s ease both`); 3 of its 156 animated elements are looked at now. By the frame's
+    own timers 0.03 to 0.04 ms (what a frame takes beyond its script: 0.06-0.09 ms against 0.09-0.13, six runs
+    each). Not measured within one run: an element passed by does not come back when the switch turns.
+  - With those two, what a frame takes beyond its script is 0.06 to 0.08 ms (it was 0.19 to 0.23): the page layer
+    is done with, and the hidden frame is 99% script.
+  - **Calls are told to the GL and the canvas thread in batches of 4 KB** (porth d063cf7; `PORTH_GL_PUBLISH=0
+    PORTH_CANVAS_PUBLISH=0` tells each one, as it was). Each of 1,880 GL commands a frame was a locked write to a
+    line the GL thread reads while it looks for work. **-0.5% of the frame** (eight runs both ways, give or take
+    0.17%); batches of 16 KB are no better. The GL ring's rule for starting again had to change with it (it
+    starts again when the GL thread is within a quarter of what was written, not only once it has run
+    everything) and now holds the ring under 420 KB where it ran 650 to 980 KB.
+  - **The other threads' spinning is not in the frame.** In a minute of birds the GL thread burns 55 G cycles for
+    47 G instructions and the canvas thread 14 G for 6 G: each looks for work 4,000 times before it sleeps. At
+    200 looks the GL thread burns 34 G; the frame is no shorter (500 looks, one run both ways: +0.74, -0.05 and
+    +0.22%). Left at 4,000 (`PORTH_GL_SPINS`, `PORTH_CANVAS_SPINS`).
+  - **What a shown window costs, now measured by leaving presents out** (porth 6f621e6:
+    `PORTH_PRESENT_EVERY=<n>`, `PORTH_AB=skip-present`). The notes further down had it from the miss counts ("a
+    shown window adds some 50 K misses a frame to either runtime", "A shown window's cost is not porth's way of
+    presenting"); this is the same thing from the other side. A hidden run's frame is 5.0 to 5.4 ms with 21 M
+    cycles and 119 K misses, a shown one's 6.0 with 25 M and 190 K, for the same 41 M instructions. With three
+    presents in four left out the shown frame is 10.4% shorter on the page's thread (11.3, 10.1 and 9.7%; hidden
+    1.1 and 2.0%), though the GL thread makes the present. Counted over 48 s, every frame presented against one
+    in four: the page's thread runs 205.9 G and 204.9 G instructions in 126.7 G cycles against 112.7 G with
+    0.90 G misses against 0.72 G; `dwm.exe`'s one busy thread burns 22.7 G cycles for 9.3 G instructions with
+    0.27 G misses against 9.8 G cycles and 0.12 G. The display is 1920x1080 at 165 Hz, so at 165 frames a second
+    every frame porth presents is composed. **Chromium pays it too, and more**: in a run of its own (58 s at
+    184.6 frames a second) the same thread of `dwm.exe` burns 43.2 G cycles for 22.4 G instructions with 0.43 G
+    misses. Not a lever against Chromium, then; it is why a figure taken with a hidden window flatters either.
+    Not tried: a window a quarter the size (does the cost follow the pixels), borderless full screen (whether
+    the compositor steps aside), what a present costs Chromium's own main thread.
+  - **Time and cycles against Chromium differ by a point.** Both main threads are on a processor 99.5% of the
+    time; porth's runs at a clock 1.2% lower (cycles over reference cycles 1.806 against 1.828, series `x1`),
+    and porth's six busiest threads take 361 G cycles in a minute against Chromium's 342 G. Not followed further.
+  - **A long run stops testing the page's thread.** In a run of 24,000 measured frames the frame went from
+    5.5 ms to 9.6 after some 12,000 while its script stayed at 5.6 to 6.4: frames wait for the GL thread. A run
+    started 25 s later was there after 3,000 frames, the next after 1,200. Not looked into (the GPU's or the
+    laptop's power limit is the guess). The counted series' "GHz" column is the page's thread's cycles over the
+    clock's time, so it falls the same way when the thread waits: what earlier issues of this file called the
+    laptop throttling to 2.3 GHz with frames of 10 ms may have been this. Cycles over reference cycles
+    (`pmc.exe`'s refcyc) tells the two apart; nobody has looked.
 - **The evening's drift, unexplained.** `birds-r10use` counted 26.9 M cycles and 207 K misses a frame in the
   afternoon's rounds against Chromium and 27.97 M and 215 K in the evening's series (windows shown both times),
   while Chromium counted 23.2 M and 200 K at both hours. So the evening's 4.5% (below) shows between porth builds
@@ -390,9 +460,13 @@ build with it (`PORTH_PGO_USE=<file.profdata>`).
   each frame (the inline cache's shape check, `porf_arr_get`'s header) carries the misses, in Chromium as here.
   `Math.hypot` is the algorithm V8 uses; the shared keyed read (6.2% of the thread by stacks: chunks' cull 0.8%,
   Pixi's geometry `bind` 1.3%, `Bird.write` 0.7%, `updateBuffer` 0.5%) ends in `get_keyed` only for Pixi's
-  objects keyed by numbers. A test program for the strokes' arithmetic alone (examples/.try/emit) takes 4 to 5
+  objects keyed by numbers. A test program for the strokes' arithmetic alone (examples/.try/emit) took 4 to 5
   times node's time, a method with unknown parameters (73.6 ms a pass against 15.5) and a function with known
-  numbers (64.7 against 15.3) alike, at some 2,300 instructions a stroke.
+  numbers (64.7 against 15.3) alike, at some 2,300 instructions a stroke; with porffor 33000e28 it takes 2.3
+  times (34.4 ms a pass against 15.2). Its C shows where it stays: every `*`, `+` and `-` tests both operands
+  for numbers and boxes its result, because the slow path of the one before it may have returned something else
+  (a BigInt from `*` and `-`, item 14; a string from `+` on a parameter), so hardly a value in the function is
+  known to be a number.
 - What the day of 2026-12-05 gained before that, in order:
   - loops over lists of objects asking for the objects ahead (porffor d83b7b22, below): **-2 to -3%** (timed,
     windows shown: 6.68-6.84 against 6.89-7.01 ms; 6.64-6.72 against 6.90-6.97 in a second round);
@@ -526,13 +600,11 @@ user's security policy (ask first).
    expect to debug it (a failed allocation falls back and says why; error 1450 is memory too fragmented, less so
    after a restart). If it pays, the collector's side tables (`porf_arena_init` in render.js) are the next
    candidates, and typed arrays' data lives in the same arena already.
-2. **What is left of porth's page layer, 0.23 ms a frame (3.4%)**: the minimap's pixels cross three threads each
-   frame (drawn on the canvas thread, composed into the page on the page's thread, 3.7% of its cache misses, then
-   copied into the GL ring). Composing on the canvas thread, or the minimap as a texture of its own drawn with the
-   page's, would take most of it; composing straight into the ring's reserved bytes instead of into the page's
-   buffer and copying from there is the small version (`compose_planned` is 1.6% of the cycles and 4.1% of the
-   misses, the copy 1.4% and 5%, before the ring's change took the cold half of the copy away). The ring itself
-   is done (f3dc4f8). The canvas thread's ring is 16 MB too, but little goes through it.
+2. **porth's page layer: done** (2026-12-06, "Where it stands"). What a frame takes beyond its script is 0.06 to
+   0.08 ms of 5.2. What is left in the platform code is small and known: the three elements still animated each
+   frame have their values worked out from the keyframes' strings (`keyframe_value`), and 172 canvas calls and
+   1,880 GL commands a frame are each a call from the script into a queue (`porth_runtime_webgl2.js` is 0.4% of
+   the page's thread, the queues' writes less). Nothing here is worth a day.
 3. **A small typed array's numbers next to its object.** Chunks' cull reads, for each of some thousand sets a
    frame, `s.bounds` (a Float32Array of 6) and `s.cut` (a Uint32Array): the set, then the typed array's object,
    then its buffer's bytes somewhere else, three waits in a row where V8 has two (it keeps a small typed array's
@@ -608,7 +680,23 @@ user's security policy (ask first).
   hottest lines of C, `fnbody.sh <units dir> <function>` a function's C.
 - `site.mjs <units dir> <site address>...`: the function an inline cache site (as `PORF_IC_COUNT` lists them) is in.
 - `PORTH_GL_THREAD_STATS=1`: what the page's thread waited for from the GL thread (nothing, in flight), and how many
-  commands and bytes a frame put through the ring (1,850 and 340 KB).
+  commands and bytes a frame put through the ring (1,850 and 340 KB). `PORTH_CANVAS_THREAD_STATS=1`: the same for
+  the canvas thread (172 calls and 8 KB a turn of the loop, no wait).
+- **`PORTH_AB=<switch>[:<frames>]`: one run measures a run-time switch both ways** (porth.c; the comment there
+  says how). The switch is off for a block of frames (16) and on for the next, in the order off on on off; the
+  line printed at exit, "porth: <switch> on ... off less on ...", gives the mean and the middle of the
+  differences between neighbouring blocks, each block counted as its middle frame. Positive: the frame is
+  shorter with the switch on. Switches so far: `publish`, `spins`, `restart` (the GL and canvas queues),
+  `canvas-compose`, `skip-present`, and `burn` and any unknown name (`none`) to see what a run can tell. A new
+  one is two lines: `static int mine = porth_ab_is("name")` once, then `mine && porth_ab_off` where the code
+  chooses. `abset.sh <tag> <build> <rounds> <rest s> <shown 0|1> <label>:PORTH_AB=<switch>[,VAR=value]...`
+  (speed-scripts) runs labels in turn with the machine rested before each run and prints each run's line;
+  `abrun.sh` is one such run (`ABFRAMES`, 4800 by default: with the warm-up 6,600 frames, 206 pairs of blocks).
+  A run of 24,000 frames is void ("Where it stands": frames end up waiting for the GL thread).
+- `pmcwho.sh <tag> <build> <shown 0|1> [VAR=value ...]` and `pmcwhob.sh <tag>` (speed-scripts): a porth run or a
+  Chromium run with every thread of the program, `dwm.exe`, System and csrss counted, busiest first.
+  `threads.ps1`: the threads of the running birds process by name ("porth GL", "porth canvas") and CPU time.
+  `pmcenvp.sh`: `pmcenvn.sh` with `RUNPAUSE=<s>` slept before every run (40 s holds the clock at 4.2 GHz).
 - `PORTH_DEBUG=1`: frames a second, script, the page layer's costs, which canvases and animations change the page,
   and for a canvas composed from a plan how many of its pixels the plan got wrong (none).
 - The processor's counters, from an elevated terminal (ETW's kernel logger; sources and binaries in
@@ -665,7 +753,17 @@ user's security policy (ask first).
 ## Pitfalls that cost time
 
 - A python script in a heredoc still reads `\n` and `\\` in its own strings: write `chr(92)` for a backslash meant
-  for C or JS. printf mangles `\x` in Windows paths.
+  for C or JS. printf mangles `\x` in Windows paths. Two backslashes and an n in a `python - <<'EOF'` script came
+  out as a line break inside a C string on 2026-12-07 (a build error, and a run of the stale program before it
+  was noticed: read a build's last line before running what it made).
+- A session at work on another project (`mazmorra-2` on 2026-12-06: node and vite jobs) knows nothing of the lock,
+  and `quiet.sh` does not see it: two whole series were void that evening (170 to 250 K misses in hidden runs,
+  2.8 to 3.5 GHz). Look at the load before a series and read each run's own lines, not only the table at its end.
+- A change in `platform/` alone rebuilds birds in under a minute (the units are cached): no reason to batch
+  platform experiments, and every reason to give each a run-time switch and measure it with `PORTH_AB`.
+- birds' frames are not the same from run to run (two dumps of frame 900 differ in 79% of their pixels), so a
+  dump proves a change harmless only on a page that is the same every time: `examples/.try/canvaspart` and
+  `examples/.try/animended` are (untracked; `PORTH_DUMP_AT=137` at 1000x560 and `PORTH_DUMP_AT=400` at 700x360).
 - An i32 global holding a heap pointer is a collector root only if render.js's root regex names it
   (case-sensitive). Round 3 added two (`icBound`, `icAbsent`).
 - porffor's working tree is CRLF, and porth's: edit with scripts that turn it to LF, replace, and turn it back.
