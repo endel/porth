@@ -94,9 +94,12 @@ for (let i = 0; i < argv.length; i++) {
   else if (arg === '--no-webgpu') options.webgpu = false;
   else if (arg === '--xr') options.xr = true;
   else if (arg === '--no-xr') options.xr = false;
+  else if (arg === '--eval') options.eval = true;
+  else if (arg === '--no-eval') options.eval = false;
   else if (arg === '--target') options.target = argv[++i];
   else if (arg === '-o') options.out = argv[++i];
   else if (arg === '--name') options.name = argv[++i];
+  else if (arg === '--url') options.url = argv[++i];
   else if (arg === '--assets') options.assets = argv[++i];
   else if (arg === '--app') options.app = true;
   else if (arg === '--icon') options.icon = argv[++i];
@@ -496,7 +499,13 @@ const emitUnits = script => {
   const webtransport = options.webtransport ? `import ${JSON.stringify(path.join(root, 'runtime/webtransport.js'))};\n` : '';
   const xr = options.xr ? `import ${JSON.stringify(path.join(root, 'runtime/xr.js'))};\n` : '';
   const compiledWasm = aot ? `import ${JSON.stringify(aot.glue)};\n` : '';
-  fs.writeFileSync(stub, `import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${compiledWasm}${webgpu}${webtransport}${xr}import ${JSON.stringify(script)};\n`);
+  // --url: the page's address where PORTH_URL names none (an app opened from its icon has no environment)
+  let address = '';
+  if (options.url) {
+    fs.writeFileSync(path.join(work, 'url.js'), `if (!process.env.PORTH_URL) process.env.PORTH_URL = ${JSON.stringify(options.url)};\n`);
+    address = `import ${JSON.stringify(path.join(work, 'url.js'))};\n`;
+  }
+  fs.writeFileSync(stub, `${address}import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${compiledWasm}${webgpu}${webtransport}${xr}import ${JSON.stringify(script)};\n`);
 
   // emitted aside: only what changed replaces the last build's units. The static data's layout is kept from build to
   // build (--layout): data that did not change keeps its address, and units nobody edited keep their text, so zig
@@ -1257,6 +1266,7 @@ const bundleIos = lib => {
     <key>UILaunchScreen</key><dict/>
     <key>UIApplicationSupportsIndirectInputEvents</key><true/>
     <key>UIRequiresFullScreen</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>Connects to servers on your local network.</string>
     <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortrait</string></array>`));
   if (options.assets) fs.cpSync(options.assets, app, { recursive: true });
   if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(app, 'assets'), { recursive: true });

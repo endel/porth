@@ -45,7 +45,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #endif
 
 static SDL_Window *window;
-static unsigned default_framebuffer, system_framebuffer;
+static unsigned default_framebuffer, system_framebuffer, system_renderbuffer;
 // multisampling done here, in the canvas's own buffer, where the system's framebuffer has none
 static int own_samples;
 static SDL_GLContext context;
@@ -273,6 +273,7 @@ int porth_open(const char *title, double w, double h, int antialias) {
   }
 #if PORTH_MOBILE
   system_framebuffer = (unsigned)SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_OPENGL_FRAMEBUFFER_NUMBER, 0);
+  system_renderbuffer = (unsigned)SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_OPENGL_RENDERBUFFER_NUMBER, 0);
 #endif
   default_framebuffer = system_framebuffer;
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
@@ -550,9 +551,22 @@ static void compose_run(void *p) {
   const frame_end *f = p;
   compose(f->w, f->h, f->overlay);
 }
+// UIKit presents whichever renderbuffer is bound, and SDL expects its own to be: the page's last one
+// (a renderer's depth or multisample buffer) would be shown instead, the screen left on an old frame
+static void swap_window(void) {
+#if PORTH_MOBILE
+  GLint bound = 0;
+  glGetIntegerv(GL_RENDERBUFFER_BINDING, &bound);
+  if (system_renderbuffer && (GLuint)bound != system_renderbuffer) glBindRenderbuffer(GL_RENDERBUFFER, system_renderbuffer);
+  SDL_GL_SwapWindow(window);
+  if (system_renderbuffer && (GLuint)bound != system_renderbuffer) glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)bound);
+#else
+  SDL_GL_SwapWindow(window);
+#endif
+}
 static void present_run(void *p) {
   compose_run(p);
-  SDL_GL_SwapWindow(window);
+  swap_window();
   porth_glq_presented();
 }
 
@@ -637,7 +651,7 @@ void porth_present(void) {
       return;
     }
     compose(f.w, f.h, f.overlay);
-    SDL_GL_SwapWindow(window);
+    swap_window();
   }
 }
 
