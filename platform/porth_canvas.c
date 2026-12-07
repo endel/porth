@@ -177,6 +177,32 @@ plutovg_surface_t *porth_canvas_surface(int id) {
   return id > 0 && id < MAX_CANVASES ? canvases[id].surface : NULL;
 }
 
+// For the overlay too, so that a canvas drawn on each frame need not be waited for by the page's thread: each
+// canvas's size as the page's thread last made it (a resize is queued, so the surface may not be that yet), a job
+// run on the canvas thread after everything queued before it, and the pixels as they are for such a job.
+static struct { int w, h; } cq_size[MAX_CANVASES];
+static void cq_sized(int id, int w, int h) {
+  if (id <= 0 || id >= MAX_CANVASES) return;
+  cq_size[id].w = w > 0 ? w : 1;
+  cq_size[id].h = h > 0 ? h : 1;
+}
+// 0 when the calling thread has no canvas thread drawing for it
+int porth_canvas_queued_size(int id, int *w, int *h) {
+  if (!cq_queued() || id <= 0 || id >= MAX_CANVASES || cq_size[id].w <= 0) return 0;
+  *w = cq_size[id].w;
+  *h = cq_size[id].h;
+  return 1;
+}
+// fn with a copy of the bytes at arg, in its turn on the canvas thread; 0 when the calling thread has none
+int porth_canvas_post(void (*fn)(void *), const void *arg, size_t bytes) {
+  if (!cq_queued()) return 0;
+  void *a = cq_post(fn, bytes);
+  if (bytes) memcpy(a, arg, bytes);
+  cq_commit();
+  return 1;
+}
+plutovg_surface_t *porth_canvas_surface_queued(int id) { return id > 0 && id < MAX_CANVASES ? canvases[id].surface : NULL; }
+
 static void attach(int id, int w, int h) {
   canvases[id].surface = plutovg_surface_create(w > 0 ? w : 1, h > 0 ? h : 1);
   canvases[id].canvas = plutovg_canvas_create(canvases[id].surface);
@@ -191,6 +217,7 @@ int porth_canvas_create(int w, int h) {
     if (canvases[id].canvas) continue;
     attach(id, w, h);
     cq_font_reset(id);
+    cq_sized(id, w, h);
     return id;
   }
   return 0;
@@ -836,6 +863,8 @@ void porth_canvas_op(int id, int op, float a, float b, float c, float d, float e
     if (op == 0) cq_font_save(id);
     else if (op == 1) cq_font_restore(id);
     else if (op == 22 || op == 23) cq_font_reset(id);
+    if (op == 22) cq_sized(id, (int)a, (int)b);
+    else if (op == 23 && id > 0 && id < MAX_CANVASES) cq_size[id].w = cq_size[id].h = 0;
     cq_op *o = cq_post(run_op, sizeof *o);
     *o = (cq_op){ id, op, { a, b, c, d, e, f } };
     cq_commit();

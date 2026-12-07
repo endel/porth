@@ -47,5 +47,11 @@ const char *porth_html_cursor(void);
 
 /** Uploads the overlay's pixels to the texture porth.c composes over the canvas, or hides it when there are none. */
 void porth_overlay_update(void);
+/** For a part of the overlay whose pixels another thread makes: whether they can go to the texture from there (a GL
+ * thread runs and the texture holds x, y, w, h). Then the upload has its place among what was queued for the GL
+ * thread, and porth_overlay_part must be called once for it, by one thread, in the order of these calls. */
+int porth_overlay_part_expect(int x, int y, int w, int h);
+/** The part's pixels, w * h premultiplied ARGB words in a buffer free() releases, or NULL to leave the part as it is. */
+void porth_overlay_part(unsigned char *px, int x, int y, int w, int h);
 
 #endif

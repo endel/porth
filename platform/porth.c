@@ -382,6 +382,8 @@ void porth_canvas_size(double cw, double ch) {
 
 static GLuint overlay_tex, overlay_prog, overlay_vao;
 static int overlay_w, overlay_h, overlay_on;
+// the texture's size as it was last uploaded whole: read where uploads run (the GL thread, when there is one)
+static int overlay_tex_w, overlay_tex_h;
 
 // px is the first pixel to upload, across pixels to a row: the whole w by h page, or the part x, y, dw, dh painted
 typedef struct { const unsigned char *px; int across, whole, w, h, x, y, dw, dh; } overlay_pixels;
@@ -412,8 +414,11 @@ static void overlay_upload(const overlay_pixels *o) {
   }
   glBindTexture(GL_TEXTURE_2D, overlay_tex);
   // plutovg's premultiplied ARGB words are B, G, R, A bytes here: uploaded as they are, swizzled when drawn
-  if (o->whole) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, o->w, o->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, o->px);
-    else glTexSubImage2D(GL_TEXTURE_2D, 0, o->x, o->y, o->dw, o->dh, GL_RGBA, GL_UNSIGNED_BYTE, o->px);
+  if (o->whole) {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, o->w, o->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, o->px);
+    overlay_tex_w = o->w;
+    overlay_tex_h = o->h;
+  } else glTexSubImage2D(GL_TEXTURE_2D, 0, o->x, o->y, o->dw, o->dh, GL_RGBA, GL_UNSIGNED_BYTE, o->px);
   glPixelStorei(GL_UNPACK_ALIGNMENT, align);
   glPixelStorei(GL_UNPACK_ROW_LENGTH, row);
   glPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_px);
@@ -454,6 +459,49 @@ void porth_overlay_update(void) {
   o.px = copy;
   o.across = cw;
   porth_glq_post(overlay_upload_run, &o, sizeof o);
+}
+
+// --- a part of the overlay whose pixels are made on another thread than the page's (porth_html.cpp composes a
+// canvas's square of the page on the canvas thread): they go from there to the GL thread and never through the page's
+// thread, which only queues the place among the GL thread's commands where they are uploaded. The GL thread waits
+// there for them, so a frame shows what it would have with the page's thread doing the waiting, as it did.
+// One thread hands parts over, in the order the places were queued.
+
+#define OVERLAY_PARTS 64
+typedef struct { unsigned char *px; int x, y, w, h; } overlay_part;
+static overlay_part overlay_parts[OVERLAY_PARTS];
+static SDL_AtomicU32 overlay_parts_made, overlay_parts_taken;
+
+static void overlay_wait(unsigned *spins) {
+  if (++*spins < 20000) SDL_CPUPauseInstruction();
+    else SDL_Delay(1);
+}
+
+static void overlay_part_run(void *unused) {
+  (void)unused;
+  const Uint32 taken = SDL_GetAtomicU32(&overlay_parts_taken);
+  for (unsigned spins = 0; SDL_GetAtomicU32(&overlay_parts_made) == taken; overlay_wait(&spins)) {}
+  overlay_part *p = &overlay_parts[taken % OVERLAY_PARTS];
+  if (p->px && overlay_tex && p->x >= 0 && p->y >= 0 && p->x + p->w <= overlay_tex_w && p->y + p->h <= overlay_tex_h) {
+    const overlay_pixels o = { p->px, p->w, 0, 0, 0, p->x, p->y, p->w, p->h };
+    overlay_upload(&o);
+  }
+  free(p->px);
+  SDL_SetAtomicU32(&overlay_parts_taken, taken + 1);
+}
+
+int porth_overlay_part_expect(int x, int y, int w, int h) {
+  if (!porth_glq_on || !context || presenter || !overlay_on) return 0;
+  if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > overlay_w || y + h > overlay_h) return 0;
+  porth_glq_post(overlay_part_run, NULL, 0);
+  return 1;
+}
+
+void porth_overlay_part(unsigned char *px, int x, int y, int w, int h) {
+  const Uint32 made = SDL_GetAtomicU32(&overlay_parts_made);
+  for (unsigned spins = 0; made - SDL_GetAtomicU32(&overlay_parts_taken) >= OVERLAY_PARTS; overlay_wait(&spins)) {}
+  overlay_parts[made % OVERLAY_PARTS] = (overlay_part){ px, x, y, w, h };
+  SDL_SetAtomicU32(&overlay_parts_made, made + 1);
 }
 
 static GLuint overlay_shader(GLenum type, const char *source) {

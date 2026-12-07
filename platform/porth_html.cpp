@@ -33,6 +33,9 @@ plutovg_font_face_cache_t *porth_canvas_fonts(void);
 extern const char *const porth_canvas_fallbacks[];
 extern const size_t porth_canvas_fallback_count;
 plutovg_surface_t *porth_canvas_surface(int id);
+int porth_canvas_queued_size(int id, int *w, int *h);
+int porth_canvas_post(void (*fn)(void *), const void *arg, size_t bytes);
+plutovg_surface_t *porth_canvas_surface_queued(int id);
 const char *porth_base_path(void);
 const unsigned char *porth_read_file(const char *path, size_t *size);
 void porth_safe_area(double *out);
@@ -2993,6 +2996,8 @@ struct canvas_cache {
   std::vector<uint32_t> row_runs;
   int composed = 0;
   bool planned = false, unplannable = false;
+  // the square was composed on the canvas thread since the page's own pixels there were painted: they are behind
+  bool behind = false;
 };
 std::unordered_map<int, canvas_cache> canvas_caches;
 
@@ -3338,6 +3343,10 @@ bool painted(plutovg_surface_t *s) {
 int dirty_x = 0, dirty_y = 0, dirty_w = 0, dirty_h = 0;
 
 void mark_dirty(int x0, int y0, int x1, int y1) {
+  // painted here just now: the page's own pixels are no longer behind in a canvas's square that lies within
+  for (auto &[id, cache] : canvas_caches) {
+    if (cache.behind && x0 <= cache.x0 && y0 <= cache.y0 && cache.x1 <= x1 && cache.y1 <= y1) cache.behind = false;
+  }
   if (dirty_w > 0 && dirty_h > 0) {
     x0 = std::min(x0, dirty_x);
     y0 = std::min(y0, dirty_y);
@@ -4153,15 +4162,15 @@ static inline uint32_t byte_mul(uint32_t x, uint32_t a) {
   return hi | lo;
 }
 
-// a canvas's square from its plan: each pixel what compose_canvas makes it, without plutovg drawing the canvas
-void compose_planned(const canvas_cache &cache, plutovg_surface_t *px) {
-  const int stride = plutovg_surface_get_stride(page->surface), w = cache.x1 - cache.x0, h = cache.y1 - cache.y0;
-  unsigned char *data = plutovg_surface_get_data(page->surface);
+// a canvas's square from its plan: each pixel what compose_canvas makes it, without plutovg drawing the canvas. Into
+// rows of `across` pixels starting at out
+void compose_plan(const canvas_cache &cache, plutovg_surface_t *px, uint32_t *out, size_t across) {
+  const int w = cache.x1 - cache.x0, h = cache.y1 - cache.y0;
   const uint32_t *src = (const uint32_t *)plutovg_surface_get_data(px);
   const int32_t *from = cache.from.data();
   const uint8_t *shows = cache.shows.data();
   for (int y = 0; y < h; y++) {
-    uint32_t *row = (uint32_t *)(data + (size_t)(cache.y0 + y) * stride) + cache.x0;
+    uint32_t *row = out + (size_t)y * across;
     const size_t base = (size_t)y * w;
     const uint32_t *under = &cache.under[base], *over = &cache.over[base];
     for (uint32_t r = cache.row_runs[y]; r < cache.row_runs[y + 1]; r++) {
@@ -4191,6 +4200,33 @@ void compose_planned(const canvas_cache &cache, plutovg_surface_t *px) {
     }
   }
 }
+
+// into the page's own pixels
+void compose_planned(const canvas_cache &cache, plutovg_surface_t *px) {
+  const int stride = plutovg_surface_get_stride(page->surface);
+  compose_plan(cache, px, (uint32_t *)(plutovg_surface_get_data(page->surface) + (size_t)cache.y0 * stride) + cache.x0, (size_t)stride / 4);
+}
+
+// The same on the canvas thread, in its turn after the frame's drawing on the canvas, into pixels that go from there
+// to the overlay's texture (porth_overlay_part). Composed on the page's thread, a canvas drawn on each frame has that
+// thread wait for the canvas thread's drawing, read the canvas's pixels from the other core's cache, write the
+// square into the page's and copy it for the upload: birds' minimap, 188 pixels square in the benchmark's window,
+// was half a megabyte through the page's thread's cache each frame, beside the game's own data. The page's own
+// pixels stay as they were (the cache's `behind`) until something else needs them (settle_canvases).
+struct canvas_part { const canvas_cache *cache; int id; };
+void compose_part(void *p) {
+  const canvas_part *part = (const canvas_part *)p;
+  const canvas_cache &cache = *part->cache;
+  const int w = cache.x1 - cache.x0, h = cache.y1 - cache.y0;
+  plutovg_surface_t *px = porth_canvas_surface_queued(part->id);
+  uint32_t *out = nullptr;
+  if (px && plutovg_surface_get_width(px) == cache.draw.iw && plutovg_surface_get_height(px) == cache.draw.ih) out = (uint32_t *)malloc((size_t)w * h * 4);
+  if (out) compose_plan(cache, px, out, (size_t)w);
+  porth_overlay_part((unsigned char *)out, cache.x0, cache.y0, w, h);
+}
+// set while a square is composed into the page's own pixels whatever else could be done
+bool compose_here = false;
+uint64_t composed_apart = 0;
 
 // A canvas drawn on each frame is composed each frame, and plutovg drawing it (its path made into spans, each pixel's
 // place in the canvas worked out, each span blended) is most of that: birds' minimap, 236 pixels square, 0.16 ms a
@@ -4298,8 +4334,23 @@ int repaint_canvases(const int *canvases, int count) {
     if (x1 <= x0 || y1 <= y0) continue;
     // PORTH_CANVAS_WHOLE=1 paints the square again each time, as before
     static const bool whole = getenv("PORTH_CANVAS_WHOLE") != nullptr;
-    plutovg_surface_t *px = porth_canvas_surface(id);
     canvas_cache &cache = canvas_caches[id];
+    // PORTH_CANVAS_COMPOSE_THREAD=0 composes every square here, on the page's thread, as before. A square with a plan,
+    // where the page and the canvas's size are as the plan found them, is composed on the canvas thread: nothing of
+    // the cache changes while a job there may read it (what changes it below comes after porth_canvas_surface, which
+    // waits for the canvas thread)
+    static const bool apart = (!getenv("PORTH_CANVAS_COMPOSE_THREAD") || atoi(getenv("PORTH_CANVAS_COMPOSE_THREAD")) != 0) && !getenv("PORTH_REPAINT_CHECK");
+    int cw = 0, ch = 0;
+    if (apart && !compose_here && !whole && cache.kept && cache.planned && cache.x0 == x0 && cache.y0 == y0 && cache.x1 == x1 && cache.y1 == y1 &&
+        porth_canvas_queued_size(id, &cw, &ch) && cw == cache.draw.iw && ch == cache.draw.ih && porth_overlay_part_expect(x0, y0, x1 - x0, y1 - y0)) {
+      const canvas_part part = { &cache, id };
+      porth_canvas_post(compose_part, &part, sizeof part);
+      cache.behind = true;
+      composed_apart++;
+      any = true;
+      continue;
+    }
+    plutovg_surface_t *px = porth_canvas_surface(id);
     const bool fits = cache.kept && cache.x0 == x0 && cache.y0 == y0 && cache.x1 == x1 && cache.y1 == y1 &&
       (!cache.draw.drawn || (px && plutovg_surface_get_width(px) == cache.draw.iw && plutovg_surface_get_height(px) == cache.draw.ih));
     if (!fits && !whole) {
@@ -4354,9 +4405,10 @@ int repaint_canvases(const int *canvases, int count) {
     times++;
     painted += (uint64_t)count;
     if (now - last > 1000000000ull) {
-      fprintf(stderr, "porth: canvases in the page painted again %llu times, %.2f ms each (%.1f of the %zu each time)\n", (unsigned long long)times, spent / 1e6 / times, (double)painted / times, page->canvas_rects.size());
+      fprintf(stderr, "porth: canvases in the page painted again %llu times, %.2f ms each (%.1f of the %zu each time), %llu squares composed on the canvas thread\n", (unsigned long long)times, spent / 1e6 / times, (double)painted / times, page->canvas_rects.size(), (unsigned long long)composed_apart);
       last = now;
       spent = times = painted = 0;
+      composed_apart = 0;
     }
   }
   return 1;
@@ -4369,7 +4421,27 @@ int porth_html_repaint_canvases(const int *canvases, int count) {
   return 1;
 }
 
+// Before a part of the page is uploaded from its own pixels: a canvas's square composed on the canvas thread since
+// (the pixels here are behind) that the part reaches into is composed here, whole. The part grows by the square,
+// so the others are looked at again
+static void settle_canvases() {
+  for (bool again = true; again && dirty_w > 0 && dirty_h > 0;) {
+    again = false;
+    for (auto &[id, cache] : canvas_caches) {
+      if (!cache.behind || !(cache.x0 < dirty_x + dirty_w && dirty_x < cache.x1 && cache.y0 < dirty_y + dirty_h && dirty_y < cache.y1)) continue;
+      cache.behind = false;
+      const int one = id;
+      compose_here = true;
+      repaint_canvases(&one, 1);
+      compose_here = false;
+      again = true;
+      break;
+    }
+  }
+}
+
 int porth_html_dirty(int *x, int *y, int *w, int *h) {
+  settle_canvases();
   *x = dirty_x;
   *y = dirty_y;
   *w = dirty_w;
