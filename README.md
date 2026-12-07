@@ -52,6 +52,8 @@ On macOS, `--app` builds `game.app` instead of a bare executable: ANGLE in `Cont
 
 Options: `--release` (-O3), `--name`, `-o`, `--assets <dir>` (copied beside the executable, or into an app bundle), `--app`, `--icon`, `--bundle-id`, `--sign`, `--profile`, `--device`, `--webgpu` and `--no-webgpu`, `--xr` and `--no-xr`.
 
+On x86-64 a program is built for x86-64-v2: it needs SSE4.2, which every processor of 2009 or later has and Windows 11 itself asks for. `PORTH_CPU=baseline` at build time makes one for the first 64-bit processors (some 3% slower in a script-heavy game), `PORTH_CPU=x86_64_v3` one for processors with AVX2, 2013 or later (4 to 6% faster).
+
 For finding faults: `--debug` names the function in runtime errors and keeps symbols (with `--release` too), `--porffor=<flag>` passes a flag to the compiler, `PORTH_PORFFOR=<checkout>` compiles with another porffor than the pinned one, and `--no-gc`, `--full-gc` and `--keep-pages` change the collector (off, full collections only, never return pages) to tell its faults from a program's.
 
 ## Environment

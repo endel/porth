@@ -1013,6 +1013,7 @@ const link = (units, angle, dawn, openxr) => {
   // zig says nothing while it fetches and compiles SDL and the rest, minutes the first time for a target
   const built = path.join(cache, 'built', `${triple}${options.release ? '-release' : ''}`);
   if (!fs.existsSync(built)) console.error(`first build for ${triple}: fetching and compiling SDL and the platform's libraries, once (a few minutes)`);
+  const cpu = process.env.PORTH_CPU || (triple.startsWith('x86_64') ? 'x86_64_v2' : '');
   const build = () => {
     fs.rmSync(prefix, { recursive: true, force: true });
     const zig = spawnSync(zigExe, [
@@ -1027,8 +1028,12 @@ const link = (units, angle, dawn, openxr) => {
       ...(triple === triples[hostOs] && hostOs !== 'windows' ? [] : [ `-Dtarget=${triple}` ]),
       `-Droot=${root}`, `-Dname=${name}`, `-Dunits=${units}`, `-Dunit-list=${unitList}`,
       ...(options.release ? [ '-Drelease' ] : []),
-      // PORTH_CPU=x86_64_v2: the CPU the program may assume, past the target's baseline (zig's -Dcpu)
-      ...(process.env.PORTH_CPU ? [ `-Dcpu=${process.env.PORTH_CPU}` ] : []),
+      // The processor the program may assume (zig's -Dcpu). On x86-64 that is x86-64-v2 unless PORTH_CPU says
+      // otherwise: SSE4.2, every processor of 2009 or later and what Windows 11 itself asks for. Math.floor, ceil and
+      // trunc are one instruction from SSE4.1 on and a call before it: birds runs 3% fewer cycles than built for the
+      // first 64-bit processors (PORTH_CPU=baseline), and 4 to 6% fewer built for AVX2, 2013 or later
+      // (PORTH_CPU=x86_64_v3). A profile (PORTH_PGO_USE) fits only the level it was made at.
+      ...(cpu ? [ `-Dcpu=${cpu}` ] : []),
       // PORTH_LTO=thin (or full): link-time optimization, porffor's builtins inlined across units
       ...(process.env.PORTH_LTO ? [ `-Dlto=${process.env.PORTH_LTO}` ] : []),
       // PORTH_PGO=<file>: a sample profile written by a --symbols build's PORTH_PROFILE_SAMPLES, compiled into the units
