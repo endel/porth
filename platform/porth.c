@@ -603,7 +603,16 @@ static void compose_run(void *p) {
 }
 static void present_run(void *p) {
   compose_run(p);
-  SDL_GL_SwapWindow(window);
+  // What a present costs the page's thread, which does not make it: PORTH_PRESENT_EVERY=<n> presents one frame in
+  // n, and PORTH_AB=skip-present one in four when on. Not for a program anyone looks at.
+  static int every = -1, skip;
+  static unsigned presents;
+  if (every < 0) {
+    const char *env = getenv("PORTH_PRESENT_EVERY");
+    every = env && atoi(env) > 1 ? atoi(env) : 1;
+    skip = porth_ab_is("skip-present");
+  }
+  if (++presents % (unsigned)(skip && !porth_ab_off ? 4 : every) == 0) SDL_GL_SwapWindow(window);
   porth_glq_presented();
 }
 
