@@ -1,0 +1,13 @@
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -266,10 +266,6 @@
+                     m_intrinsic_min_size.width = m_intrinsic_max_size.width;
+                 }
+             }
+-        } else if(!width.is_intrinsic_sizing() && is_scrollable_overflow(css().get_overflow_x()) &&
+-                  !is_one_of(css().get_display(), display_table_cell, display_table))
+-        {
+-            m_intrinsic_min_size.width = content_offset_width();
+         }
+ 
+         if(!css().get_height().is_predefined() && !css().get_height().has_percentage())

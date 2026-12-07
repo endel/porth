@@ -1,0 +1,13 @@
+--- a/src/line_box.cpp
++++ b/src/line_box.cpp
+@@ -363,8 +363,8 @@
+                (item->get_el()->css().get_display() == display_inline_text || item->get_el()->src_el()->is_break());
+     });
+ 
+-    // Keep atomic-only lines' sizing; text lines include the block strut only in standards mode.
+-    if(m_mode == no_quirks_mode && has_text)
++    // In standards mode every non-empty line includes the block strut, atomic-only lines too.
++    if(m_mode == no_quirks_mode && (has_text || !m_items.empty()))
+     {
+         const pixel_t half_leading = (m_default_line_height.computed_value - m_font_metrics.height) / 2_px;
+         line_max_height.add_item(-m_font_metrics.ascent - half_leading, m_font_metrics.base_line() + half_leading);

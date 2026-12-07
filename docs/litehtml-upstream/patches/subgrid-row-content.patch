@@ -1,0 +1,19 @@
+--- a/src/render_grid.cpp
++++ b/src/render_grid.cpp
+@@ -1003,6 +1003,16 @@
+                 context.render_width.value = context.width.value;
+                 context.size_mode         |= containing_block_context::size_mode_exact_width;
+             }
++            // The parent sizes these rows from the items' heights, so measure the content first: the rows the
++            // item would be stretched to are the parent's from before that sizing.
++            if(subgrid_rows && !child_subgrid_rows && stretch_height &&
++               children[index]->css().get_height().is_auto_or_none() && !children[index]->src_el()->is_replaced())
++            {
++                formatting_context measure_ctx = *fmt_ctx;
++                set_child_axes(index);
++                children[index]->render(left, top, context, &measure_ctx);
++                area_height = std::max(area_height, children[index]->height());
++            }
+             if((child_subgrid_rows || (stretch_height && children[index]->css().get_height().is_auto_or_none())) &&
+                !children[index]->src_el()->is_replaced())
+             {
