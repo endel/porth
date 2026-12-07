@@ -341,7 +341,8 @@ const prepare = () => {
   // PORTH_KEEP_TYPES=1: the project's own TypeScript modules reach porffor as written, named .mts, and it believes
   // their annotations as it does a .ts file's: a parameter, a variable or a return said to be a number, a string,
   // an array or a typed array is not tested for one (birds: 4.5% fewer instructions a frame, 2.8% fewer cycles,
-  // docs/handoff-speed.md). Off unless asked for, because TypeScript checks none of it at run time: a value that
+  // docs/handoff-speed.md), and neither is a member read through a class, an interface or a type that says what it
+  // is, in this module or one it imports (a further 4% of instructions and 5% of cycles). Off unless asked for, because TypeScript checks none of it at run time: a value that
   // is not what its annotation says (data cast with `as`, an index past the end) then computes with whatever its
   // bits are, and one taken for an array can end the program with an access violation. It needs porffor's
   // perf/math-storage of 2026-12-07 or later (the one pinned before loses the annotations at the first helper it
@@ -427,6 +428,41 @@ const prepare = () => {
     return `${imports.join('\n')}\nexport default function ${name}(self, postMessage, addEventListener, removeEventListener, close) {\n${body}\n}\n`;
   };
 
+  // every specifier `to` has a path for becomes that path. Matched by what it says, not how it is spelt: esbuild
+  // writes backslashes and non-ASCII characters as escapes
+  const respecify = (code, to) => code.replace(/(\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(["'])((?:\\.|(?!\2)[^\\\n])*)\2/g, (whole, before, quote, text) => {
+    const target = to(unescape(text), before);
+    return target === undefined ? whole : before + target;
+  });
+  // PORTH_KEEP_TYPES: a kept module's imports of types alone are not in esbuild's graph, which has them compiled
+  // away, and porffor follows them for what a type says of its members (`pose.yaw` is a number where the
+  // interface says so). Each is pointed at the mirror of the module it names, where that is a kept module too; a
+  // module nothing imports a value from is mirrored for its types alone and never compiled
+  // (Windows finds a file whatever the case it is asked for in)
+  const fold = file => process.platform === 'win32' ? file.toLowerCase() : file;
+  const byDisk = new Map(Object.keys(graph).map(file => [ fold(onDisk(file)), file ]));
+  const bare = new Map();
+  for (const file in graph) for (const record of graph[file].imports) {
+    if (!record.external && record.original && record.original[0] !== '.' && !bare.has(record.original)) bare.set(record.original, record.path);
+  }
+  const typeOnly = [];
+  const typeTarget = (text, source) => {
+    let file = bare.get(text);
+    if (text[0] === '.') {
+      const base = path.resolve(path.dirname(source), text);
+      const found = [ '', '.ts', '.tsx', '.mts', '/index.ts', '/index.tsx' ].map(x => base + x).find(x => fs.existsSync(x) && fs.statSync(x).isFile());
+      if (!found) return undefined;
+      file = byDisk.get(fold(found));
+      if (file === undefined) {
+        file = path.relative(fsRoot, found).split(path.sep).join('/');
+        if (!keepsTypes(file)) return undefined;
+        byDisk.set(fold(found), file);
+        typeOnly.push(file);
+      }
+    }
+    return file !== undefined && keepsTypes(file) ? JSON.stringify(mirror(file)) : undefined;
+  };
+
   for (const file in graph) {
     // esbuild's own helper modules (<define:...>) have nothing on disk
     if (file !== '<stdin>' && (file[0] === '<' || /^[a-z-]{2,}:/.test(file))) continue;
@@ -465,15 +501,14 @@ const prepare = () => {
     }
     // every specifier becomes the path esbuild resolved it to. Matched by what it says, not how it is spelt:
     // esbuild writes backslashes and non-ASCII characters as escapes
-    if (graph[file].imports.length > 0 && code) {
+    // (a kept module's imports of types alone are not in the graph: typeTarget)
+    if ((graph[file].imports.length > 0 || keepsTypes(file)) && code) {
       const targets = new Map();
       for (const record of graph[file].imports) {
         if (!record.external && record.original && !targets.has(record.original)) targets.set(record.original, JSON.stringify(mirror(record.path)));
       }
-      code = code.replace(/(\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(["'])((?:\\.|(?!\2)[^\\\n])*)\2/g, (whole, before, quote, text) => {
-        const target = targets.get(unescape(text));
-        return target === undefined ? whole : before + target;
-      });
+      const kept = keepsTypes(file);
+      code = respecify(code, (text, before) => targets.get(text) ?? (kept && before.startsWith('from') ? typeTarget(text, source) : undefined));
     }
     // a worker is started from its compiled-in script, not a URL
     if (code && code.includes('import.meta.url')) {
@@ -500,6 +535,12 @@ const prepare = () => {
     const to = mirror(file);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.writeFileSync(to, code);
+  }
+  // (the list grows while it is gone through: a module of types alone imports others)
+  for (let i = 0; i < typeOnly.length; i++) {
+    const source = onDisk(typeOnly[i]), to = mirror(typeOnly[i]);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.writeFileSync(to, respecify(fs.readFileSync(source, 'utf8'), (text, before) => before.startsWith('from') ? typeTarget(text, source) : undefined));
   }
   return mirror('<stdin>');
 };
