@@ -13,7 +13,10 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   alternating rounds, about 15:20 and 15:55, eleven rounds kept: `hm` 5.27-5.57 ms against 5.34-5.50, means 5.46
   and 5.43, 22.57 M cycles a frame on the main thread against 22.61 M; `hn` 5.46-5.76 against 5.42-5.63, means
   5.54 and 5.54, 23.11 M against 23.16 M; Chromium at its usual 22-23 M, so the series are not void; the first
-  round of `hm` read 73 M instructions a frame for porth, twice the work, and is dropped). Level is not ahead:
+  round of `hm` read 73 M instructions a frame for porth, twice the work, and is dropped). A third series at
+  about 18:00 with `birds-mt10use` (tuples typed as well) read 1.6% behind: 5.50-5.59 ms against 5.43-5.51, means
+  5.55 and 5.47, 23.01 M cycles against 22.80 M. **All 17 rounds: 5.52 ms against 5.48, 0.7% behind.** Level is
+  not ahead:
   what is left to take is below ("What's still worth exploring"), large pages first. That morning it was
   **about 7% longer** (four alternating rounds, about 11:30: `birds-kt1use`, compiled with `--bigint-by-unit` and with its TypeScript's types kept,
   5.72-5.84 ms against 5.30-5.51; the main thread's cycles a frame 24.0 M against 22.5 M. Five rounds at about
@@ -37,9 +40,10 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   committed after those is local until they say so again. Later that day, at their word again, `main` was moved to
   pin porffor 33000e28 (c45a5c1) and pushed with this file (4e98e65), CI green on both. `birds-bringup` is ahead of
   that by what the evening, the night and the morning added (3915c30, 3dbe223, 82856c8, d063cf7, 6f621e6, 073c704,
-  2bf5c63, e092140, e0c1079, 835414e, 8b2fd8a and this issue of the file), not pushed. porffor's
-  `perf/math-storage` is four commits ahead of what is pushed (65473183 `--bigint-by-unit`, 595f0cfc and c84fdd73
-  for TypeScript modules, db627c7d for typed members),
+  2bf5c63, e092140, e0c1079, 835414e, 8b2fd8a, d99b211, 920d649 and this issue of the file), not pushed. porffor's
+  `perf/math-storage` is six commits ahead of what is pushed (65473183 `--bigint-by-unit`, 595f0cfc and c84fdd73
+  for TypeScript modules, db627c7d for typed members, 2b9c749e for types beside a compiled module, 16f2d32e for
+  tuples),
   local as well. A push to `main` runs CI on Windows and macOS, and
   nothing else does but a pull request: see "Pitfalls that cost time" for what the merge's first run found.
   Leave **the birds repo (`~/Projects/birds`) untouched**: read it, build from it,
@@ -77,8 +81,8 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   uncommitted then, moving it and the fork's `porth` branch is the user's to ask for. `examples/.try/` (untracked) holds 37 small test programs
   that copy birds' hot patterns (dabs, pack, mathstore, icpoly, absent, upchain, setters, mapiter, …), each checked
   against node (`try.sh` builds and runs them, `cmp.sh` compares with node's output).
-- porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at db627c7d**
-  (four commits, local: not pushed, and porth's pointer not moved, so `vendor/porffor` shows as modified:
+- porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at 16f2d32e**
+  (six commits, with 2b9c749e and 16f2d32e after those named here, local: not pushed, and porth's pointer not moved, so `vendor/porffor` shows as modified:
   65473183 `--bigint-by-unit`, 595f0cfc and c84fdd73 for TypeScript modules, db627c7d for typed members, all in
   "Where it stands". Both
   switches reach a build only with this working tree or a copy of it: `--porffor=--bigint-by-unit`, and
@@ -96,7 +100,9 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   `node --experimental-import-text compiler/precompile.js` in vendor/porffor, **twice** if the new builtin is called
   earlier in its file than it is defined (it compiles to a call of undefined otherwise).
 - Node 26 is needed and isn't on PATH: `/c/Users/endel/AppData/Roaming/nvm/v26.12.1/node.exe`.
-- Builds: **`dist/birds-mt6use` is the best build** (2026-12-07 afternoon: as kt2use below, from the frozen copy
+- Builds: **`dist/birds-mt10use` is the newest build** (porffor 16f2d32e as the frozen copy `membertypes5`, porth
+  920d649, profile `birds-seed11-membertypes5-kept-x86_64_v3.profdata`; shown it reads no better than mt6use, see
+  the goal's lines). **`dist/birds-mt6use` is the one the level result was measured with** (2026-12-07 afternoon: as kt2use below, from the frozen copy
   `~/.cache/porth/porffor-snap/membertypes3`, the same code as db627c7d, with porth 8b2fd8a and the profile
   `~/.cache/porth/pgo/birds-seed11-membertypes3-kept-x86_64_v3.profdata`; again:
   `PORTH_KEEP_TYPES=1 BARGS=--porffor=--bigint-by-unit PORTH_CPU=x86_64_v3 pgochain2.sh <tag> C:/Users/endel/.cache/porth/porffor-snap/membertypes3`).
@@ -433,6 +439,28 @@ build with it (`PORTH_PGO_USE=<file.profdata>`).
     goal's lines): porth 22.6-23.1 M cycles a frame where kt1use read 24.0 M, more than hidden runs promise, so
     part of the morning's 7% may have been the morning's (one series each; a kt2use round beside mt6use in the
     same series would settle it).
+  - **A module that is not kept still says what its types are** (porth 920d649, porffor 2b9c749e). birds' audio,
+    net and graphics modules name browser globals and are compiled by esbuild as before, so `Spot`, `NestView`
+    and their like were types nobody could follow. porth now writes such a module's source beside its mirror as
+    `<mirror>.types.mts`, and the linker's `typesOf` reads that for types alone where the module it resolved is
+    not TypeScript. 224 more reads typed; 109 are left, all through package types (`Mesh3D`, `Texture`, ...;
+    `.d.ts` files are not followed). `examples/.try/twins`.
+  - **A tuple's element at a literal index is what the tuple says** (porffor 16f2d32e): `v[0]` of a
+    `[number, number, number]` is a number, since it cannot be past the end as far as the types go (an array's
+    element can, and stays tested). Not for a computed index, an optional element, or anything at or after a rest
+    element. birds has 229 such annotations (`Vec`, `RGB`): 3,000 more reads typed (20,265 in all), tests for a
+    number in its units 29,048 -> 25,937, shared slow calls 24,305 -> 22,667. `examples/.try/tuples`, traps
+    included, prints what node prints. A tuple shortened with `pop()` (TypeScript allows it) then reads
+    undefined as a number: garbage in the arithmetic, no fault. Not measured hidden; shown, no better (above).
+  - **Where the typed build's time is** (`birds-mt7s`, a `--symbols` build: `BARGS="--porffor=--bigint-by-unit
+    --symbols" bbuild.sh ...`; the scratch `bbuild.sh` no longer passes `--symbols` itself; sampled with
+    `PORTH_PROFILE=<file> PORTH_PROFILE_SAMPLES=<file> PORTH_PROFILE_AFTER=25`, both variables needed, then
+    `lines.mjs`; 10,659 samples by kind of line of C): property reads through the inline cache 14.0%, array
+    element reads and writes 11.8%, direct calls 9.6%, branches 9.6%, typed arrays 7.2%, f64 arithmetic 6.9%,
+    math 3.7%, the cache's shape tests 2.1%, arithmetic still guarded for a number 2.0%, keyed reads 1.7%. The
+    guarded arithmetic that types remove is nearly gone; what is left is the cost of reading a property and an
+    element at all. The hottest single line is the shared keyed read (`p__main__shared`, 1.4% and about 3% with
+    its neighbours), then `fbm`'s call of `noise2` and `hash2`'s return.
   - **The afternoon's hidden series were mostly void** (`mu` about 14:10, `mv` about 14:55): from the middle of a
     block on, runs at 1.9-2.8 GHz, 150-245 K misses, "too few seconds" twice. Windows Defender's scan
     (`MsMpEng` 0.9 of a core), `WmiPrvSE` and the user's Firefox were at work in the first, and the second came
@@ -877,8 +905,9 @@ user's security policy (ask first).
    yet; it is what the level result rests on). What is left, smallest first: a porth option and README lines,
    with the next bump of the pointer; the six modules of birds that stay untyped because they name a browser
    global porth renames (rename in the TypeScript, or give porffor the names it is not to bind); the 333 reads
-   through types of packages (`.d.ts` files are not followed); a parameter's type from its default value,
-   destructured parameters and variables, members that are functions; 29,174 tests for a number are left in
+   through types of packages (109 after the twins; `.d.ts` files are not followed); a parameter's type from its
+   default value, destructured parameters and variables (`const [x, y, z] = v` of a tuple), members that are
+   functions; 25,937 tests for a number are left in
    birds' units, most of them array elements and index conversions, which no annotation can vouch for; and types nobody wrote,
    which TypeScript's checker knows for every expression (the cast copy of the stroke test bounds it: 6% of such
    a function beyond the annotations). Each rests on the same trust as the switch and on no more.
