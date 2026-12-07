@@ -3,6 +3,7 @@
 // memory the call reads copied after them.
 #include "porth_gl.h"
 #include "porth_glq.h"
+#include "porth_ab.h"
 #include <SDL3/SDL.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,7 +31,7 @@ static unsigned char *ring;
 // and taken back by the next command's writes
 static struct {
   // the page's thread's own
-  _Alignas(64) uint32_t at, pending, seen_read, look_at;
+  _Alignas(64) uint32_t at, pending, seen_read, look_at, published;
   // how far the page's thread has written: read by the GL thread
   _Alignas(64) SDL_AtomicU32 written;
   // how far the GL thread has read: read by the page's thread only when the ring looks full
@@ -53,6 +54,30 @@ static int counting;
 static unsigned waits[256];
 static Uint64 waited, paced, restarts, reached;
 
+// Commands are written to the ring one by one and told to the GL thread in batches: telling it is a locked write to
+// a line the GL thread reads while it looks for work, so each one takes that line back from the other core, and
+// birds makes 1,880 GL calls a frame (the write alone was 0.5% of the page's thread in a profile). A batch is told
+// once PUBLISH_BYTES of commands are written, and whenever the page's thread is about to wait for the GL thread, has
+// a job for it (porth_glq_post), ends a frame or takes its turn at the events (porth_glq_flush). birds' frame is
+// 0.5% shorter for it (eight runs measured both ways, PORTH_AB=publish: 0.17% either way), and no shorter at 16 KB.
+// PORTH_GL_PUBLISH=<bytes>; 0 tells every command, as it was.
+// PORTH_GL_SPINS=<n>: how many times the GL thread looks for work before it sleeps (IDLE_SPINS). At 200 it burns a
+// third fewer cycles and birds' frame is no shorter.
+#define PUBLISH_BYTES 4096
+static uint32_t publish_bytes = PUBLISH_BYTES;
+static unsigned idle_spins = IDLE_SPINS;
+// PORTH_AB=publish, spins or restart: one run both ways (porth.c): when off every command is told, the GL thread
+// looks IDLE_SPINS times, the ring starts again only once the GL thread has run everything
+static int ab_publish, ab_spins, ab_restart;
+static inline void glq_publish(void) {
+  q.published = q.at;
+  SDL_SetAtomicU32(&q.written, q.at);
+  if (SDL_GetAtomicInt(&q.sleeping) && SDL_CompareAndSwapAtomicInt(&q.sleeping, 1, 0)) SDL_SignalSemaphore(wake);
+}
+void porth_glq_flush(void) {
+  if (porth_glq_on && !glq_here && q.published != q.at) glq_publish();
+}
+
 static void backoff(unsigned *spins) {
   if (++*spins < 20000) SDL_CPUPauseInstruction();
     else SDL_Delay(1);
@@ -61,6 +86,8 @@ static void backoff(unsigned *spins) {
 // waits until `bytes` past `at` are free
 static void room(uint32_t bytes) {
   if (q.at + bytes - q.seen_read <= RING_BYTES) return;
+  // what waits here for room is read first
+  if (q.published != q.at) glq_publish();
   const Uint64 t0 = counting ? SDL_GetPerformanceCounter() : 0;
   for (unsigned spins = 0;; backoff(&spins)) {
     q.seen_read = SDL_GetAtomicU32(&q.read_to);
@@ -71,12 +98,14 @@ static void room(uint32_t bytes) {
 
 // The ring is 16 MB and a frame of birds puts 340 KB through it. Left to run on, each frame's commands are written
 // to memory last touched 47 frames before, cold in every cache, and as much of the game's own data is pushed out of
-// the last-level cache to hold them. So when the GL thread has run all there is, the rest of the ring is skipped (the
-// marker that wraps it at its end, written early) and writing starts again from the beginning: the same few hundred
-// KB every frame, which stay in the two threads' own caches. Looked at with a frame's first command and then every
-// RESTART_LOOK bytes, not with each command: the look reads the line the GL thread writes its progress to.
-// The command must fit in what was written before (size <= off): the GL thread has nothing to read until this
-// command is committed, so room() would wait for space that only this command's commit can free.
+// the last-level cache to hold them. So when the GL thread has run nearly all there is, the rest of the ring is
+// skipped (the marker that wraps it at its end, written early) and writing starts again from the beginning: the same
+// few hundred KB every frame, which stay in the two threads' own caches. Looked at with a frame's first command and
+// then every RESTART_LOOK bytes, not with each command: the look reads the line the GL thread writes its progress to.
+// What the GL thread has yet to run lies just behind where writing stands, so the ring's beginning is free up to
+// there: the command and what is yet to run must each be a quarter of it at most. (Waiting for the GL thread to have
+// run everything, as this did, seldom holds at a frame's first command once commands are told in batches: the GL
+// thread is still presenting, and the ring ran to 1.6 MB. With this rule it stays under 420 KB.)
 // PORTH_GL_RING_RESTART=0 turns it off.
 static int restarting = 1;
 static uint32_t glq_again(uint32_t off, uint32_t size) {
@@ -85,9 +114,9 @@ static uint32_t glq_again(uint32_t off, uint32_t size) {
     return off;
   }
   q.look_at = q.at + RESTART_LOOK;
-  if (off < RESTART_LOOK || size > off) return off;
+  if (off < RESTART_LOOK) return off;
   q.seen_read = SDL_GetAtomicU32(&q.read_to);
-  if (q.seen_read != q.at) return off;
+  if (ab_restart && porth_ab_off ? q.seen_read != q.at || size > off : q.at - q.seen_read > off / 4 || size > off / 4) return off;
   glq_head *h = (glq_head *)(ring + off);
   h->run = NULL;
   h->size = RING_BYTES - off;
@@ -132,8 +161,7 @@ static inline void *glq_reserve(size_t args, size_t n, glq_fn run, void **data, 
 static inline void glq_commit(void) {
   q.at += q.pending;
   if (counting) q.commands++, q.bytes += q.pending;
-  SDL_SetAtomicU32(&q.written, q.at);
-  if (SDL_GetAtomicInt(&q.sleeping) && SDL_CompareAndSwapAtomicInt(&q.sleeping, 1, 0)) SDL_SignalSemaphore(wake);
+  if (q.at - q.published >= (ab_publish && porth_ab_off ? 0u : publish_bytes)) glq_publish();
 }
 
 typedef struct { glq_fn fn; void *arg; SDL_AtomicInt *done; } glq_waiting;
@@ -151,6 +179,7 @@ static void glq_wait(glq_fn fn, void *arg, int which) {
   w->arg = arg;
   w->done = &done;
   glq_commit();
+  if (q.published != q.at) glq_publish();
   const Uint64 t0 = counting ? SDL_GetPerformanceCounter() : 0;
   for (unsigned spins = 0; !SDL_GetAtomicInt(&done); backoff(&spins)) {}
   if (counting) {
@@ -240,12 +269,14 @@ static void post_run(void *p) {
 
 void porth_glq_post(void (*fn)(void *), const void *arg, size_t bytes) {
   void *data = NULL, *heap = NULL;
-  glq_posted *q = glq_reserve(sizeof *q, bytes, post_run, &data, &heap);
+  glq_posted *post = glq_reserve(sizeof *post, bytes, post_run, &data, &heap);
   if (bytes) memcpy(data, arg, bytes);
-  q->fn = fn;
-  q->data = data;
-  q->heap = heap;
+  post->fn = fn;
+  post->data = data;
+  post->heap = heap;
   glq_commit();
+  // told at once: another thread may be waiting for what it does (a canvas square's pixels, porth.c)
+  if (q.published != q.at) glq_publish();
 }
 
 void porth_glq_call(void (*fn)(void *), void *arg) {
@@ -278,6 +309,8 @@ static void report(void) {
 }
 
 void porth_glq_pace(void) {
+  // the frame's last commands and its present
+  if (q.published != q.at) glq_publish();
   // the next command looks whether the ring can start again (glq_again)
   if (restarting) q.look_at = q.at;
   if (counting && (q.at & (RING_BYTES - 1)) > reached) reached = q.at & (RING_BYTES - 1);
@@ -308,7 +341,8 @@ static int SDLCALL glq_main(void *unused) {
   while (!SDL_GetAtomicInt(&stopping)) {
     uint32_t end = SDL_GetAtomicU32(&q.written);
     if (end == r) {
-      for (unsigned spins = 0; spins < IDLE_SPINS && (end = SDL_GetAtomicU32(&q.written)) == r; spins++) SDL_CPUPauseInstruction();
+      const unsigned looks = ab_spins && porth_ab_off ? IDLE_SPINS : idle_spins;
+      for (unsigned spins = 0; spins < looks && (end = SDL_GetAtomicU32(&q.written)) == r; spins++) SDL_CPUPauseInstruction();
       if (end == r) {
         SDL_SetAtomicInt(&q.sleeping, 1);
         // the page's thread wakes only a sleeper it sees: it saw this one if it cleared the flag
@@ -360,6 +394,12 @@ int porth_glq_start(void *window, void *context) {
   const char *queued = getenv("PORTH_GL_FRAMES");
   if (queued && atoi(queued) >= 0) most_in_flight = atoi(queued);
   counting = getenv("PORTH_GL_THREAD_STATS") != NULL;
+  const char *publish = getenv("PORTH_GL_PUBLISH"), *spins = getenv("PORTH_GL_SPINS");
+  if (publish && atoi(publish) >= 0) publish_bytes = (uint32_t)atoi(publish);
+  if (spins && atoi(spins) >= 0) idle_spins = (unsigned)atoi(spins);
+  ab_publish = porth_ab_is("publish");
+  ab_spins = porth_ab_is("spins");
+  ab_restart = porth_ab_is("restart");
   const char *again = getenv("PORTH_GL_RING_RESTART");
   if (again && atoi(again) == 0) restarting = 0;
   glq_window = window;

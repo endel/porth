@@ -3,6 +3,7 @@
 #include "porth_audio.h"
 #include "porth_html.h"
 #include "porth_glq.h"
+#include "porth_canvas.h"
 #include "porth_ab.h"
 #ifdef PORTH_XR
 #include "porth_xr_gl.h"
@@ -683,8 +684,9 @@ double porth_max_fps(void) {
 // counts as its middle frame: one frame in twenty of birds is two fifths longer than the middle one (a collection,
 // a chunk arriving), and a mean over 15 frames is mostly those. At exit: each side's mean over all its frames, and the mean
 // and the middle of the differences between neighbouring blocks. PORTH_AB_AFTER=<frames> (1200) leaves loading out.
-// The switches: canvas-compose (porth_html.cpp), and burn, which keeps the page's thread busy for 50 millionths of
-// a second a frame when off: what a run of this length can tell.
+// The switches: publish, spins and restart (porth_glq.c, porth_canvas.c), canvas-compose (porth_html.cpp), and
+// burn, which keeps the page's thread busy for 50 millionths of a second a frame when off: what a run of this
+// length can tell.
 // It tells nothing once the frames wait for the GL thread (in a long run of birds the frame goes from 5.5 ms to
 // 9.6 while its script stays at 6): keep runs short and rest the machine between them.
 int porth_ab_off;
@@ -1072,6 +1074,9 @@ static int finger_slot(SDL_FingerID id, bool claim) {
 }
 
 int porth_pump(void) {
+  // each turn of the loop: what was queued for the GL thread and the canvas thread since their last batch
+  porth_glq_flush();
+  porth_canvas_flush();
   event_count = 0;
   scripted_input();
   SDL_Event ev;

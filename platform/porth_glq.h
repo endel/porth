@@ -20,4 +20,6 @@ void porth_glq_release(void);
 void porth_glq_presented(void);
 // on the page's thread, after queueing a present: waits while more frames than allowed are queued
 void porth_glq_pace(void);
+// on the page's thread: the GL thread is told of every command queued so far (they are told in batches otherwise)
+void porth_glq_flush(void);
 #endif

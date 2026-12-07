@@ -63,4 +63,7 @@ void porth_canvas_measure(int id, const char *utf8, float *out);
 /** The number-only calls above by index: see the switch in porth_canvas.c. */
 void porth_canvas_op(int id, int op, float a, float b, float c, float d, float e, float f);
 
+/** With the drawing on a thread of its own (porth_canvas.c), calls reach it in batches: this sends what is queued. */
+void porth_canvas_flush(void);
+
 #endif

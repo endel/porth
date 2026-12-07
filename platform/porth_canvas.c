@@ -1,6 +1,7 @@
 // CanvasRenderingContext2D's drawing, on plutovg. The JS side keeps the DOM's state model (styles, fonts,
 // alignment) and calls in here with numbers; pixels come back as straight RGBA for texture uploads.
 #include "porth_canvas.h"
+#include "porth_ab.h"
 #include <plutovg.h>
 #include <SDL3/SDL.h>
 #include <stdlib.h>
@@ -31,11 +32,18 @@ static plutovg_font_face_cache_t *fonts;
 #define CQ_HEAD 16
 // a call carrying more than this waits for the queue and runs on the page's thread instead
 #define CQ_LARGEST (CQ_RING / 8)
-#define CQ_IDLE_SPINS 4000
 typedef void (*cq_fn)(void *);
 typedef struct { cq_fn run; uint32_t size; } cq_head;
 static unsigned char *cq_ring;
-static uint32_t cq_at, cq_seen, cq_pending;
+static uint32_t cq_at, cq_seen, cq_pending, cq_published;
+// calls are told to the canvas thread in batches, as GL commands are to the GL thread (porth_glq.c): once this many
+// bytes are queued, and when the page's thread waits for the canvas thread, gives it a job (porth_canvas_post) or
+// takes its turn at the events (porth_canvas_flush). PORTH_CANVAS_PUBLISH=<bytes>; 0 tells every call, as it was.
+// PORTH_CANVAS_SPINS=<n>: how many times the canvas thread looks for work before it sleeps.
+#define CQ_IDLE_SPINS 4000
+static uint32_t cq_publish_bytes = 4096;
+static unsigned cq_idle_spins = CQ_IDLE_SPINS;
+static int cq_ab_publish, cq_ab_spins;
 static SDL_AtomicU32 cq_written, cq_read;
 static SDL_AtomicInt cq_sleeping;
 static SDL_Semaphore *cq_wake;
@@ -49,7 +57,8 @@ static int SDLCALL cq_main(void *unused) {
   for (;;) {
     uint32_t end = SDL_GetAtomicU32(&cq_written);
     if (end == r) {
-      for (unsigned spins = 0; spins < CQ_IDLE_SPINS && (end = SDL_GetAtomicU32(&cq_written)) == r; spins++) SDL_CPUPauseInstruction();
+      const unsigned looks = cq_ab_spins && porth_ab_off ? CQ_IDLE_SPINS : cq_idle_spins;
+      for (unsigned spins = 0; spins < looks && (end = SDL_GetAtomicU32(&cq_written)) == r; spins++) SDL_CPUPauseInstruction();
       if (end == r) {
         SDL_SetAtomicInt(&cq_sleeping, 1);
         // the page's thread wakes only a sleeper it sees: it saw this one if it cleared the flag
@@ -73,6 +82,11 @@ static int cq_queued(void) {
   if (cq_state < 0) {
     cq_state = 0;
     const char *env = SDL_getenv("PORTH_CANVAS_THREAD");
+    const char *publish = SDL_getenv("PORTH_CANVAS_PUBLISH"), *spins = SDL_getenv("PORTH_CANVAS_SPINS");
+    if (publish && atoi(publish) >= 0) cq_publish_bytes = (uint32_t)atoi(publish);
+    if (spins && atoi(spins) >= 0) cq_idle_spins = (unsigned)atoi(spins);
+    cq_ab_publish = porth_ab_is("publish");
+    cq_ab_spins = porth_ab_is("spins");
     if (!(env && env[0] == '0')) {
       cq_ring = malloc(CQ_RING);
       cq_wake = SDL_CreateSemaphore(0);
@@ -89,8 +103,14 @@ static void cq_spin(unsigned *spins) {
   if (++*spins < 20000) SDL_CPUPauseInstruction();
     else SDL_Delay(1);
 }
+static void cq_publish(void) {
+  cq_published = cq_at;
+  SDL_SetAtomicU32(&cq_written, cq_at);
+  if (SDL_GetAtomicInt(&cq_sleeping) && SDL_CompareAndSwapAtomicInt(&cq_sleeping, 1, 0)) SDL_SignalSemaphore(cq_wake);
+}
 static void cq_room(uint32_t bytes) {
   if (cq_at + bytes - cq_seen <= CQ_RING) return;
+  if (cq_published != cq_at) cq_publish();
   for (unsigned spins = 0;; cq_spin(&spins)) {
     cq_seen = SDL_GetAtomicU32(&cq_read);
     if (cq_at + bytes - cq_seen <= CQ_RING) return;
@@ -116,16 +136,24 @@ static void *cq_post(cq_fn run, size_t bytes) {
   cq_pending = size;
   return (unsigned char *)h + CQ_HEAD;
 }
+// PORTH_CANVAS_THREAD_STATS=1: every 600 turns of the loop, what a turn queued and how long the page's thread
+// waited for the canvas thread to have drawn it
+static int cq_counting = -1;
+static unsigned cq_calls, cq_waits, cq_turns;
+static Uint64 cq_bytes, cq_waited;
 static void cq_commit(void) {
+  if (cq_counting > 0) cq_calls++, cq_bytes += cq_pending;
   cq_at += cq_pending;
-  SDL_SetAtomicU32(&cq_written, cq_at);
-  if (SDL_GetAtomicInt(&cq_sleeping) && SDL_CompareAndSwapAtomicInt(&cq_sleeping, 1, 0)) SDL_SignalSemaphore(cq_wake);
+  if (cq_at - cq_published >= (cq_ab_publish && porth_ab_off ? 0u : cq_publish_bytes)) cq_publish();
 }
 // everything queued drawn: the canvases are the page's thread's until it queues again
 static void cq_drain(void) {
   if (cq_state != 1 || !cq_producer) return;
+  if (cq_published != cq_at) cq_publish();
+  const Uint64 t0 = cq_counting > 0 ? SDL_GetPerformanceCounter() : 0;
   for (unsigned spins = 0; SDL_GetAtomicU32(&cq_read) != cq_at; cq_spin(&spins)) {}
   cq_seen = cq_at;
+  if (cq_counting > 0) cq_waits++, cq_waited += SDL_GetPerformanceCounter() - t0;
 }
 
 // each canvas's font as the page's thread last set it, through save and restore, for measureText
@@ -199,7 +227,19 @@ int porth_canvas_post(void (*fn)(void *), const void *arg, size_t bytes) {
   void *a = cq_post(fn, bytes);
   if (bytes) memcpy(a, arg, bytes);
   cq_commit();
+  if (cq_published != cq_at) cq_publish();
   return 1;
+}
+// on the page's thread: the canvas thread is told of every call queued so far
+void porth_canvas_flush(void) {
+  if (cq_state == 1 && cq_producer && cq_published != cq_at) cq_publish();
+  if (cq_counting < 0) cq_counting = SDL_getenv("PORTH_CANVAS_THREAD_STATS") != NULL;
+  if (cq_counting > 0 && ++cq_turns == 600) {
+    fprintf(stderr, "porth: canvas thread, a turn of the loop: %.1f calls and %.1f KB queued, %.2f waits for it of %.3f ms together\n",
+      cq_calls / 600.0, cq_bytes / 600.0 / 1024, cq_waits / 600.0, cq_waited * 1000.0 / SDL_GetPerformanceFrequency() / 600.0);
+    cq_turns = cq_calls = cq_waits = 0;
+    cq_bytes = cq_waited = 0;
+  }
 }
 plutovg_surface_t *porth_canvas_surface_queued(int id) { return id > 0 && id < MAX_CANVASES ? canvases[id].surface : NULL; }
 
