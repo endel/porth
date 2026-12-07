@@ -1,4 +1,4 @@
-# Handoff: birds speed against Chrome (2026-12-07, eighth issue)
+# Handoff: birds speed against Chrome (2026-12-07, ninth issue)
 
 For a fresh session picking up the speed work. Background and history are in `docs/roadmap.md` ("Speed: the plan",
 newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/gl-thread.md` and
@@ -7,9 +7,15 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
 ## The goal and the rules
 
 - **Goal** (a Stop hook enforces it and fires after every turn): "benchmarks for 'birds' project built with
-  porth+porffor should beat Chrome". It is **not met**. With both windows on a lit screen and neither held to the
-  display's rate, the best porth build's frame is **about 7% longer than Chromium's** (four alternating rounds,
-  2026-12-07 about 11:30: `birds-kt1use`, compiled with `--bigint-by-unit` and with its TypeScript's types kept,
+  porth+porffor should beat Chrome". It is **not met, and level since the afternoon of 2026-12-07**. With both
+  windows on a lit screen and neither held to the display's rate, the best porth build's frame is **as long as
+  Chromium's** (`birds-mt6use`: types kept and members typed through them, "Where it stands"; two series of
+  alternating rounds, about 15:20 and 15:55, eleven rounds kept: `hm` 5.27-5.57 ms against 5.34-5.50, means 5.46
+  and 5.43, 22.57 M cycles a frame on the main thread against 22.61 M; `hn` 5.46-5.76 against 5.42-5.63, means
+  5.54 and 5.54, 23.11 M against 23.16 M; Chromium at its usual 22-23 M, so the series are not void; the first
+  round of `hm` read 73 M instructions a frame for porth, twice the work, and is dropped). Level is not ahead:
+  what is left to take is below ("What's still worth exploring"), large pages first. That morning it was
+  **about 7% longer** (four alternating rounds, about 11:30: `birds-kt1use`, compiled with `--bigint-by-unit` and with its TypeScript's types kept,
   5.72-5.84 ms against 5.30-5.51; the main thread's cycles a frame 24.0 M against 22.5 M. Five rounds at about
   09:00 with `birds-bu1use`, the same without the types, read 6.5%: 5.61-5.94 ms against 5.34-5.58, 24.2 M
   against 22.4 M. With windows shown the two cannot be told apart; hidden, the types take 2.8% of the cycles
@@ -31,8 +37,9 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   committed after those is local until they say so again. Later that day, at their word again, `main` was moved to
   pin porffor 33000e28 (c45a5c1) and pushed with this file (4e98e65), CI green on both. `birds-bringup` is ahead of
   that by what the evening, the night and the morning added (3915c30, 3dbe223, 82856c8, d063cf7, 6f621e6, 073c704,
-  2bf5c63, e092140, e0c1079 and this issue of the file), not pushed. porffor's `perf/math-storage` is three
-  commits ahead of what is pushed (65473183 `--bigint-by-unit`, 595f0cfc and c84fdd73 for TypeScript modules),
+  2bf5c63, e092140, e0c1079, 835414e, 8b2fd8a and this issue of the file), not pushed. porffor's
+  `perf/math-storage` is four commits ahead of what is pushed (65473183 `--bigint-by-unit`, 595f0cfc and c84fdd73
+  for TypeScript modules, db627c7d for typed members),
   local as well. A push to `main` runs CI on Windows and macOS, and
   nothing else does but a pull request: see "Pitfalls that cost time" for what the merge's first run found.
   Leave **the birds repo (`~/Projects/birds`) untouched**: read it, build from it,
@@ -70,9 +77,10 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   uncommitted then, moving it and the fork's `porth` branch is the user's to ask for. `examples/.try/` (untracked) holds 37 small test programs
   that copy birds' hot patterns (dabs, pack, mathstore, icpoly, absent, upchain, setters, mapiter, …), each checked
   against node (`try.sh` builds and runs them, `cmp.sh` compares with node's output).
-- porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at c84fdd73**
-  (three commits, local: not pushed, and porth's pointer not moved, so `vendor/porffor` shows as modified:
-  65473183 `--bigint-by-unit`, 595f0cfc and c84fdd73 for TypeScript modules, all in "Where it stands". Both
+- porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at db627c7d**
+  (four commits, local: not pushed, and porth's pointer not moved, so `vendor/porffor` shows as modified:
+  65473183 `--bigint-by-unit`, 595f0cfc and c84fdd73 for TypeScript modules, db627c7d for typed members, all in
+  "Where it stands". Both
   switches reach a build only with this working tree or a copy of it: `--porffor=--bigint-by-unit`, and
   `PORTH_KEEP_TYPES=1` in the environment, which with the pinned compiler does not build. A porth option for
   each and lines in the README belong with the next bump). Under it **33000e28**
@@ -88,7 +96,14 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   `node --experimental-import-text compiler/precompile.js` in vendor/porffor, **twice** if the new builtin is called
   earlier in its file than it is defined (it compiles to a call of undefined otherwise).
 - Node 26 is needed and isn't on PATH: `/c/Users/endel/AppData/Roaming/nvm/v26.12.1/node.exe`.
-- Builds: **`dist/birds-kt2use` and `dist/birds-kt1use` are the best builds**, level with each other (2026-12-07:
+- Builds: **`dist/birds-mt6use` is the best build** (2026-12-07 afternoon: as kt2use below, from the frozen copy
+  `~/.cache/porth/porffor-snap/membertypes3`, the same code as db627c7d, with porth 8b2fd8a and the profile
+  `~/.cache/porth/pgo/birds-seed11-membertypes3-kept-x86_64_v3.profdata`; again:
+  `PORTH_KEEP_TYPES=1 BARGS=--porffor=--bigint-by-unit PORTH_CPU=x86_64_v3 pgochain2.sh <tag> C:/Users/endel/.cache/porth/porffor-snap/membertypes3`).
+  Steps on the way to it, to compare with: `birds-ft2use` (class fields only, copy `fieldtypes1`), `birds-mt2use`
+  (members within one module, `membertypes1`), `birds-mt4use` (across modules, `membertypes2`: **has the
+  `new Map()` hole described in "Where it stands", don't ship it**). Before those,
+  `dist/birds-kt2use` and `dist/birds-kt1use`, level with each other (2026-12-07:
   `--porffor=--bigint-by-unit`, `PORTH_KEEP_TYPES=1`, `PORTH_CPU=x86_64_v3`, porth e0c1079's platform code;
   kt2use from the frozen copy `~/.cache/porth/porffor-snap/c84fdd73` (the same code as `typed2`) with the
   profile `~/.cache/porth/pgo/birds-seed11-typed2-kept-x86_64_v3.profdata`, kt1use from `typed1`, which is
@@ -385,6 +400,44 @@ build with it (`PORTH_PGO_USE=<file.profdata>`).
     so some typed units had more tests than untyped ones (trees.ts, boat.ts). 4.8% fewer slow-path calls in
     birds' units, and a frame is the same (`ktb` series: `birds-kt2use` 38.07 M instructions and 19.99 M cycles
     at 118 K misses against kt1use 38.05 M and 20.36 M at 125 K, five runs each).
+  - **A member read through a type that says what it is needs no test** (porffor db627c7d, porth 8b2fd8a; with
+    typed input only, so behind `PORTH_KEEP_TYPES=1`). A pass in `compiler/typescript.js` (`moduleTypes`) collects
+    what the module's classes, interfaces, type literals and aliases say of their members, follows scopes, and
+    wraps a read in the `as T` the compiler already believes: `pose.yaw`, `this.f32`, the result of a method
+    call, `a[i].x` where the array's element type is known (the element itself stays tested: past the end it is
+    undefined), the element an array hands its callback (`forEach`, `map`, `filter`, `sort`, `reduce`, ...), what
+    `at`, `pop`, `find` give and what `slice`, `filter` keep, a Map's `get` and `values()`, a Set's values, a
+    Record's value by key, a `for...of` variable. Types are followed into the TypeScript modules a module imports
+    (the linker's `typesOf` parses the other module for its types only; porth points a kept module's type-only
+    imports at the mirrors and mirrors modules of types alone, which esbuild's graph does not have).
+    **The rules that keep it sound**, each with a trap in `examples/.try/membertypes`, `membertypes2`, `mapsub`,
+    `fieldtypes` (all print what node prints; `unitsts.sh <program>` builds with an older frozen copy and the
+    working tree and counts the tests): never for a member or a value that may be missing (`?`, `| null`,
+    `| undefined`, an optional chain), but a definite `!` field is believed; a name a scope shadows anywhere in
+    the module is left alone (a type parameter called like a shape hides the shape module-wide); `new X()` is X
+    as a value, so an `interface Map` beside `new Map<K, V>()` is not what that makes (**a hole of the pass's
+    first cross-module version, in `birds-mt4use`, closed by the `NewOf` node and the `values` set**); a type
+    reference to a name the module itself declares or imports is no longer taken for the builtin of that name
+    (`ownTypeNames`); a subclass of Map or Set works where the annotation says Map or Set.
+    `--no-member-types` (through `--porffor=`) turns the pass off, `PORF_MEMBER_TYPES=1` prints at exit how many
+    reads it typed and which imported types it could not follow (birds: 16,974 typed, 333 not followed: `Spot`
+    93, `NestView` 60, Pixi's and the engine's types). In birds' own units, tests for a number / calls of the
+    shared slow paths / lines of C: annotations alone 45,654 / 35,023 / 1,057,184; class fields 43,003 / 33,645 /
+    1,034,540; members in one module 34,540 / 27,855 / 972,303; across modules with callbacks 29,604 / 25,295 /
+    952,028; with Maps, Sets and Records (db627c7d) 29,174 / 24,394 / 950,184 (`unitcount.sh <tag>`). A frame,
+    hidden (`mt` series, six clean runs each, about 13:30): kt2use 38.24 M instructions and 20.24 M cycles at
+    122 K misses, ft2use 37.41 M and 19.89 M at 125 K, mt2use 36.87 M and 19.21 M at 116 K: **3.6% fewer
+    instructions and 5.1% fewer cycles** (about 3.3% at equal misses). The later steps add little a frame:
+    mt4use 36.3-36.9 M and 18.9-19.4 M, mt6use 36.09 M and 19.19 M over three clean runs against mt2use's 36.53 M
+    and 18.96 M in one (`mu` and `mv` series, both mostly void, below). Shown, it is what closed the gap (the
+    goal's lines): porth 22.6-23.1 M cycles a frame where kt1use read 24.0 M, more than hidden runs promise, so
+    part of the morning's 7% may have been the morning's (one series each; a kt2use round beside mt6use in the
+    same series would settle it).
+  - **The afternoon's hidden series were mostly void** (`mu` about 14:10, `mv` about 14:55): from the middle of a
+    block on, runs at 1.9-2.8 GHz, 150-245 K misses, "too few seconds" twice. Windows Defender's scan
+    (`MsMpEng` 0.9 of a core), `WmiPrvSE` and the user's Firefox were at work in the first, and the second came
+    straight after a 20-minute profile chain on a hot laptop. `blocks.sh` keeps only runs at 3 GHz or more with
+    30 M instructions or more and under 160 K misses; of 36 runs it kept 11. Rest the machine after a chain.
   - The stroke test written in TypeScript (examples/.try/emitts as a programmer writes it, emittsc with every
     read cast to what the checker knows; `tryts.sh`, timed in turn with `turns.sh`): 31.4 ms a pass with the
     types compiled away, 29.5 with them kept, 27.6 with the casts, node 14.0. Annotations give 6% of such a
@@ -817,13 +870,16 @@ user's security policy (ask first).
    three levels counted). The choices: leave it an option and say so in the docs; make v2 the default (SSE4.2,
    which Windows 11 itself asks for); build two programs and start the one the processor allows; or v3 by
    default. With a profile, each level needs the profile made at that level.
-16. **TypeScript's types: done behind a switch on 2026-12-07** (`PORTH_KEEP_TYPES=1`, porth e0c1079 with porffor
-   595f0cfc or later; "Where it stands": 4.5% of birds' instructions and 2.8% of its cycles, hidden). What is
-   left, smallest first: a porth option and README lines, with the next bump of the pointer; the six modules of
-   birds that stay untyped because they name a browser global porth renames (rename in the TypeScript, or give
-   porffor the names it is not to bind); annotations porffor reads and does not use (a class field's
-   `private f32: Float32Array`, an interface's members, the element type of `number[]`: `this.f32[i] = x` and
-   `t.p[0]` are tested at every use, and such reads are most of the 45,685 tests left); and types nobody wrote,
+16. **TypeScript's types: done behind a switch on 2026-12-07** (`PORTH_KEEP_TYPES=1`, porth e0c1079 and 8b2fd8a
+   with porffor db627c7d or later; "Where it stands": annotations 4.5% of birds' instructions and 2.8% of its
+   cycles, hidden, and members read through their types a further 3.6% and 5.1%; level with Chromium shown).
+   **Whether believing annotations is ever more than a switch one asks for is the user's to decide** (not asked
+   yet; it is what the level result rests on). What is left, smallest first: a porth option and README lines,
+   with the next bump of the pointer; the six modules of birds that stay untyped because they name a browser
+   global porth renames (rename in the TypeScript, or give porffor the names it is not to bind); the 333 reads
+   through types of packages (`.d.ts` files are not followed); a parameter's type from its default value,
+   destructured parameters and variables, members that are functions; 29,174 tests for a number are left in
+   birds' units, most of them array elements and index conversions, which no annotation can vouch for; and types nobody wrote,
    which TypeScript's checker knows for every expression (the cast copy of the stroke test bounds it: 6% of such
    a function beyond the annotations). Each rests on the same trust as the switch and on no more.
 
@@ -922,6 +978,11 @@ user's security policy (ask first).
     to try a compiler switch without editing build.zig.
 
 ## Pitfalls that cost time
+
+- **Don't edit `bin/porth.js` while a profile chain runs**: `pgochain2.sh` builds three times with the working
+  tree's porth, and a frozen copy exists only for the compiler.
+- **A source edit made through a script arrives a backslash short** where the text has one (a regular
+  expression): write the pattern without backslashes, or take it from the file as `edit_typeimports.py` does.
 
 - **A head-to-head can be wrong for both sides at once and still look fair.** `x4` and `x5` on 2026-12-07 ("Where
   it stands") took turns correctly on a machine `quiet.sh` had passed, and read porth 16 to 20% ahead. What gave
