@@ -48,7 +48,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #endif
 
 static SDL_Window *window;
-static unsigned default_framebuffer, system_framebuffer;
+static unsigned default_framebuffer, system_framebuffer, system_renderbuffer;
 // multisampling done here, in the canvas's own buffer, where the system's framebuffer has none
 static int own_samples;
 static SDL_GLContext context;
@@ -276,6 +276,7 @@ int porth_open(const char *title, double w, double h, int antialias) {
   }
 #if PORTH_MOBILE
   system_framebuffer = (unsigned)SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_OPENGL_FRAMEBUFFER_NUMBER, 0);
+  system_renderbuffer = (unsigned)SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_OPENGL_RENDERBUFFER_NUMBER, 0);
 #endif
   default_framebuffer = system_framebuffer;
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
@@ -441,6 +442,14 @@ void porth_overlay_update(void) {
   int w = 0, h = 0, stride = 0;
   const unsigned char *px = porth_html_pixels(&w, &h, &stride);
   overlay_on = px != NULL;
+  if (presenter) {
+    int x = 0, y = 0, dw = w, dh = h;
+    if (px && !porth_html_dirty(&x, &y, &dw, &dh) && w == overlay_w && h == overlay_h) return;
+    overlay_w = w;
+    overlay_h = h;
+    if (presenter->overlay) presenter->overlay(px, stride, w, h, x, y, dw, dh);
+    return;
+  }
   if (!px || !context) return;
   // only the part painted since the last upload goes up again
   overlay_pixels o = { px, stride / 4, w != overlay_w || h != overlay_h, w, h, 0, 0, w, h };
@@ -601,6 +610,19 @@ static void compose_run(void *p) {
   const frame_end *f = p;
   compose(f->w, f->h, f->overlay);
 }
+// UIKit presents whichever renderbuffer is bound, and SDL expects its own to be: the page's last one
+// (a renderer's depth or multisample buffer) would be shown instead, the screen left on an old frame
+static void swap_window(void) {
+#if PORTH_MOBILE
+  GLint bound = 0;
+  glGetIntegerv(GL_RENDERBUFFER_BINDING, &bound);
+  if (system_renderbuffer && (GLuint)bound != system_renderbuffer) glBindRenderbuffer(GL_RENDERBUFFER, system_renderbuffer);
+  SDL_GL_SwapWindow(window);
+  if (system_renderbuffer && (GLuint)bound != system_renderbuffer) glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)bound);
+#else
+  SDL_GL_SwapWindow(window);
+#endif
+}
 static void present_run(void *p) {
   compose_run(p);
   // What a present costs the page's thread, which does not make it: PORTH_PRESENT_EVERY=<n> presents one frame in
@@ -612,7 +634,7 @@ static void present_run(void *p) {
     every = env && atoi(env) > 1 ? atoi(env) : 1;
     skip = porth_ab_is("skip-present");
   }
-  if (++presents % (unsigned)(skip && !porth_ab_off ? 4 : every) == 0) SDL_GL_SwapWindow(window);
+  if (++presents % (unsigned)(skip && !porth_ab_off ? 4 : every) == 0) swap_window();
   porth_glq_presented();
 }
 
@@ -795,7 +817,7 @@ void porth_present(void) {
       return;
     }
     compose(f.w, f.h, f.overlay);
-    SDL_GL_SwapWindow(window);
+    swap_window();
   }
 }
 
@@ -876,6 +898,12 @@ void porth_gamepad_rumble(int slot, double strong, double weak, double ms) {
 
 int porth_pointer_lock(int on) {
   return window && SDL_SetWindowRelativeMouseMode(window, on != 0);
+}
+
+void porth_text_input(int on) {
+  if (!window) return;
+  if (on) SDL_StartTextInput(window);
+  else SDL_StopTextInput(window);
 }
 
 int porth_fullscreen(int on) {
@@ -1009,7 +1037,7 @@ static porth_event *queue(int type, double x, double y) {
   return e;
 }
 
-// PORTH_INPUT="60 down W; 240 up W; 100 move 640 400; 120 press 0; 130 release 0; 135 rel 8 -2; 140 pad 0 1; 150 stick 1 -0.5; 160 blur; 170 focus":
+// PORTH_INPUT="60 down W; 240 up W; 100 move 640 400; 120 press 0; 130 release 0; 135 rel 8 -2; 140 pad 0 1; 150 stick 1 -0.5; 160 blur; 170 focus; 180 type hi; 190 wheel 0 -12":
 // input posted to SDL's queue at those pump counts, so a run can be driven (and checked) with no one at the keyboard.
 // rel moves the pointer by that much, pad sets a standard-mapping button's value, stick an axis's
 static void scripted_input(void) {
@@ -1055,6 +1083,25 @@ static void scripted_input(void) {
       ev.button.down = verb[0] == 'p';
       ev.button.x = scripted_x;
       ev.button.y = scripted_y;
+    } else if (!strcmp(verb, "wheel")) {
+      // (in SDL's units: a notch, or a tenth of a pixel on a Mac's trackpad; up is positive)
+      sscanf(script, " %f %f%n", &x, &y, &used);
+      script += used;
+      ev.type = SDL_EVENT_MOUSE_WHEEL;
+      ev.wheel.x = x;
+      ev.wheel.y = y;
+      ev.wheel.mouse_x = scripted_x;
+      ev.wheel.mouse_y = scripted_y;
+    } else if (!strcmp(verb, "type")) {
+      // text as a keyboard's, typed whether or not the page asked for any
+      static char typed[8][32];
+      static int next;
+      char *text = typed[next++ & 7];
+      text[0] = 0;
+      sscanf(script, " %31[^;]%n", text, &used);
+      script += used;
+      ev.type = SDL_EVENT_TEXT_INPUT;
+      ev.text.text = text;
     } else if (!strcmp(verb, "blur") || !strcmp(verb, "focus")) {
       ev.type = verb[0] == 'b' ? SDL_EVENT_WINDOW_FOCUS_LOST : SDL_EVENT_WINDOW_FOCUS_GAINED;
     } else if (!strcmp(verb, "pad") || !strcmp(verb, "stick")) {
@@ -1147,6 +1194,16 @@ int porth_pump(void) {
           e->repeat = ev.key.repeat;
           key_code(ev.key.scancode, e->code, sizeof(e->code));
           key_chars(ev.key.scancode, e->chars);
+        }
+        break;
+      case SDL_EVENT_TEXT_INPUT:
+        // an event's chars hold 15 bytes: longer text (a paste, an input method's) as several, cut between characters
+        for (const char *text = ev.text.text; text && *text;) {
+          size_t n = strlen(text);
+          if (n > 15) for (n = 15; n > 0 && ((unsigned char)text[n] & 0xc0) == 0x80;) n--;
+          if (n == 0 || !(e = queue(PORTH_TEXT, 0, 0))) break;
+          memcpy(e->chars, text, n);
+          text += n;
         }
         break;
       case SDL_EVENT_WINDOW_FOCUS_GAINED:

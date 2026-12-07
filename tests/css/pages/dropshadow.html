@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:20px;font:700 28px sans-serif;background:#36c;color:#fff;--ink:#113;--drop:.2rem}
+.row{display:flex;gap:24px;align-items:center;margin-bottom:24px}
+.a{filter:drop-shadow(0 var(--drop) 0 var(--ink))}
+.b{filter:drop-shadow(0 calc(var(--drop) + 1px) 0 rgb(0 0 0 / .45))}
+.c{filter:drop-shadow(2px 0 0 var(--ink)) drop-shadow(-2px 0 0 var(--ink)) drop-shadow(0 2px 0 var(--ink)) drop-shadow(0 -2px 0 var(--ink))}
+.d{filter:drop-shadow(0 0 8px #ffd23f)}
+.e{filter:brightness(1.4) drop-shadow(0 3px 0 var(--ink))}
+.f{filter:drop-shadow(3px 3px 0)}
+.box{width:70px;height:50px;background:#fc3;border-radius:12px}
+.turn{transform:rotate(-8deg)}
+.dim{opacity:.5}
+svg{width:48px;height:48px}
+</style></head><body>
+<div class="row"><span class="a" id="a">Title</span><span class="b" id="b">Soft</span><span class="c" id="c">Ring</span><span class="d" id="d">Glow</span><span class="e" id="e">Bright</span><span class="f" id="f">Own</span></div>
+<div class="row"><div class="box a" id="g"></div><div class="box c" id="h"></div><div class="box d" id="i"></div><div class="box a turn" id="j"></div><div class="box a dim" id="k"></div>
+<svg class="a" id="l" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#f33"/><rect x="10" y="4" width="4" height="16" fill="#fff"/></svg>
+<div class="a" id="m" style="display:flex;gap:6px"><div class="box" style="width:30px"></div><span>In</span></div></div>
+</body></html>

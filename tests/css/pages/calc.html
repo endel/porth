@@ -1,0 +1,17 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+@property --ty{syntax:"*";inherits:false;initial-value:0}
+@property --tx{syntax:"*";inherits:false;initial-value:0}
+label{display:block;position:relative;width:150px;height:42px;background:#fff}
+span{position:absolute;top:50%;left:8px;width:24px;height:24px;background:#f33}
+.a{translate:0 calc(calc(1 / 2 * 100%) * -1)}
+.b{--ty:-50%;translate:var(--tx) var(--ty)}
+.c{--ty:calc(calc(1 / 2 * 100%) * -1);translate:var(--tx) var(--ty)}
+.d{--ty:calc(50% * -1);translate:0 var(--ty)}
+.f{transform:translate(calc(100% + 4px), calc(-50% - 2px)) rotate(10deg)}
+.g{translate:max(10px, 1em) clamp(-30px, -50%, -5px)}
+@layer utilities{.e{--ty:-50%;translate:var(--tx) var(--ty)}}
+</style></head><body style="background:#24a;padding:20px">
+<div style="display:flex;gap:10px">
+<label><span class="a"></span></label><label><span class="b"></span></label><label><span class="c"></span></label><label><span class="d"></span></label><label><span class="e"></span></label><label><span class="f"></span></label><label><span class="g"></span></label>
+</div>
+</body></html>

@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- The content of a row subgrid's items sizes the parent's auto rows: the first row is 80px (the
+     subgrid's first item), not 30px (the only direct item of the parent in that row). -->
+<style>
+body { margin: 0; }
+.grid { display: grid; grid-template-columns: 100px 100px; grid-template-rows: auto auto; width: 200px;
+        background: #cccccc; }
+.sub { grid-row: span 2; display: grid; grid-template-rows: subgrid; }
+.a { background: #ff0000; }
+.b { background: #00aa00; }
+.x { background: #0000ff; }
+</style>
+<div class="grid">
+<div class="sub"><div class="a"><div style="height: 80px"></div></div><div class="b"><div style="height: 20px"></div></div></div>
+<div class="x"><div style="height: 30px"></div></div>
+</div>

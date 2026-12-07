@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}
+body{margin:20px;font:14px sans-serif;background:#24a;color:#fff}
+.row{display:flex;gap:16px}
+/* a grid of a definite height, one automatic row: its item (min-height: 0) is as tall as the grid, and scrolls */
+.frame{height:200px;width:170px;display:grid;grid-template-rows:auto minmax(0,1fr);gap:8px}
+.body{display:grid;min-height:0;background:#113}
+.col{display:flex;flex-direction:column;min-height:0;min-width:0}
+.sheet{flex:1;display:flex;flex-direction:column;min-height:0}
+.list{flex:1;min-height:0;overflow:auto;background:#36c;padding:6px}
+.list p{margin:0 0 6px;background:#fc3;color:#113;padding:4px 8px;border-radius:6px}
+.auto{min-height:auto}
+.least{min-height:120px}
+</style></head><body>
+<div class="row">
+<div class="frame" id="a"><b>Head</b><div class="body"><div class="col" id="a1"><div class="sheet"><div class="list" id="a2"><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p><p>Seven</p><p>Eight</p></div></div></div></div></div>
+<div class="frame" id="b"><b>Short</b><div class="body"><div class="col" id="b1"><div class="sheet"><div class="list" id="b2"><p>One</p><p>Two</p></div></div></div></div></div>
+<div class="frame" id="c" style="height:auto"><b>No height</b><div class="body"><div class="col" id="c1"><div class="sheet"><div class="list" id="c2"><p>One</p><p>Two</p><p>Three</p></div></div></div></div></div>
+<div class="frame" id="d" style="height:100px"><b>Least</b><div class="body"><div class="col least" id="d1"><div class="sheet"><div class="list" id="d2"><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p></div></div></div></div></div>
+</div>
+</body></html>

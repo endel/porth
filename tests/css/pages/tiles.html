@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:20px;background:#fff}
+.row{display:flex;gap:16px;margin-bottom:16px}
+.box{width:170px;height:120px;border-radius:12px;border:2px solid #113}
+.dots{background:radial-gradient(#ffffff40 2.4px,#0000 3px) 0 0/14px 14px,radial-gradient(#14044660 4px,#0000 4.6px) 7px 7px/14px 14px,linear-gradient(#2457dc,#15248f)}
+.stripes{background:linear-gradient(90deg,#fc3 50%,#f33 50%) 0 0/20px 20px}
+.check{background:conic-gradient(#ccc 25%,#fff 0 50%,#ccc 0 75%,#fff 0) 0 0/24px 24px}
+.across{background:linear-gradient(#39f,#3c6) 0 30px/40px 40px repeat-x,#eee}
+.down{background:radial-gradient(circle,#f33 40%,#0000 42%) 30px 0/30px 30px repeat-y,#eee}
+.once{background:radial-gradient(circle,#f33 40%,#0000 42%) 30px 20px/60px 60px no-repeat,#eee}
+.quarters{background:conic-gradient(#f33 0 90deg,#3c6 0 180deg,#39f 0 270deg,#fc3 0) 20px 20px/60px 60px no-repeat,#eee}
+.band{background:linear-gradient(#39f,#3c6) 20px 20px/80px 50px no-repeat,#eee}
+.spread{background:linear-gradient(90deg,#f33,#fc3 50%,#3c6,#39f)}
+.edges{background:linear-gradient(90deg,#f33 30%,#fc3 0 60%,#39f 0)}
+.turn{transform:rotate(8deg) scale(.9)}
+</style></head><body>
+<div class="row"><div class="box dots" id="a"></div><div class="box stripes" id="b"></div><div class="box check" id="c"></div><div class="box across" id="d"></div></div>
+<div class="row"><div class="box down" id="e"></div><div class="box once" id="f"></div><div class="box dots turn" id="g"></div><div class="box quarters" id="h"></div><div class="box band" id="i"></div></div>
+<div class="row"><div class="box spread" id="j"></div><div class="box edges" id="k"></div></div>
+</body></html>

@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- A Vite production build compiles and runs as it is: `porth build index.html` in its `dist`. Minified bundles, lazy chunks with their stylesheets, and workers made from blob or data URLs all load.
+- Tailwind 4 stylesheets are compiled with the project's own Tailwind when a page is built from source.
+- Text fields take typing (`<input>`, `<textarea>`: `input` events, Backspace, Enter submits a form, `maxlength`), and a phone shows its keyboard for them. `PORTH_INPUT` has a `type` verb.
+- `<input type="range">` draws, styled through `::-webkit-slider-runnable-track` and `::-webkit-slider-thumb`, and follows the pointer and the arrow keys.
+- CSS: `clip-path` (`polygon()`, `inset()`, `circle()`, `ellipse()`), `-webkit-text-stroke` with `paint-order`, `isolation: isolate`, and `em` or `%` sizes on an inline `<svg>`. A transformed element stays inside an ancestor's `overflow: hidden`.
+- `ResizeObserver` reports sizes, `getComputedStyle` answers padding, margins, border widths, font size, line height and overflow from the layout, and `focus()` and `blur()` dispatch their events.
+- WebGPU windows draw the page's elements over the canvas.
+- Elements with `overflow: auto` or `scroll` scroll: under the wheel and a finger, and through `scrollTop`, `scrollTo()`, `scrollBy()` and `scrollIntoView()`. `PORTH_INPUT` has a `wheel` verb.
+- CSS: `mask-image` of gradients, the colour functions and `drop-shadow()` of `filter`, conic gradients, gradients repeated by `background-size`, `@container` queries of a width, `@property` initial values, `background-clip: text`, `backface-visibility`, `-webkit-line-clamp`, and colour emoji on Apple systems.
+- `pointer-events: auto` makes an element take the pointer where it paints nothing, so a panel's gaps no longer let clicks and the wheel through to the canvas.
+- Text with characters past ASCII (`·`, `é`) set from a script is no longer drawn as `�`, and `text-transform` leaves such characters whole.
+- `calc()`, `min()`, `max()` and `clamp()` work in `translate` and `transform` lengths: Tailwind's `-translate-y-1/2` no longer leaves its element unmoved.
+- Layout fixes: a column flex container taller than its `min-height`, a percentage width inside a padded column flex container, a grid row whose item has `min-height: 0`, a subgrid's rows, and gradient stops placed at `0` after the first.
+- `new Function` works at run time (interpreted).
+- iOS apps can reach servers on the local network: they were refused without a prompt.
+- `porth build --url <address>` sets the page's address at build time, for an app opened from its icon, where no `PORTH_URL` can be given.
+
 ## 0.0.3
 
 - A page that imports npm packages (three.js, say) now compiles in a project made by `npm init -y`. It failed with `'import' and 'export' may appear only with 'sourceType: module'`.

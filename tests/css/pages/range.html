@@ -1,0 +1,15 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* sliders: the thumb where the value is in the range, the parts styled through the -webkit- pseudo-elements */
+body{margin:20px;background:#24a;font:16px sans-serif;color:#fff}
+label{display:flex;align-items:center;gap:12px;margin-bottom:10px;width:500px}
+.r{--v:50%;appearance:none;background:none;width:100%;height:28px;flex:1}
+.r::-webkit-slider-runnable-track{border:3px solid #214;background:linear-gradient(to right,#fc3 var(--v),#113 var(--v));border-radius:999px;height:14px}
+.r::-webkit-slider-thumb{appearance:none;border:3px solid #214;width:26px;height:26px;box-shadow:0 3px 0 #214;background:linear-gradient(#fff,#cfd6ea);border-radius:999px;margin-top:-9px}
+.t{font:20px sans-serif;padding:8px 12px;border:3px solid #214;border-radius:10px;background:#fff;color:#214;width:240px}
+.t::placeholder{color:#99a}
+</style></head><body>
+<label><span>Low</span><input id="a" class="r" type="range" min="0" max="100" value="10" style="--v:10%"></label>
+<label><span>Mid</span><input id="b" class="r" type="range" min="0" max="100" value="50" style="--v:50%"></label>
+<label><span>Full</span><input id="c" class="r" type="range" min="20" max="60" value="60" style="--v:100%"></label>
+<p><input id="d" class="t" type="text" value="Typed text"> <input id="e" class="t" type="text" placeholder="Placeholder"></p>
+</body></html>

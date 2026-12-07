@@ -15,9 +15,14 @@ static inline f64 pw_f64(f64 x) { return x; }
 static char *pw_cstr(jsval v) {
   const u32 ptr = porf_jv_ptr(v), n = *(u32 *)(MEM + ptr);
   if (porf_jv_type(v) == 195) {
-    char *out = malloc(n + 1);
-    memcpy(out, MEM + ptr + 4, n);
-    out[n] = 0;
+    // a byte string is Latin-1: a byte past ASCII is a character of its own, two bytes of utf-8
+    const u8 *b = (const u8 *)(MEM + ptr + 4);
+    char *out = malloc((size_t)n * 2 + 1), *o = out;
+    for (u32 i = 0; i < n; i++) {
+      if (b[i] < 0x80) *o++ = (char)b[i];
+        else { *o++ = (char)(0xc0 | b[i] >> 6); *o++ = (char)(0x80 | (b[i] & 63)); }
+    }
+    *o = 0;
     return out;
   }
   const u16 *w = (const u16 *)(MEM + ptr + 4);
@@ -34,7 +39,35 @@ static char *pw_cstr(jsval v) {
   return out;
 }
 
-static jsval pw_str(const char *s) { return porf_bstr_of(s ? s : "", s ? (u32)strlen(s) : 0); }
+// utf-8 -> js string: a byte string where every character fits one (Latin-1), utf-16 otherwise
+static jsval pw_str(const char *s) {
+  if (!s) s = "";
+  const u8 *b = (const u8 *)s;
+  const u32 n = (u32)strlen(s);
+  u32 units = 0;
+  int ascii = 1, wide = 0;
+  for (u32 i = 0; i < n; i++) {
+    if (b[i] >= 0x80) ascii = 0;
+    if (b[i] >= 0xc4) wide = 1;
+    if ((b[i] & 0xc0) != 0x80) units += b[i] >= 0xf0 ? 2 : 1;
+  }
+  if (ascii) return porf_bstr_of(s, n);
+  const u32 out = wide ? porf_alloc(4 + units * 2, 67) : porf_bstr_new(units);
+  *(u32 *)(MEM + out) = units;
+  u32 at = 0;
+  for (u32 i = 0; i < n;) {
+    u32 c = b[i++];
+    const int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+    if (more) c &= 0x3f >> more;
+    for (int k = 0; k < more && i < n && (b[i] & 0xc0) == 0x80; k++) c = c << 6 | (b[i++] & 63);
+    if (at + (c >= 0x10000 ? 2 : 1) > units) break; // malformed: a continuation byte with nothing to continue
+    if (!wide) { MEM[out + 4 + at++] = (u8)c; continue; }
+    u16 *w = (u16 *)(MEM + out + 4);
+    if (c >= 0x10000) { c -= 0x10000; w[at++] = (u16)(0xd800 | c >> 10); w[at++] = (u16)(0xdc00 | (c & 0x3ff)); }
+      else w[at++] = (u16)c;
+  }
+  return porf_box((f64)out, wide ? 67 : 195);
+}
 `;
 
 // the page's thread's CPU time in ms (PORTH_BENCH's script cpu)
@@ -167,6 +200,12 @@ export const setPointerLock = on => {
 };
 
 // false when the window cannot
+/** Has typed text reported (events of type 11) or not: a phone's keyboard shows while it is. */
+export const setTextInput = on => {
+  const flag = on ? 1 : 0;
+  Porffor.c`porth_text_input((int)NUM(flag));`;
+};
+
 export const setFullscreen = on => {
   const flag = on ? 1 : 0;
   let ok = 0;
@@ -234,12 +273,26 @@ export const htmlTick = () => {
   return out === 1;
 };
 
-/** An element's border box as the page was last laid out, then its borders: [x, y, width, height, left, top, right,
- * bottom] in CSS pixels, or null when it was not laid out. */
+/** An element's border box as the page was last laid out, its borders, then what it holds (its scrollWidth and
+ * scrollHeight): [x, y, width, height, left, top, right, bottom, holdsWidth, holdsHeight] in CSS pixels, or null when it
+ * was not laid out. */
 export const htmlBox = id => {
-  const out = new Float64Array(8);
+  const out = new Float64Array(10);
   let found = 0;
   Porffor.c`found = porth_html_box((int)NUM(id), (double *)PW_VIEW(out));`;
+  return found === 1 ? out : null;
+};
+
+/** Scrolls an element of the page to (x, y) CSS pixels: shown by the next htmlUpdate. */
+export const htmlScroll = (id, x, y) => {
+  Porffor.c`porth_html_scroll((int)NUM(id), NUM(x), NUM(y));`;
+};
+
+/** An element's computed sizes as laid out (porth_html_computed), or null. */
+export const htmlComputed = id => {
+  const out = new Float64Array(17);
+  let found = 0;
+  Porffor.c`found = porth_html_computed((int)NUM(id), (double *)PW_VIEW(out));`;
   return found === 1 ? out : null;
 };
 

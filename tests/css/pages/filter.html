@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* filter: the colour functions, over a box's colours, gradients, borders, text and pictures */
+body{margin:20px;font:bold 14px sans-serif;background:#eef}
+.row{display:flex;gap:10px;margin-bottom:12px}
+.tile{width:84px;height:64px;border:3px solid #c22;border-radius:10px;background:linear-gradient(#3b7bff,#2450d8);color:#fd3;display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:0 3px 0 #a40}
+.tile i{font-style:normal;font-size:22px;line-height:1}
+.dot{width:14px;height:14px;border-radius:50%;background:#2c5}
+</style></head><body>
+<div class="row">
+<div class="tile" id="a"><i>👍</i>plain</div>
+<div class="tile" id="b" style="filter:grayscale(1)"><i>👍</i>gray</div>
+<div class="tile" id="c" style="filter:grayscale(.85) brightness(.75)"><i>👍</i>dim</div>
+<div class="tile" id="d" style="filter:brightness(1.4)"><i>👍</i>bright</div>
+<div class="tile" id="e" style="filter:saturate(2.5)"><i>👍</i>vivid</div>
+</div><div class="row">
+<div class="tile" id="f" style="filter:invert(1)"><i>👍</i>invert</div>
+<div class="tile" id="g" style="filter:sepia(1)"><i>👍</i>sepia</div>
+<div class="tile" id="h" style="filter:hue-rotate(120deg)"><i>👍</i>hue</div>
+<div class="tile" id="i" style="filter:contrast(.4)"><i>👍</i>flat</div>
+<div class="tile" id="j" style="filter:grayscale(1)"><span class="dot"></span><span style="filter:invert(1)">nested</span></div>
+</div>
+</body></html>

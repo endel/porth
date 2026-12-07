@@ -8,6 +8,9 @@ typedef struct {
   void (*present)(void);
   void (*vsync)(int on);
   void (*dump)(const char *path);
+  /** The page's elements as painted, to draw over each frame: page is its w by h premultiplied BGRA pixels (stride
+   * bytes a row), of which x, y, dw, dh changed since the last call; NULL when the page has nothing to draw. */
+  void (*overlay)(const unsigned char *page, int stride, int w, int h, int x, int y, int dw, int dh);
 } porth_presenter;
 
 /**

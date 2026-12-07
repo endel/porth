@@ -1,0 +1,17 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* a button that clips its overflow, inside an element sized to it: as wide as its label, in a row and alone */
+body{margin:20px;font:16px sans-serif;background:#24a;color:#fff}
+.sheet{width:640px;display:flex;flex-direction:column}
+.row{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.grow{flex:1;min-width:0}
+.btn{display:inline-flex;position:relative;overflow:hidden;padding:0 0 4px;border:2px solid #113;border-radius:10px;background:#a60;color:#fff;font:inherit;vertical-align:middle}
+.face{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:5px 12px;background:#fc3;position:relative}
+.label{white-space:nowrap}
+.cut{width:90px;overflow:hidden;white-space:nowrap;background:#36c}
+</style></head><body><div class="sheet">
+<div class="row" id="r1"><span class="grow">in a span</span><span id="s1"><button class="btn" id="b1"><span class="face"><span class="label">Go to the track</span></span></button></span></div>
+<div class="row" id="r2"><span>beside text</span><span id="s2"><span class="btn" id="b2"><span class="face"><span class="label">Change</span></span></span></span></div>
+<div class="row" id="r3"><span class="grow">its own item</span><button class="btn" id="b3"><span class="face"><span class="label">Save</span></span></button></div>
+<div class="row" id="r4"><span class="grow" style="overflow:hidden;white-space:nowrap" id="g4">a long line of text that is clipped where the row ends, not wrapped, so it shrinks under its content</span><button class="btn" id="b4"><span class="face"><span class="label">Next</span></span></button></div>
+<div class="cut" id="c5">clipped at a width</div>
+</div></body></html>

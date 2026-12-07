@@ -13,16 +13,16 @@
             .hash = "N-V-__8AAE2qEQCdZdIUkOLHqlnKMBJ2U17r1avu5QwE6dPh",
         },
         .quic = .{
-            .url = "git+https://github.com/endel/quic-zig#210710ae6dac11f8854c610787511d1c40f3f217",
-            .hash = "quic-0.6.0-TPyrNIF6OABbTG9c0__ziqi5SniKSBk-H33jpIfCiv2O",
+            .url = "git+https://github.com/endel/quic-zig#1063b87b466d33fb9a7dff3d9e5c77eefa44c378",
+            .hash = "quic-0.6.0-TPyrNCo9PAA2o_-Lo6ZNKQU0YVFTI99UMvHyRbSVT7E4",
         },
         .plutovg = .{
             .url = "https://github.com/sammycage/plutovg/archive/refs/tags/v1.3.3.tar.gz",
             .hash = "N-V-__8AAOAzEACa-VAmXKSx6R1lSesNZgzzj5gsWw2fncQH",
         },
         .litehtml = .{
-            .url = "https://github.com/litehtml/litehtml/archive/a4df1a0e3eb269f56682644517c0048ca3ffc56f.tar.gz",
-            .hash = "N-V-__8AADsuVAB5ftznpxRxl2NKuLKYGVjEhrZHRHB1O7af",
+            .url = "https://github.com/litehtml/litehtml/archive/8cf3cbb41b6e2fb39330547ddaa28c9e86cff795.tar.gz",
+            .hash = "N-V-__8AABkfVwCf7XtDQvfSpisQBrDjpugBZVQfKnR7i3JW",
         },
         .wasmz = .{
             .url = "git+https://github.com/Ray-D-Song/wasmz#6572a23f5cc46cc8195f5f21aa1d7e2553d28fea",

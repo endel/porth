@@ -14,7 +14,7 @@ if (DOMException.INVALID_STATE_ERR === undefined) {
 import { httpRequest } from './net.js';
 import { getGamepads } from './gamepads.js';
 import './storage.js';
-import { DOMEvent, DOMEventTarget, DOMNode, HTMLElement, HTMLCanvasElement } from './dom.js';
+import { DOMEvent, DOMEventTarget, DOMNode, HTMLElement, HTMLCanvasElement, layout } from './dom.js';
 import { stats } from './stats.js';
 import { ProcessWorker, processWorkers, WorkerBase, WorkerScopeBase, transferList } from './workers.js';
 
@@ -254,7 +254,7 @@ globalThis.__porth_navigator = {
 // how a page asks whether there is a touch screen
 if (globalThis.__porth_navigator.maxTouchPoints > 0) globalThis.ontouchstart = null;
 
-// --- observers: nothing lays out or mutates behind the page's back, so they never fire
+// --- observers: of mutations and intersections, never fire
 
 class Observer {
   constructor(callback) { this._callback = callback; }
@@ -263,7 +263,63 @@ class Observer {
   disconnect() {}
   takeRecords() { return []; }
 }
-globalThis.ResizeObserver = class ResizeObserver extends Observer {};
+// ResizeObserver does: each observed element's box is read after the page is laid out, and a change of size reported
+// in a task of its own (first when it has a size)
+const resizeObservers = new Set();
+let resizeQueued = false;
+const queueResizes = () => {
+  if (resizeObservers.size === 0 || resizeQueued) return;
+  resizeQueued = true;
+  setTimeout(() => {
+    resizeQueued = false;
+    for (const observer of [ ...resizeObservers ]) observer._check();
+  }, 0);
+};
+layout.after.push(queueResizes);
+globalThis.ResizeObserver = class ResizeObserver {
+  constructor(callback) {
+    this._callback = callback;
+    this._targets = new Map();
+  }
+  observe(target) {
+    if (!target || this._targets.has(target)) return;
+    this._targets.set(target, [ 0, 0 ]);
+    resizeObservers.add(this);
+    queueResizes();
+  }
+  unobserve(target) {
+    this._targets.delete(target);
+    if (this._targets.size === 0) resizeObservers.delete(this);
+  }
+  disconnect() {
+    this._targets.clear();
+    resizeObservers.delete(this);
+  }
+  takeRecords() { return []; }
+  _check() {
+    const entries = [];
+    for (const [ target, last ] of this._targets) {
+      const box = target.isConnected ? target._laidOut() : null;
+      const width = box ? box[2] : 0, height = box ? box[3] : 0;
+      if (width === last[0] && height === last[1]) continue;
+      last[0] = width; last[1] = height;
+      const inner = box ? box[2] - box[4] - box[6] : 0, innerHeight = box ? box[3] - box[5] - box[7] : 0;
+      entries.push({
+        target,
+        contentRect: { x: 0, y: 0, left: 0, top: 0, width: inner, height: innerHeight, right: inner, bottom: innerHeight },
+        borderBoxSize: [ { inlineSize: width, blockSize: height } ],
+        contentBoxSize: [ { inlineSize: inner, blockSize: innerHeight } ],
+        devicePixelContentBoxSize: [ { inlineSize: inner * globalThis.devicePixelRatio, blockSize: innerHeight * globalThis.devicePixelRatio } ],
+      });
+    }
+    if (entries.length === 0) return;
+    try {
+      this._callback(entries, this);
+    } catch (err) {
+      console.error('Uncaught', err);
+    }
+  }
+};
 globalThis.MutationObserver = class MutationObserver extends Observer {};
 globalThis.IntersectionObserver = class IntersectionObserver extends Observer {};
 
@@ -429,6 +485,9 @@ class PageWorker extends WorkerBase {
 }
 // a process per worker where processes can be started (runtime/workers.js), else turns on the main thread
 globalThis.Worker = processWorkers ? ProcessWorker : PageWorker;
+// runtime/function.js runs a worker given as code on the page's thread
+globalThis.__porth_PageWorker = PageWorker;
+globalThis.__porth_readUrl = readUrl;
 
 // --- interfaces pages name without using: `x instanceof VideoFrame` must find a class to say no to
 

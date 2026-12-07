@@ -89,6 +89,30 @@ export const windowHears = type => typeof globalThis['on' + type] === 'function'
 
 // --- nodes
 
+// a <link rel=stylesheet> added by a script (a bundler's lazy chunks wait on its load event): its sheet becomes a
+// <style>, unless the build put that file in the page already
+const linked = link => {
+  if (link._linked || !/\bstylesheet\b/i.test(link.getAttribute('rel') ?? '')) return;
+  const href = link.getAttribute('href');
+  if (!href) return;
+  link._linked = true;
+  const done = ok => setTimeout(() => link.dispatchEvent(new DOMEvent(ok ? 'load' : 'error')), 0);
+  let file = href;
+  try { file = new URL(href, globalThis.location?.href).pathname; } catch {}
+  for (const style of document.head.childNodes) if (style.localName === 'style' && style.getAttribute('data-href') === file) return done(true);
+  const add = css => {
+    const style = document.createElement('style');
+    style.setAttribute('data-href', file);
+    style.textContent = css;
+    document.head.appendChild(style);
+    done(true);
+  };
+  let bytes = null;
+  try { bytes = readUrl(file); } catch {}
+  if (bytes !== null) return Promise.resolve(bytes).then(x => x === null ? done(false) : add(new TextDecoder().decode(x)), () => done(false));
+  globalThis.__porth_fetch(href).then(res => res.ok ? res.text().then(add) : done(false)).catch(() => done(false));
+};
+
 export class DOMNode extends DOMEventTarget {
   constructor(nodeName, nodeType) {
     super();
@@ -142,6 +166,7 @@ export class DOMNode extends DOMEventTarget {
     this.childNodes.push(node);
     node.parentNode = this;
     touch(this, CONTENT, 'appendChild');
+    if (node.localName === 'link') linked(node);
     return node;
   }
   insertBefore(node, ref) {
@@ -156,6 +181,7 @@ export class DOMNode extends DOMEventTarget {
       else this.childNodes.splice(i, 0, node);
     node.parentNode = this;
     touch(this, CONTENT, 'insertBefore');
+    if (node.localName === 'link') linked(node);
     return node;
   }
   removeChild(node) {
@@ -938,8 +964,8 @@ export class HTMLElement extends DOMNode {
     copy._style.cssText = this._style.cssText;
     return copy;
   }
-  focus() { document.activeElement = this; }
-  blur() { if (document.activeElement === this) document.activeElement = document.body; }
+  focus() { moveFocus(this); }
+  blur() { if (document.activeElement === this) moveFocus(document.body); }
   setPointerCapture(pointerId) { pointerCapture.target = this; }
   releasePointerCapture(pointerId) { if (pointerCapture.target === this) pointerCapture.target = null; }
   hasPointerCapture(pointerId) { return pointerCapture.target === this; }
@@ -971,7 +997,6 @@ export class HTMLElement extends DOMNode {
     return null;
   }
   click() { this.dispatchEvent(new DOMEvent('click', { bubbles: true, cancelable: true })); }
-  scrollIntoView() {}
   checkVisibility() { return this.isConnected; }
   animate() { return { cancel() {}, finish() {}, play() {}, pause() {}, finished: Promise.resolve(), addEventListener() {} }; }
   getAnimations() { return []; }
@@ -1009,6 +1034,54 @@ export class HTMLElement extends DOMNode {
   get offsetHeight() { const b = this._laidOut(); return b ? Math.round(b[3]) : this._cssHeight(); }
   get offsetLeft() { const b = this._laidOut(); return b ? Math.round(b[0]) : 0; }
   get offsetTop() { const b = this._laidOut(); return b ? Math.round(b[1]) : 0; }
+  // scrolling: the offsets are kept here and given to the page (layout.scroll), which moves what the element holds.
+  // Only an element that clips what it holds scrolls (overflow other than visible)
+  _clips() { const c = layout.computed === null ? null : layout.computed(this); return c !== null && c[16] >= 1; }
+  // (by the wheel or a finger: overflow auto or scroll)
+  _scrolls() { const c = layout.computed === null ? null : layout.computed(this); return c !== null && c[16] >= 2; }
+  get scrollWidth() { const b = this._laidOut(); return b ? Math.max(Math.round(b[8]), this.clientWidth) : this._cssWidth(); }
+  get scrollHeight() { const b = this._laidOut(); return b ? Math.max(Math.round(b[9]), this.clientHeight) : this._cssHeight(); }
+  get scrollLeft() { return this._scrollX ?? 0; }
+  set scrollLeft(x) { this.scrollTo(x, this.scrollTop); }
+  get scrollTop() { return this._scrollY ?? 0; }
+  set scrollTop(y) { this.scrollTo(this.scrollLeft, y); }
+  scrollTo(x, y) {
+    if (x !== null && typeof x === 'object') {
+      y = x.top ?? this.scrollTop;
+      x = x.left ?? this.scrollLeft;
+    }
+    if (!this._clips()) return;
+    x = Math.min(Math.max(Number(x) || 0, 0), this.scrollWidth - this.clientWidth);
+    y = Math.min(Math.max(Number(y) || 0, 0), this.scrollHeight - this.clientHeight);
+    if (x === this.scrollLeft && y === this.scrollTop) return;
+    this._scrollX = x;
+    this._scrollY = y;
+    if (layout.scroll !== null) layout.scroll(this, x, y);
+    this.dispatchEvent(new DOMEvent('scroll', { bubbles: false, cancelable: false }));
+  }
+  scroll(x, y) { this.scrollTo(x, y); }
+  scrollBy(x, y) {
+    if (x !== null && typeof x === 'object') {
+      y = x.top ?? 0;
+      x = x.left ?? 0;
+    }
+    this.scrollTo(this.scrollLeft + (Number(x) || 0), this.scrollTop + (Number(y) || 0));
+  }
+  // each element around it that scrolls, scrolled to show it: at its top by default, as scrollIntoView(true) asks
+  scrollIntoView(how) {
+    const block = how === false ? 'end' : (how !== null && typeof how === 'object' ? how.block : undefined) ?? 'start';
+    const inline = (how !== null && typeof how === 'object' ? how.inline : undefined) ?? 'nearest';
+    const shift = (align, from, to, outerFrom, outerTo) =>
+      align === 'start' ? from - outerFrom : align === 'end' ? to - outerTo : align === 'center' ? (from + to - outerFrom - outerTo) / 2 :
+      from < outerFrom ? from - outerFrom : to > outerTo ? Math.min(to - outerTo, from - outerFrom) : 0;
+    for (let outer = this.parentNode; outer && outer.nodeType === 1; outer = outer.parentNode) {
+      if (!outer._scrolls()) continue;
+      const mine = this.getBoundingClientRect(), b = outer._laidOut();
+      if (!b) continue;
+      const left = b[0] + b[4], top = b[1] + b[5];
+      outer.scrollBy(shift(inline, mine.left, mine.right, left, left + outer.clientWidth), shift(block, mine.top, mine.bottom, top, top + outer.clientHeight));
+    }
+  }
   _cssWidth() { return globalThis.innerWidth; }
   _cssHeight() { return globalThis.innerHeight; }
   getBoundingClientRect() {
@@ -1018,12 +1091,36 @@ export class HTMLElement extends DOMNode {
   }
 }
 
+/** focus.changed, when set, hears the element focus moved to. */
+export const focus = { changed: null };
+
+// focus moved, as a browser tells it: blur and focusout where it was, focus and focusin where it is
+const moveFocus = to => {
+  const from = document.activeElement;
+  if (from === to) return;
+  document.activeElement = to;
+  // a field is written with its focus, for its caret
+  if (from instanceof HTMLInputElement) touch(from, ATTRS, 'focus');
+  if (to instanceof HTMLInputElement) touch(to, ATTRS, 'focus');
+  if (from && from !== document.body) {
+    from.dispatchEvent(new DOMEvent('blur', { relatedTarget: to }));
+    from.dispatchEvent(new DOMEvent('focusout', { bubbles: true, relatedTarget: to }));
+  }
+  if (to !== document.body && document.activeElement === to) {
+    to.dispatchEvent(new DOMEvent('focus', { relatedTarget: from }));
+    to.dispatchEvent(new DOMEvent('focusin', { bubbles: true, relatedTarget: from }));
+  }
+  if (focus.changed !== null) focus.changed(document.activeElement);
+};
+
 // which element a pointer is captured by, if any
 export const pointerCapture = { target: null };
 
 // the page's layout, for an element's size as scripts read it: runtime/overlay.js sets box, which gives an element's
 // border box and borders as laid out (or null)
-export const layout = { box: null };
+// (after: called when the page was laid out again)
+// (computed: an element's padding, margin, border widths, font size, line height and content size as laid out)
+export const layout = { box: null, computed: null, scroll: null, after: [] };
 
 /** Locks the pointer to an element, or frees it with null: the window hides it and reports its motion only. */
 export const lockPointer = element => {
@@ -1116,6 +1213,108 @@ export class HTMLCanvasElement extends HTMLElement {
   }
 }
 
+/** A <link>: rel, href and as are its attributes; a stylesheet's is read when it is in the page (linked, above). */
+export class HTMLLinkElement extends HTMLElement {
+  constructor() {
+    super('link');
+    this.crossOrigin = null;
+  }
+  // (setAttribute sets some of these properties back: each setter stops at a value it already holds)
+  get rel() { return this.getAttribute('rel') ?? ''; }
+  set rel(value) { if (this._attributes.get('rel') !== String(value)) this.setAttribute('rel', String(value)); if (this.parentNode) linked(this); }
+  get as() { return this.getAttribute('as') ?? ''; }
+  set as(value) { if (this._attributes.get('as') !== String(value)) this.setAttribute('as', String(value)); }
+  get href() {
+    const href = this.getAttribute('href');
+    if (href === null) return '';
+    try { return new URL(href, globalThis.location?.href).href; } catch { return href; }
+  }
+  set href(value) { if (this._attributes.get('href') !== String(value)) this.setAttribute('href', String(value)); if (this.parentNode) linked(this); }
+}
+elementFactories.link = () => new HTMLLinkElement();
+
+const textTypes = new Set([ 'text', 'search', 'password', 'email', 'url', 'tel', 'number' ]);
+
+/**
+ * An <input> or a <textarea>. value is what it holds now, the attribute until a script or the keyboard sets one; the
+ * page is drawn with it. What the user does (typing, a slider dragged) goes through _edit, which tells the page with
+ * an input event and does not pass by the value property: a framework that wraps the property to know what it set
+ * itself (React) then sees a change that is not its own.
+ */
+export class HTMLInputElement extends HTMLElement {
+  constructor(tag = 'input') {
+    super(tag);
+    this._value = null;
+  }
+  // (React sets the property, not the attribute; setAttribute sets the property back, which stops at the same value)
+  get type() { return this.localName === 'input' ? (this._attributes.get('type') ?? 'text').toLowerCase() : this.localName; }
+  set type(value) { if (this.localName === 'input' && this._attributes.get('type') !== String(value)) this.setAttribute('type', String(value)); }
+  get name() { return this._attributes.get('name') ?? ''; }
+  set name(value) { if (this._attributes.get('name') !== String(value)) this.setAttribute('name', String(value)); }
+  get value() { return this._value ?? this._attributes.get('value') ?? ''; }
+  set value(value) {
+    value = String(value ?? '');
+    if (value === this._value) return;
+    this._value = value;
+    touch(this, ATTRS, 'value');
+  }
+  get defaultValue() { return this._attributes.get('value') ?? ''; }
+  set defaultValue(value) { this._attributes.set('value', String(value)); }
+  get valueAsNumber() { return this.value === '' ? NaN : Number(this.value); }
+  set valueAsNumber(value) { this.value = String(value); }
+  get form() { return this.closest('form'); }
+  // the caret is always at the end
+  get selectionStart() { return this.value.length; }
+  get selectionEnd() { return this.value.length; }
+  set selectionStart(at) {}
+  set selectionEnd(at) {}
+  setSelectionRange() {}
+  select() {}
+  /** Whether typing goes into it. */
+  _typed() { return !this.disabled && !this._attributes.has('readonly') && (this.localName === 'textarea' || textTypes.has(String(this.type).toLowerCase())); }
+  _edit(value, inputType, data) {
+    if (value === this.value) return false;
+    this._value = value;
+    touch(this, ATTRS, 'value');
+    this.dispatchEvent(new DOMEvent('input', { bubbles: true, inputType, data, isComposing: false }));
+    return true;
+  }
+  _type(text) {
+    const max = parseInt(this._attributes.get('maxlength') ?? '', 10);
+    let characters = [ ...this.value, ...text ];
+    if (max >= 0 && characters.length > max) characters = characters.slice(0, max);
+    this._edit(characters.join(''), 'insertText', text);
+  }
+  _erase() { this._edit([ ...this.value ].slice(0, -1).join(''), 'deleteContentBackward', null); }
+  // a slider: where its value is in its range (0 to 1), and its value set from where the pointer is or by steps
+  _range() {
+    const min = Number(this._attributes.get('min') ?? 0) || 0, max = Number(this._attributes.get('max') ?? 100);
+    const step = Number(this._attributes.get('step') ?? 1);
+    return [ min, Number.isFinite(max) && max > min ? max : min + 100, step > 0 ? step : 1 ];
+  }
+  _at() {
+    const [ min, max ] = this._range(), value = this.value === '' ? (min + max) / 2 : Number(this.value) || 0;
+    return Math.min(1, Math.max(0, (value - min) / (max - min)));
+  }
+  _set(value) {
+    const [ min, max, step ] = this._range();
+    value = Math.min(max, Math.max(min, min + Math.round((value - min) / step) * step));
+    return this._edit(String(Number(value.toFixed(6))), 'insertReplacementText', null);
+  }
+  _slide(x) {
+    const box = this._laidOut();
+    if (box === null || this.disabled) return false;
+    const [ min, max ] = this._range(), thumb = Math.min(box[3], box[2] / 2);
+    return this._set(min + (x - box[0] - thumb / 2) / Math.max(1, box[2] - thumb) * (max - min));
+  }
+  _step(by) {
+    const [ min, max, step ] = this._range();
+    return this._set(min + this._at() * (max - min) + by * step);
+  }
+}
+elementFactories.input = () => new HTMLInputElement();
+elementFactories.textarea = () => new HTMLInputElement('textarea');
+
 export class HTMLImageElement extends HTMLElement {
   constructor(width, height) {
     super('img');
@@ -1183,6 +1382,8 @@ class Document extends DOMNode {
     this.documentElement.appendChild(this.head);
     this.documentElement.appendChild(this.body);
     this.activeElement = this.body;
+    // how a page asks whether input events exist ('oninput' in document): React takes an old browser's path without
+    this.oninput = null;
     this.pointerLockElement = null;
     this.fullscreenElement = null;
     this.fullscreenEnabled = true;
@@ -1266,6 +1467,20 @@ globalThis.getComputedStyle = element => {
       for (let i = 0; i < 4; i++) out[name + sides[i]] = parts[i] ?? parts[i - 2] ?? parts[0];
     }
   }
+  // what the page's CSS gave it, as laid out: lengths in px, as a browser computes them
+  const laid = layout.computed === null ? null : layout.computed(element);
+  if (laid !== null) {
+    for (let i = 0; i < 4; i++) {
+      out['padding' + sides[i]] = `${laid[i]}px`;
+      out['margin' + sides[i]] = `${laid[4 + i]}px`;
+      out[`border${sides[i]}Width`] = `${laid[8 + i]}px`;
+    }
+    out.fontSize = `${laid[12]}px`;
+    out.lineHeight = `${laid[13]}px`;
+    out.width = `${laid[14]}px`;
+    out.height = `${laid[15]}px`;
+    out.overflow = out.overflowX = out.overflowY = [ 'visible', 'hidden', 'scroll', 'auto' ][laid[16]];
+  }
   return computed;
 };
 
@@ -1299,5 +1514,14 @@ globalThis.matchMedia = query => ({
 });
 globalThis.HTMLElement = HTMLElement;
 globalThis.HTMLCanvasElement = HTMLCanvasElement;
+// no text is ever selected: what a page that asks (React, on a mouse button's release in a field) is told
+const selection = {
+  anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0, isCollapsed: true, rangeCount: 0, type: 'None',
+  removeAllRanges() {}, addRange() {}, collapse() {}, toString() { return ''; },
+};
+globalThis.getSelection = () => selection;
+document.getSelection = globalThis.getSelection;
+globalThis.HTMLInputElement = HTMLInputElement;
+globalThis.HTMLTextAreaElement = HTMLInputElement;
 globalThis.HTMLImageElement = HTMLImageElement;
 globalThis.Image = HTMLImageElement;

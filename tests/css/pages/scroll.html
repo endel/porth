@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="porth-test-scroll" content="#a | 40">
+<meta name="porth-test-scroll" content="#b | 1000">
+<meta name="porth-test-scroll" content="#seven | into">
+<meta name="porth-test-scroll" content="#d | 30"><style>
+*{box-sizing:border-box}
+body{margin:20px;font:14px sans-serif;background:#24a;color:#fff}
+.row{display:flex;gap:16px}
+.list{width:180px;height:150px;overflow:auto;background:#36c;border-radius:10px;padding:8px;position:relative}
+.list p{margin:0 0 6px;background:#fc3;color:#113;padding:4px 8px;border-radius:6px}
+.fade{mask-image:linear-gradient(#000 calc(100% - 2rem),#0000)}
+.pin{position:absolute;right:8px;top:8px;width:20px;height:20px;background:#f33;border-radius:50%}
+::-webkit-scrollbar{display:none}
+</style></head><body>
+<div class="row">
+<div class="list" id="a"><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p><p>Seven</p><p>Eight</p></div>
+<div class="list fade" id="b"><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p><p>Seven</p><p>Eight</p></div>
+<div class="list" id="c"><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p><p id="seven">Seven</p><p>Eight</p></div>
+<div class="list" id="d"><span class="pin"></span><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p><p>Seven</p><p>Eight</p></div>
+</div>
+</body></html>

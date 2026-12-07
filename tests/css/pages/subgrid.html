@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* subgrid: an item's own rows are its parent's, sized by what both hold */
+body{margin:20px;font:14px sans-serif;background:#24a;color:#fff}
+.board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.3fr);grid-template-rows:auto auto;column-gap:6px;width:420px}
+.col{grid-row:span 2/span 2;display:grid;min-width:0;grid-template-rows:subgrid}
+.tile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 4px;border:2px solid #113;border-radius:8px;background:#36c;color:#fff;font:inherit;width:100%;min-width:0}
+.medal{width:36px;height:36px;border-radius:50%;background:#fc3}
+.bars{display:flex;flex-direction:column-reverse;gap:3px;width:100%;max-width:40px}
+.bars span{height:8px;border-radius:4px;background:#113}
+.step{margin-top:6px;display:flex;justify-content:center;gap:6px}
+.step b{width:16px;height:16px;background:#fc3;border-radius:4px}
+</style></head><body>
+<div class="board" id="board">
+<div class="col" id="c1"><button class="tile" id="b1"><span class="medal"></span><span class="bars"><span></span><span></span><span></span><span></span><span></span></span><span>0</span><span>Pace</span></button><span class="step" id="s1"><b></b><b></b></span></div>
+<div class="col" id="c2"><button class="tile" id="b2"><span class="medal"></span><span class="bars"><span></span><span></span><span></span><span></span><span></span></span><span>0</span><span>Power</span></button></div>
+<div class="col" id="c3"><button class="tile" id="b3"><span class="medal"></span><span>0</span><span>Engine</span></button></div>
+<button class="tile" id="b4" style="justify-content:space-between"><span>Special</span><span class="medal"></span><span>Change</span></button>
+</div>
+<p id="after">after the board</p>
+</body></html>

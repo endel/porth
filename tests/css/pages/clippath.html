@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* clip-path: basic shapes in the border box, with and without a transform, and over what is inside */
+body{margin:20px;background:#eee}
+.row{display:flex;gap:20px;margin-bottom:20px}
+.b{width:160px;height:110px;background:linear-gradient(135deg,#e33,#36c);border:6px solid #214;box-sizing:border-box;position:relative}
+.b span{position:absolute;right:-20px;bottom:-10px;width:70px;height:50px;background:#fc3}
+.p{clip-path:polygon(0% 0%,100% 0%,60% 50%,100% 100%,0% 100%)}
+.e{clip-path:polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,40px 30px,120px 30px,120px 80px,40px 80px,40px 30px)}
+.i{clip-path:inset(10px 20px 30px 40px)}
+.r{clip-path:inset(12% round 20px)}
+.c{clip-path:circle(50px at 60px 50px)}
+.l{clip-path:ellipse(40% 30% at center)}
+.t{clip-path:polygon(50% 0,100% 100%,0 100%);transform:rotate(15deg) scale(.9)}
+.h{clip-path:inset(50%)}
+.v{--cut:30%;clip-path:polygon(var(--cut) 0,100% 0,100% 100%,0 100%)}
+</style></head><body>
+<div class="row"><div class="b p"><span></span></div><div class="b e"><span></span></div><div class="b i"><span></span></div><div class="b r"><span></span></div></div>
+<div class="row"><div class="b c"><span></span></div><div class="b l"><span></span></div><div class="b t"><span></span></div><div class="b h"><span></span></div></div>
+<div class="row"><div class="b v"><span></span></div><div class="b" style="clip-path:polygon(0 0,70% 0,100% 100%,0 100%)"><span></span></div><div class="b"><span></span></div></div>
+</body></html>

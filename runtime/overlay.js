@@ -15,7 +15,7 @@
 // parts written again do not make it (applied to the last frame's text), and how many parts were written for nothing.
 // PORTH_DOM_WHOLE=1 writes and lays out the whole page whenever it changed, as before the marks: a frame to compare
 // with one drawn from the parts (a page that draws the same each run, PORTH_DUMP).
-import { htmlRender, htmlPatch, htmlStyle, htmlUpdate, htmlRepaint, htmlRepaintCanvases, htmlTick, htmlBox, htmlData, htmlHit, htmlCursor, overlayUpdate } from './native.js';
+import { htmlRender, htmlPatch, htmlStyle, htmlUpdate, htmlRepaint, htmlRepaintCanvases, htmlTick, htmlBox, htmlScroll, htmlComputed, htmlData, htmlHit, htmlCursor, overlayUpdate } from './native.js';
 import { voidTags, escapeText, escapeAttribute, layout } from './dom.js';
 import { changes, STYLE, ATTRS, CONTENT, checking, recentMarks } from './dom-changes.js';
 
@@ -77,10 +77,17 @@ const write = node => {
   }
   const id = number(node);
   let out = `<${tag} data-porth="${id}"`;
+  // a field's value as it is now (a slider's as where its thumb is), and its focus, for the caret
+  const field = tag === 'input';
   for (const name of node.getAttributeNames()) {
-    if (name === 'style' || name === 'data-porth') continue;
+    if (name === 'style' || name === 'data-porth' || (field && name === 'value')) continue;
     const value = node.getAttribute(name);
     if (value !== null) out += ` ${name}="${escapeAttribute(attributeValue(name, String(value)))}"`;
+  }
+  if (field) {
+    if (node.type === 'range') out += ` data-porth-at="${node._at()}"`;
+    else if (node.value !== '') out += ` value="${escapeAttribute(String(node.value))}"`;
+    if (node === document.activeElement) out += ' data-porth-focus';
   }
   const style = node._style.cssText;
   if (style !== '') out += ` style="${escapeAttribute(style)}"`;
@@ -333,13 +340,15 @@ export const overlayFrame = () => {
       shown = htmlRender(lastText, width, height, scale);
     }
     laidOut = true;
-  } else if (resized) {
+  } else if (resized || scrolled) {
     shown = htmlUpdate(width, height, scale, changedCanvases);
     laidOut = true;
   }
   if (laidOut) {
+    scrolled = false;
     repaint = false;
     overlayUpdate();
+    for (const listener of layout.after) listener();
     return true;
   }
   // what animates or is in a transition, at this frame's values (porth_html.cpp runs CSS animations and transitions)
@@ -496,8 +505,25 @@ layout.box = node => {
     setTimeout(() => { measured = false; }, 0);
     overlayFrame();
   }
-  return node._porthId ? htmlBox(node._porthId) : null;
+  let box = node._porthId ? htmlBox(node._porthId) : null;
+  // an element put in the page since then: laid out now, as a browser lays out what a script measures as it mounts
+  if (box === null && changes.version !== writtenVersion && node.isConnected) {
+    overlayFrame();
+    box = node._porthId ? htmlBox(node._porthId) : null;
+  }
+  return box;
 };
+
+// an element scrolled: the page is told, and laid out again by the next frame
+let scrolled = false;
+layout.scroll = (node, x, y) => {
+  if (!node._porthId) return;
+  htmlScroll(node._porthId, x, y);
+  scrolled = true;
+};
+
+// (laid out first, as for its box)
+layout.computed = node => layout.box(node) === null ? null : htmlComputed(node._porthId);
 
 // --- the pointer
 

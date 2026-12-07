@@ -1,0 +1,13 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* radii larger than the box (rounded-full: an infinite radius, or the largest float): a pill, clipping or not */
+body{margin:20px;font:14px sans-serif;background:#24a;color:#fff}
+.line{display:flex;min-width:0;flex:1;flex-wrap:wrap;align-items:center;column-gap:8px;row-gap:4px;width:400px;margin-bottom:16px}
+.track{height:8px;max-width:160px;min-width:96px;flex:1;overflow:hidden;border-radius:calc(infinity * 1px);background:rgba(255,255,255,.15)}
+.fill{display:block;height:100%;border-radius:calc(infinity * 1px);background:linear-gradient(rgb(255 255 255 / 0.35) 0 40%, transparent 40%), linear-gradient(#6cf,#28f)}
+</style></head><body>
+<span class="line" id="l1"><span class="track" id="t1"><span class="fill" id="f1" style="width:5%"></span></span><span>80 XP to level 1</span></span>
+<span class="line" id="l2"><span class="track" id="t2"><span class="fill" id="f2" style="width:60%"></span></span><span>60 percent</span></span>
+<span class="line" id="l3"><span class="track" id="t3" style="border-radius:9999px"><span class="fill" id="f3" style="width:5%;border-radius:9999px"></span></span><span>px radius</span></span>
+<span class="line" id="l5"><span class="track" id="t5" style="border-radius:3.40282e38px"><span class="fill" id="f5" style="width:30%;border-radius:3.40282e38px"></span></span><span>float max</span></span>
+<span class="line" id="l4"><span class="track" id="t4" style="overflow:visible"><span class="fill" id="f4" style="width:5%"></span></span><span>no clip</span></span>
+</body></html>

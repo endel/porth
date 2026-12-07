@@ -228,6 +228,10 @@ const openBrowser = async () => {
             const [ selector, name ] = meta.content.split('|').map(x => x.trim());
             for (const el of document.querySelectorAll(selector)) el.classList.toggle(name);
           }
+          for (const meta of document.querySelectorAll('meta[name="porth-test-scroll"]')) {
+            const [ selector, to ] = meta.content.split('|').map(x => x.trim());
+            for (const el of document.querySelectorAll(selector)) to === 'into' ? el.scrollIntoView() : el.scrollTop = Number(to);
+          }
           await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
           document.getAnimations().forEach(a => { a.pause(); a.currentTime = ${animationAt}; });
           await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));

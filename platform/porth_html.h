@@ -40,6 +40,11 @@ int porth_html_hit(double x, double y, int *repaint);
 /** The border box of the element numbered id (data-porth) as last laid out, then its borders: out[8] (x, y, width,
  * height, left, top, right, bottom). 0 when it was not laid out. */
 int porth_html_box(int id, double *out);
+/* An element scrolled to (x, y) CSS pixels: 0 when the page has no such element. */
+int porth_html_scroll(int id, double x, double y);
+/* 17 numbers: padding, margin and border widths (top, right, bottom, left), font size, line height, width, height,
+ * overflow (0 visible, 1 hidden, 2 scroll, 3 auto) */
+int porth_html_computed(int id, double *out);
 /** An SVG file's pixels at its own size, straight RGBA in a buffer free() releases: 1 when bytes are an SVG it drew. */
 int porth_html_decode_svg(const uint8_t *bytes, size_t size, int *w, int *h, unsigned char **rgba);
 /** The CSS cursor of the element last under the pointer, "" for none. */

@@ -245,8 +245,90 @@ std::string box_gradients(const std::string &svg) {
   return out;
 }
 
+// paint-order in short ("stroke"), which nanosvg reads only written out in full
+static std::string paint_orders(std::string text) {
+  if (text.find("paint-order") == std::string::npos) return text;
+  for (size_t at = 0; (at = text.find("paint-order", at)) != std::string::npos;) {
+    size_t from = at + 11;
+    while (from < text.size() && (text[from] == '=' || text[from] == ':' || text[from] == '"' || text[from] == '\'' || text[from] == ' ')) from++;
+    const size_t to = text.find_first_of("\"';", from);
+    at = from;
+    if (to == std::string::npos) break;
+    std::string order = text.substr(from, to - from);
+    while (!order.empty() && order.back() == ' ') order.pop_back();
+    const char *full = order == "stroke" ? "stroke fill markers" : order == "markers" ? "markers fill stroke" : order == "stroke markers" ? "stroke markers fill"
+      : order == "markers stroke" ? "markers stroke fill" : order == "fill markers" ? "fill markers stroke" : order == "fill" || order == "fill stroke" ? "normal" : nullptr;
+    if (full) text.replace(from, to - from, full);
+  }
+  return text;
+}
+
+// an <svg> inside the svg (an icon in a badge) as the group it amounts to: its viewBox scaled to its width and height
+// at its x and y, which the SVG library does not do. One without both a size and a viewBox is left as it is
+static std::string nested_svgs(const std::string &source) {
+  const std::string text = lower(source);
+  const size_t first = text.find("<svg");
+  if (first == std::string::npos || text.find("<svg", first + 4) == std::string::npos) return source;
+  const auto length = [](const std::string &value, float &out) {
+    char *end;
+    out = std::strtof(value.c_str(), &end);
+    if (end == value.c_str()) return false;
+    std::string unit = lower(end);
+    while (!unit.empty() && std::isspace((unsigned char)unit.back())) unit.pop_back();
+    if (unit == "rem" || unit == "em") out *= 16;
+    else if (!unit.empty() && unit != "px") return false;
+    return true;
+  };
+  std::string out;
+  size_t copied = 0;
+  // whether each open <svg> became a group
+  std::vector<bool> open;
+  for (size_t at = first; (at = text.find("svg", at)) != std::string::npos; at += 3) {
+    const bool closing = at >= 2 && text.compare(at - 2, 2, "</") == 0, opening = at >= 1 && text[at - 1] == '<';
+    if (!closing && !opening) continue;
+    if (at + 3 < text.size() && (std::isalnum((unsigned char)text[at + 3]) || text[at + 3] == '-')) continue;
+    const size_t start = closing ? at - 2 : at - 1, gt = text.find('>', at);
+    if (gt == std::string::npos) break;
+    if (closing) {
+      if (open.empty()) continue;
+      if (open.back()) {
+        out.append(source, copied, start - copied);
+        out += "</g>";
+        copied = gt + 1;
+      }
+      open.pop_back();
+      continue;
+    }
+    const std::string tag = source.substr(start, gt - start + 1);
+    float w = 0, h = 0, x = 0, y = 0;
+    const auto box = numbers(attribute(tag, "viewBox"));
+    const bool group = !open.empty() && box.size() == 4 && box[2] > 0 && box[3] > 0 && length(attribute(tag, "width"), w) && length(attribute(tag, "height"), h);
+    if (group) {
+      length(attribute(tag, "x"), x), length(attribute(tag, "y"), y);
+      // (xMidYMid meet, the default)
+      const float k = std::min(w / box[2], h / box[3]);
+      char transform[160];
+      std::snprintf(transform, sizeof transform, "<g transform=\"translate(%g %g) scale(%g) translate(%g %g)\"", x + (w - box[2] * k) / 2, y + (h - box[3] * k) / 2, k, -box[0], -box[1]);
+      out.append(source, copied, start - copied);
+      out += transform;
+      // what it paints with goes on to the group
+      for (const char *name : { "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "opacity", "color", "display" }) {
+        bool has = false;
+        const std::string value = attribute(tag, name, &has);
+        if (has) out += std::string(" ") + name + "=\"" + value + "\"";
+      }
+      out += ">";
+      copied = gt + 1;
+    }
+    if (tag.size() < 2 || tag[tag.size() - 2] != '/') open.push_back(group);
+    else if (group) out += "</g>";
+  }
+  out.append(source, copied, std::string::npos);
+  return out;
+}
+
 std::string porth_svg_prepare(const std::string &source, std::vector<svg_noise> &noises) {
-  const std::string svg = box_gradients(source);
+  const std::string svg = box_gradients(paint_orders(nested_svgs(source)));
   if (lower(svg).find("<filter") == std::string::npos) return svg;
   std::string text = lower(svg);
   // the filters, by id
