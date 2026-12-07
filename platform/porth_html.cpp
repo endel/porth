@@ -2887,11 +2887,13 @@ bool tick_motions() {
     std::array<std::string, 4> parts = m.base_parts;
     // an element animating while it is not drawn (a pointer's icon at opacity 0) changes nothing on screen
     const bool was_shown = shows(m.el);
-    bool moved = false;
+    bool moved = false, running = false;
     for (const auto &a : m.animations) {
       float p;
       bool done;
-      if (!animation_progress(a, now, p, done)) continue;
+      const bool showing = animation_progress(a, now, p, done);
+      if (!done) running = true;
+      if (!showing) continue;
       std::string value;
       if (keyframe_value(a, tag.get(), 0, p, format_quantity(m.base_opacity, ""), value)) opacity = std::strtof(value.c_str(), nullptr);
       for (int k = 1; k < 5; k++) {
@@ -2928,7 +2930,12 @@ bool tick_motions() {
     }
     m.shown_opacity = opacity;
     m.shown_parts = parts;
-    m.idle = !moved && m.animations.empty() && m.transitions.empty();
+    // an animation that has ended changes no more (birds' HUD: the keys' glyphs, each faded in once and then worked
+    // out again every frame from its keyframes' strings): with nothing else running the element is passed by, as one
+    // without animations is. PORTH_MOTION_ENDED=0 keeps looking at it, as before. PORTH_DEBUG's line names it once
+    static const bool ended_idle = !getenv("PORTH_MOTION_ENDED") || atoi(getenv("PORTH_MOTION_ENDED")) != 0;
+    m.idle = !moved && (ended_idle ? !running : m.animations.empty()) && m.transitions.empty();
+    if (m.idle && !m.animations.empty()) noted(m.el, "ended");
   }
   if (debug) {
     debug_ticks++;
