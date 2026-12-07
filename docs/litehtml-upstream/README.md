@@ -81,16 +81,16 @@ with #3, #498):
 - The maintainer accepts changed goldens when the new rendering is closer to a browser (his comment
   on #507).
 
-## Before opening pull requests
+## Sent upstream
 
-- **Five are ready**: `flex-column-min-height`, `flex-column-percent-width`, `overflow-flex-used-width`,
-  `grid-item-min-height` and `gradient-stop-positions` change no existing test and have no issue or
-  pull request upstream.
-- **`subgrid-row-content`** needs the decision above about the one golden it changes.
-- **`atomic-line-strut`** goes against behaviour upstream chose on purpose: the line carries the
-  comment "Keep atomic-only lines' sizing" (commit `efb0ec87`, 2026-11-20), and #507, a related
-  line-box change, was withdrawn by its author over browser corner cases. With 397 goldens moving it
-  is better raised as an issue with the Chrome measurements than sent as a patch.
-- The patches have not been through `clang-format`; the repository has a `.clang-format`.
-- When a patch is merged and porth's litehtml pin moves past it, delete the matching file in
-  `platform/litehtml/` and its lines in `build.zig` and `bin/porth.js`.
+Opened 2026-12-07:
+
+- [litehtml#559](https://github.com/litehtml/litehtml/pull/559): the five fixes that change no existing
+  test, one commit each, with their render tests in
+  [litehtml-tests#8](https://github.com/litehtml/litehtml-tests/pull/8).
+- [litehtml#560](https://github.com/litehtml/litehtml/issues/560): the strut, as an issue with Chrome's
+  measurements.
+- `subgrid-row-content` is held back until those are settled.
+
+When a patch is merged and porth's litehtml pin moves past it, delete the matching file in
+`platform/litehtml/` and its lines in `build.zig` and `bin/porth.js`.
