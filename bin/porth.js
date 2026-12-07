@@ -445,7 +445,13 @@ const prepare = () => {
   for (const file in graph) for (const record of graph[file].imports) {
     if (!record.external && record.original && record.original[0] !== '.' && !bare.has(record.original)) bare.set(record.original, record.path);
   }
-  const typeOnly = [];
+  // A module of the project's TypeScript that is not kept (it names a browser global, say) is compiled as before,
+  // and what it says of its types is written beside its mirror as <mirror>.types.mts: the source as written,
+  // which porffor reads for its types alone, there or through the compiled module it sits beside
+  const twinned = file => !!process.env.PORTH_KEEP_TYPES && file[0] !== '<' && !keepsTypes(file) && /\.[cm]?ts$/i.test(onDisk(file))
+    && !/\.d\.[cm]?ts$/i.test(onDisk(file)) && !/[\\/]node_modules[\\/]/.test(onDisk(file)) && fs.existsSync(onDisk(file));
+  const typesPath = file => keepsTypes(file) ? mirror(file) : mirror(file) + '.types.mts';
+  const typeOnly = [], listed = new Set();
   const typeTarget = (text, source) => {
     let file = bare.get(text);
     if (text[0] === '.') {
@@ -455,12 +461,19 @@ const prepare = () => {
       file = byDisk.get(fold(found));
       if (file === undefined) {
         file = path.relative(fsRoot, found).split(path.sep).join('/');
-        if (!keepsTypes(file)) return undefined;
+        if (!keepsTypes(file) && !twinned(file)) return undefined;
         byDisk.set(fold(found), file);
+        listed.add(file);
         typeOnly.push(file);
       }
     }
-    return file !== undefined && keepsTypes(file) ? JSON.stringify(mirror(file)) : undefined;
+    if (file === undefined || !(keepsTypes(file) || twinned(file))) return undefined;
+    // (a module in the graph that is not kept: its twin is written with the others, below)
+    if (!keepsTypes(file) && !listed.has(file)) {
+      listed.add(file);
+      typeOnly.push(file);
+    }
+    return JSON.stringify(typesPath(file));
   };
 
   for (const file in graph) {
@@ -537,8 +550,14 @@ const prepare = () => {
     fs.writeFileSync(to, code);
   }
   // (the list grows while it is gone through: a module of types alone imports others)
+  for (const file in graph) {
+    if (twinned(file) && !listed.has(file)) {
+      listed.add(file);
+      typeOnly.push(file);
+    }
+  }
   for (let i = 0; i < typeOnly.length; i++) {
-    const source = onDisk(typeOnly[i]), to = mirror(typeOnly[i]);
+    const source = onDisk(typeOnly[i]), to = typesPath(typeOnly[i]);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.writeFileSync(to, respecify(fs.readFileSync(source, 'utf8'), (text, before) => before.startsWith('from') ? typeTarget(text, source) : undefined));
   }
