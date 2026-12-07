@@ -1,4 +1,4 @@
-# Handoff: birds speed against Chrome (2026-12-07, sixth issue)
+# Handoff: birds speed against Chrome (2026-12-07, seventh issue)
 
 For a fresh session picking up the speed work. Background and history are in `docs/roadmap.md` ("Speed: the plan",
 newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/gl-thread.md` and
@@ -8,7 +8,9 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
 
 - **Goal** (a Stop hook enforces it and fires after every turn): "benchmarks for 'birds' project built with
   porth+porffor should beat Chrome". It is **not met**. With both windows on a lit screen and neither held to the
-  display's rate, the best porth build's frame is **about 10% longer than Chromium's** (nine alternating rounds in
+  display's rate, the best porth build's frame is **about 6.5% longer than Chromium's** (five alternating rounds,
+  2026-12-07 about 09:00: `birds-bu1use`, compiled with `--bigint-by-unit`, 5.61-5.94 ms against 5.34-5.58; the
+  main thread's cycles a frame 24.2 M against 22.4 M). Before that switch it was about 10% (nine alternating rounds in
   two series, 2026-12-06 about 22:15 and 2026-12-07 about 01:25, builds for processors with AVX2: `birds-r26use`
   5.90-6.09 ms against 5.37-5.61, `birds-r30use` 5.98-6.18 against 5.36-5.53; the main thread's cycles a frame
   24.9 M and 25.4 M against 23.1 M and 22.9 M). The night before the same kind of build read 12% (about 02:50, six
@@ -25,8 +27,9 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   into `main` (merge commit e394a82) and both were pushed, with porffor's `perf/math-storage` at 33000e28; what is
   committed after those is local until they say so again. Later that day, at their word again, `main` was moved to
   pin porffor 33000e28 (c45a5c1) and pushed with this file (4e98e65), CI green on both. `birds-bringup` is ahead of
-  that by what the evening and the night added (3915c30, 3dbe223, 82856c8, d063cf7, 6f621e6 and this issue of the
-  file), not pushed. A push to `main` runs CI on Windows and macOS, and
+  that by what the evening, the night and the morning added (3915c30, 3dbe223, 82856c8, d063cf7, 6f621e6, 073c704,
+  2bf5c63 and this issue of the file), not pushed. porffor's `perf/math-storage` is one commit ahead of what is
+  pushed (65473183, `--bigint-by-unit`), local as well. A push to `main` runs CI on Windows and macOS, and
   nothing else does but a pull request: see "Pitfalls that cost time" for what the merge's first run found.
   Leave **the birds repo (`~/Projects/birds`) untouched**: read it, build from it,
   never write to it. Its working tree has the user's uncommitted edits, which change during sessions.
@@ -45,10 +48,14 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   one change of its own there (4e7b280b, below) and says the user asked it to. **Have nothing else of yours waiting
   on the lock while a series of yours runs**: two waiting jobs made one series' frames 6.4 to 10.6 ms (each waiter
   started a PowerShell every 5 s; `benchlock.sh` now sleeps with `/usr/bin/sleep`, and the rule stays).
-- **Three questions are the user's to answer**, asked in status messages and not answered yet. Large pages
-  ("What's still worth exploring", 1), the most promising lever left: the account must hold "Lock pages in
-  memory", a change to their security policy, not made. Arithmetic that throws on a BigInt in modules that name
-  none (14). Whether release builds may assume a processor newer than the first 64-bit ones (15).
+- **The user answered the three open questions on 2026-12-07** (a question dialog; each answer the option marked
+  as recommended). Large pages ("What's still worth exploring", 1): "You grant it", so the account now holds
+  "Lock pages in memory" (added that morning with `~/.cache/porth/speed-scripts/grant-lock-pages.ps1`, that one
+  right and nothing else; `-Remove` takes it away). **It is in a token only after they sign out and in**: check
+  `whoami.exe /priv` for SeLockMemoryPrivilege, and if it is there, large pages are the first thing to measure.
+  Arithmetic that throws on a BigInt in modules that name none (14): "Behind a build switch", off by default: done
+  as porffor's `--bigint-by-unit`. The processor a release build may assume (15): "v2 by default": done (2bf5c63).
+  The answers say what to build; pushing and moving `main` still wait for their word.
 
 ## Repos and where things are
 
@@ -59,7 +66,10 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   uncommitted then, moving it and the fork's `porth` branch is the user's to ask for. `examples/.try/` (untracked) holds 37 small test programs
   that copy birds' hot patterns (dabs, pack, mathstore, icpoly, absent, upchain, setters, mapiter, …), each checked
   against node (`try.sh` builds and runs them, `cmp.sh` compares with node's output).
-- porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at 33000e28**
+- porffor (`vendor/porffor`, the user's fork, remote `endel/porffor`): branch **`perf/math-storage` at 65473183**
+  (`--bigint-by-unit`, local: not pushed, and porth's pointer not moved, so `vendor/porffor` shows as modified;
+  the switch reaches a build as `--porffor=--bigint-by-unit` with this working tree or a copy of it, and a
+  porth option of its own and a line in the README belong with the next bump). Under it **33000e28**
   (pushed, and the fork's `porth` branch is at the same commit; 33000e28 is the collector's `PORF_GC_STATS`):
   this work up
   to 83a4ca9c (functions with a try declared `noinline`), on it the other session's
@@ -67,12 +77,20 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   parameters given an array at every call; `PORF_NO_ARRAY_RETURN_TYPES=1` at compile time leaves it out). That
   one is neutral on birds, measured as a patch on 2e2a9562 with a profile of its own (`birds-arr1use`: 44.66 M
   instructions a frame against 44.73 M, 23.29 M cycles against 23.32 M at equal misses) and 11% of a frame on
-  their physics benchmark. **No birds build has been made from 4e7b280b itself yet; it needs its own profile**
-  (`pgochain2.sh`). After changing a builtin (`compiler/builtins/*.ts`) run
+  their physics benchmark. `birds-bu0use` is the first birds build from it (33000e28, with a profile of its own at
+  x86-64-v3: `~/.cache/porth/pgo/birds-seed11-33000e28-x86_64_v3.profdata`). After changing a builtin (`compiler/builtins/*.ts`) run
   `node --experimental-import-text compiler/precompile.js` in vendor/porffor, **twice** if the new builtin is called
   earlier in its file than it is defined (it compiles to a call of undefined otherwise).
 - Node 26 is needed and isn't on PATH: `/c/Users/endel/AppData/Roaming/nvm/v26.12.1/node.exe`.
-- Builds: **`dist/birds-r21use` is the best build** (porffor 83a4ca9c from its frozen copy
+- Builds: **`dist/birds-bu1use` is the best build** (2026-12-07: porffor 65473183's code from the frozen copy
+  `~/.cache/porth/porffor-snap/bigunit1`, `--porffor=--bigint-by-unit`, `PORTH_CPU=x86_64_v3`, the profile
+  `~/.cache/porth/pgo/birds-seed11-bigunit1-x86_64_v3.profdata`, porth 2bf5c63's platform code), and
+  `dist/birds-bu0use` the same without the switch, to compare with. To build one again:
+  `BARGS=--porffor=--bigint-by-unit PORTH_CPU=x86_64_v3 pgochain2.sh <tag> C:/Users/endel/.cache/porth/porffor-snap/bigunit1`
+  (`bbuild.sh` hands `$BARGS` to `porth build`). **On 2026-12-07 the disk filled and most older builds were
+  removed from `dist/`** ("Pitfalls"): left are bu0use, bu1use, r10use, r10sym, r17use, r20use to r31use, nbuse and
+  arr1use; the others named below can be made again from the frozen compiler copies and the profiles, which are
+  all kept. Before bu1use **`dist/birds-r21use` was the best build** (porffor 83a4ca9c from its frozen copy
   `~/.cache/porth/porffor-snap/83a4ca9c`, built with `PORTH_CPU=x86_64_v3` and the profile made at that level,
   `~/.cache/porth/pgo/birds-seed11-83a4ca9c-x86_64_v3.profdata`; it runs on processors with AVX2 only).
   **`dist/birds-r17use` is the best that runs on any 64-bit processor** (the same copy, compiled with its profile
@@ -114,7 +132,7 @@ newest entries first), `docs/research/porffor-type-feedback.md`, `docs/research/
   A scratch directory does not outlast a restart: copy a series there when it ends.
 - Memory (`~/.claude/projects/C--Users-endel-Projects-porth/memory/`): `birds-fair-benchmark.md`, `speed-goal.md`,
   `birds-native-build.md`, `birds-pgo-build.md`, `porffor-precompile-twice.md`, `hardware-counter-tools.md`,
-  `bench-lock-with-other-sessions.md`.
+  `bench-lock-with-other-sessions.md`, `porth-build-cache-fills-disk.md`.
 
 ## The fair benchmark
 
@@ -299,7 +317,9 @@ build with it (`PORTH_PGO_USE=<file.profdata>`).
 
 ## Where it stands
 
-- **Under equal conditions porth's frame is about 10% longer than Chromium's.** Two series with windows shown:
+- **Under equal conditions porth's frame is about 6.5% longer than Chromium's** with `--bigint-by-unit`
+  (`birds-bu1use`, five rounds on 2026-12-07 about 09:00, the first group below), and about 10% without. The
+  two series without it, windows shown:
   `birds-r26use` on 2026-12-06 about 22:15, four rounds, 6.05, 5.90, 6.02 and 6.09 ms against 5.61, 5.37, 5.51
   and 5.51 (9%); `birds-r30use` on 2026-12-07 about 01:25, five rounds, 5.98, 6.01, 6.18, 6.03 and 6.10 against
   5.45, 5.36, 5.53, 5.47 and 5.47 (11%). Counted on the main thread: 24.89 M and 25.38 M cycles a frame against
@@ -312,6 +332,52 @@ build with it (`PORTH_PGO_USE=<file.profdata>`).
   41.8 M instructions against 25.3 M). For `birds-r17use`, which needs no AVX2, the evening before that: 15%
   (6.31-6.51 ms against 5.42-5.64; 26.7 M cycles against 23.2 M, 209 K misses against 199 K, 44.4 M instructions
   against 25.2 M).
+- What the morning of 2026-12-07 gained and learned:
+  - **Arithmetic on unknown values compiled for numbers only in modules that name no BigInt** (porffor 65473183,
+    `--bigint-by-unit`, off by default; the user's decision, item 14): **4.5% fewer instructions and 2.6% fewer
+    cycles a frame**, the whole of what the unsound upper bound had promised. birds names BigInt in 6 of its
+    1,311 modules (`PORF_BIGINT_UNITS=1` at compile time lists them), so the rule reaches nearly all of it.
+    Counted hidden, each build with a profile of its own at x86-64-v3, four kept runs each in alternation
+    (`bv` series): `birds-bu1use` 39.03 M instructions, 20.34 M cycles and 123 K misses a frame against
+    `birds-bu0use`'s 40.89 M, 20.88 M and 119 K; at equal misses 3.8%. Against Chromium with windows shown, five
+    rounds (`x3`): 5.75, 5.61, 5.82, 5.94 and 5.82 ms against 5.58, 5.34, 5.49, 5.35 and 5.41, **6.5%** (by round
+    3 to 11%); 24.21 M cycles against 22.39 M, 189 K misses against 194 K, 39.8 M instructions against 25.0 M.
+    What the rule is: in such a module `- * / % **`, the bitwise operators, unary `-` and `~`, `++` and `--` on
+    values of unknown type give numbers and ask ToNumber on their slow paths, so a BigInt another module hands
+    them throws the TypeError of `+1n` where JS would compute; what the compiler knows to be a BigInt computes
+    as one anywhere, and `+` and the comparisons take one everywhere. Without the flag the C is the same byte
+    for byte. Tests: examples/.try/bigunit (904 lines of every operator over every kind of value, the same as
+    node with the flag and without) and bigunitthrow (21 operators throw with the flag, `+` and `<` compute).
+    The stroke test (examples/.try/emit) takes two thirds of its time with the flag (about 50 ms a pass against
+    75 timed beside a build; alone, 31.4 against 34.4), and its unit's C has 9 calls of the string-or-number `+`
+    against 34 and 462 type tests against 542: what stays tested are parameters and what is read from objects and
+    arrays, each at every use.
+  - **What holds the strokes' arithmetic back is no longer what the compiler knows of types.** The stroke test
+    with the flag, on a quiet machine: 31.4 ms a pass as the game calls it, 30.2 as a function whose parameters
+    the compiler knows to be numbers, node 14 to 15. Sampled by line of C (`PORTH_PROFILE_SAMPLES`, `lines.mjs`,
+    examples/.try/emittsl, 2,480 samples): reads and writes of array elements 35% (`P[0]`, `t.p[0]`: each read
+    loads the array's length, capacity and entries, compares twice, loads the element, tests it for a hole and
+    for a number; each write also asks whether the value is a reference, for the collector), arithmetic with
+    its tests 18%, property reads 8%, copies 7%, the call of `emit` with its 25 values 5%. A JS engine keeps an
+    array of numbers as doubles and reads one in three or four instructions.
+  - **porth compiles TypeScript's types away before porffor sees them** (esbuild, bin/porth.js: "jsx and types
+    compiled away"), and porffor, given TypeScript itself, takes a parameter's or a variable's annotation and
+    an `as` cast as fact (a file compiled with porffor alone: `c = _2361.val * a.val`, no test). So birds'
+    annotations, on every parameter of its hot functions, never reach the compiler. What that would give was
+    tried on the stroke test written in TypeScript (examples/.try/emitts as a programmer writes it, emittsc with
+    every read cast to what the checker knows): through porth both take 32 to 33 ms, the types being stripped,
+    and the bound is the "numbers known" figure above, some 4% of such a function. Not worth changing what
+    reads TypeScript for; an idea of running TypeScript's checker to type every read was dropped on the same
+    figures before any of it was written.
+  - Builds for x86-64 assume x86-64-v2 unless `PORTH_CPU` says otherwise (porth 2bf5c63; the user's decision,
+    item 15). `PORTH_CPU=baseline` is the old default. The measuring builds say `PORTH_CPU=x86_64_v3` as before.
+  - The account holds "Lock pages in memory" (the user's decision, item 1); not in a token before they sign in
+    again, so large pages are still unmeasured.
+  - A series is void while someone works in the birds repo: half the runs of two hidden series that morning
+    read 10.4 to 10.8 ms a frame at 2.1 GHz (the page's thread waiting, as in the long runs) while a `tsx` job of
+    theirs ran, and the first block after 400,000 files had been deleted read 8.6 to 9.1 ms with 240 K misses.
+    `blocks.sh` waits for a quiet machine before every block and keeps only runs at 3 GHz or more with under
+    160 K misses.
 - What the evening of 2026-12-06 and the night after gained and learned (all in porth's platform code; the
   compiler is where it was):
   - **One run that measures a switch both ways** (porth 82856c8, `PORTH_AB`; "Tools"). Whole runs cannot tell
@@ -587,16 +653,25 @@ user's security policy (ask first).
 
 ## What's still worth exploring, ranked
 
-1. **Large pages for the heap: unmeasured, and the largest thing left that porth can do and a browser does
-   not.** birds' 450 MB heap is some 115,000 4 KB pages read all over each frame against the 2,048 whose places
+1. **Large pages for the heap: unmeasured, the largest thing left that porth can do and a browser does not, and
+   since 2026-12-07 only a sign-in away.** birds' 450 MB heap is some 115,000 4 KB pages read all over each frame against the 2,048 whose places
    the processor remembers (its second-level TLB), so most of a frame's 130 to 200 K cache misses also walk the
    page tables, whose own 900 KB compete for the cache. Chromium pays the same. On 2 MB pages the whole heap's
    places are remembered; a guess from the walk's cost is 5 to 10% of the frame. porth c343563 has it behind
    `PORTH_LARGE_PAGES=<MB>` (the first so many MB of the arena, the page's process only; without the right it says
    so on stderr and runs as before). **It needs the account to hold "Lock pages in memory"**
-   (SeLockMemoryPrivilege: `secpol.msc`, Local Policies, User Rights Assignment, add the user, sign out and in),
-   which is the user's security policy: ask, don't do it. Then: `pmcabenv.sh lp r10use 3 PORTH_LARGE_PAGES=1024`
-   with a build made after c343563 (the variable has to be the "with" side). The large-page path has never run:
+   (SeLockMemoryPrivilege), which the user chose to have granted on 2026-12-07 (done; "The goal and the rules").
+   A token gets it at sign-in: `whoami.exe /priv` must list SeLockMemoryPrivilege (disabled is fine, porth
+   enables it), and if it does not, they have not signed out and in yet: say so and go on with something else.
+   Then: `pmcabenv.sh lp bu1use 3 PORTH_LARGE_PAGES=1024` (the variable has to be the "with" side), and with
+   windows shown against Chromium if it pays. Two things to know before the first run. The account is an
+   administrator's, and Windows leaves an administrator's unelevated processes five privileges of which this
+   is not one (expected from how UAC filters a token; not yet seen here): the game holds the right when started
+   from the elevated terminal the counters need anyway, and would not when started from Explorer, so what is
+   measured is what the hardware gives, not yet something a player gets by double-clicking. And the code was
+   read through again on 2026-12-07 with nothing found: the runtime gives memory back on Windows only through
+   a fixed `mmap` and `mprotect` (`madvise` is defined away there), and both zero the large part in place
+   (`past_large`); the arena becomes two allocations, the large part and the rest, and no call spans both. The large-page path has never run:
    expect to debug it (a failed allocation falls back and says why; error 1450 is memory too fragmented, less so
    after a restart). If it pays, the collector's side tables (`porf_arena_init` in render.js) are the next
    candidates, and typed arrays' data lives in the same arena already.
@@ -616,7 +691,10 @@ user's security policy (ask first).
 4. **Getters** (`buffer.data`, `texture.source`, Pixi's `visible`): a read through one costs 13 ns against 6 for a
    method call (examples/.try/setmicro): `get_ic`, then `icGetter`, then the function. Call the getter from the site
    when the site's entry is an accessor, as direct method calls do by function index.
-5. **Bird.write / Beast.write (20% of the frame).** `emit` and the three helper arrows are arithmetic on jsval
+5. **Bird.write / Beast.write (20% of the frame): knowing the types is not what it lacks** (measured on
+   2026-12-07, "Where it stands": the stroke test with every parameter a known number takes 30.2 ms a pass
+   against 31.4, node 14 to 15; a third of its samples are reads and writes of small arrays' elements). As it
+   read before: `emit` and the three helper arrows are arithmetic on jsval
    parameters. A second entry to a method with number-typed parameters, taken from call sites that pass numbers
    (the direct-call guard already names the callee), would make the bodies plain doubles. The typed-const experiment
    lost by copying whole functions; this copies none of the callers. Unmeasured.
@@ -651,7 +729,14 @@ user's security policy (ask first).
    alias analysis keeps it apart from the u16, u32 and f64 reads. The bytes of a Uint8Array or a string must
    stay plain. `Bird.write` has 32 such stores in 7,800 lines of C and many more calls on slow paths that cut
    the same knowledge, so expect little there; a function that stores properties in a loop would show it.
-14. **Arithmetic that cannot be a BigInt's: 4% of the instructions and about 2% of the cycles, measured as an
+14. **Arithmetic that cannot be a BigInt's: done behind a switch on 2026-12-07** (porffor 65473183,
+   `--bigint-by-unit`; "Where it stands": 4.5% of the instructions, 2.6% of the cycles, the head-to-head from
+   about 10% to 6.5%). Left of it: a porth option and a README line with the next bump of the pointer; and
+   the pass that types parameters and returns from direct calls (`staticDirectArgType` in codegen.js) still
+   takes `a * b` of two unknowns for unknown, where in such a module it is a number. Telling it needs one rule
+   for both passes: there, arithmetic on what the compiler knows to be a BigInt would have to throw as well
+   (now it computes). Unmeasured; f64 returns alone were within the spread before. What follows is how the item
+   read before the decision. **4% of the instructions and about 2% of the cycles, measured as an
    upper bound, and a decision for the user.** Where a program names BigInt anywhere, `a * b`, `a - b`, `-a` and
    `i++` on values of unknown type give the compiler a value of unknown type (`mayHaveBigInt` in codegen.js), and
    every operator after it guards again. birds names it in @colyseus/schema, msgpackr and Pixi's ViewableBuffer;
@@ -665,7 +750,9 @@ user's security policy (ask first).
    untyped `a * b` as numbers with `+a * +b` as its slow path, so a BigInt handed to such a module's arithmetic
    throws JS's own TypeError where JS would compute. Whether porth does that by default, behind a switch, or not
    at all is the user's to say; proving that no BigInt reaches a module would take a whole-program analysis.
-15. **The processor a release build may assume: 3 to 6% of the cycles, measured, and a decision for the user.**
+15. **The processor a release build may assume: decided and done on 2026-12-07** (v2 by default, porth 2bf5c63;
+   `PORTH_CPU=baseline` or `x86_64_v3` to choose another). As it read before: **3 to 6% of the cycles, measured,
+   and a decision for the user.**
    porth builds for the first 64-bit processors unless `PORTH_CPU` says otherwise ("Where it stands" has the
    three levels counted). The choices: leave it an option and say so in the docs; make v2 the default (SSE4.2,
    which Windows 11 itself asks for); build two programs and start the one the processor allows; or v3 by
@@ -673,6 +760,13 @@ user's security policy (ask first).
 
 ## Tools
 
+- Of 2026-12-07 (speed-scripts): `blocks.sh <tag> <blocks> <build>...` (pmcn.sh a block at a time, each after
+  `quiet.sh` and under the lock for itself; prints every run and the means of the runs at 3 GHz or more with
+  under 160 K misses); `unitsdiff.sh <program>` (builds a test program with the frozen copy of the committed
+  compiler and with the working tree's and compares the C: a change that is off by default must give none);
+  `try.sh` takes `TRYARGS` and `bbuild.sh` `BARGS` (more arguments for `porth build`, such as
+  `--porffor=--bigint-by-unit`); `grant-lock-pages.ps1 [-Remove]`; `PORF_BIGINT_UNITS=1` at compile time (the
+  modules that name BigInt).
 - `PORTH_PROFILE=<file>` on a `--symbols` build: the main thread sampled; `PORTH_PROFILE_STACKS=<file>` the folded
   stacks, `PORTH_PROFILE_SAMPLES=<file>` samples by line of C, `PORTH_PROFILE_AFTER=<s>` to leave loading out.
   `kids.mjs <stacks> <function> [levels]` says what a function's time is in, `stacks.mjs <stacks> <function>` who
@@ -752,6 +846,17 @@ user's security policy (ask first).
 
 ## Pitfalls that cost time
 
+- **The builds fill the disk.** On 2026-12-07 a birds build failed with `ENOSPC` while porffor wrote its C: C:
+  (934 GB) had no byte free. Five days of builds had left about 90 GB in `~/.cache/porth/zig` (277,578 object
+  entries: every variant of a birds build compiles its 1,300 units anew, a profile chain two sets) and 19 GB in
+  `dist/` (144 birds builds). Check `df -h /c` before a series of builds. The zig cache can only go whole (an
+  entry of `h/` points at one of `o/`): with no `zig.exe` running and under the bench lock,
+  `mv ~/.cache/porth/zig ~/.cache/porth/zig.del && mkdir ~/.cache/porth/zig`, then
+  `cmd //c "rd /s /q C:\\Users\\endel\\.cache\\porth\\zig.del"` (7 minutes); the next build of a target compiles
+  SDL and the rest again. Never run `du` over it: over five minutes, the directory held open meanwhile (the `mv`
+  fails with "Permission denied"), and stopping the task left `du.exe` running. `dist/t-*` (489 test builds) and
+  `~/.cache/porth/build/` were left: the other session builds there too. Raw profiles (`pgo-raw-*` in the scratch
+  directory, 110 MB a chain) can go once merged.
 - A python script in a heredoc still reads `\n` and `\\` in its own strings: write `chr(92)` for a backslash meant
   for C or JS. printf mangles `\x` in Windows paths. Two backslashes and an n in a `python - <<'EOF'` script came
   out as a line break inside a C string on 2026-12-07 (a build error, and a run of the stale program before it
