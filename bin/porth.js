@@ -1279,8 +1279,8 @@ const bundleIos = lib => {
   const pinned = pkg => path.join(zigPkgs, fs.readFileSync(path.join(root, 'build.zig.zon'), 'utf8').match(new RegExp(`\\.${pkg} = \\.\\{[^}]*?\\.hash = "([^"]+)"`))[1]);
   const litehtml = pinned('litehtml');
   const htmlSources = [
-    ...fs.readdirSync(path.join(litehtml, 'src')).filter(x => x.endsWith('.cpp') && ![ 'line_box.cpp', 'render_grid.cpp', 'render_item.cpp', 'render_flex.cpp', 'flex_item.cpp', 'flex_line.cpp', 'background.cpp' ].includes(x)).map(x => path.join(litehtml, 'src', x)),
-    ...[ 'litehtml/line_box.cpp', 'litehtml/render_grid.cpp', 'litehtml/render_item.cpp', 'litehtml/render_flex.cpp', 'litehtml/flex_item.cpp', 'litehtml/flex_line.cpp', 'litehtml/background.cpp', 'porth_html.cpp', 'porth_svg.cpp' ].map(x => path.join(root, 'platform', x)),
+    ...fs.readdirSync(path.join(litehtml, 'src')).filter(x => x.endsWith('.cpp') && ![ 'line_box.cpp', 'render_grid.cpp', 'render_flex.cpp', 'flex_item.cpp', 'flex_line.cpp', 'background.cpp' ].includes(x)).map(x => path.join(litehtml, 'src', x)),
+    ...[ 'litehtml/line_box.cpp', 'litehtml/render_grid.cpp', 'litehtml/render_flex.cpp', 'litehtml/flex_item.cpp', 'litehtml/flex_line.cpp', 'litehtml/background.cpp', 'porth_html.cpp', 'porth_svg.cpp' ].map(x => path.join(root, 'platform', x)),
   ];
   const htmlFlags = [
     ...arch, '-std=c++17', '-O2', '-Wno-everything', '-ffunction-sections', '-fdata-sections', '-DPLUTOVG_BUILD_STATIC=1', '-F', frameworks,

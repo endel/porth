@@ -1,6 +1,6 @@
 # litehtml fixes to send upstream
 
-porth builds seven changed copies of litehtml files (`platform/litehtml/`). Each fixes a layout or
+porth builds six changed copies of litehtml files (`platform/litehtml/`), holding seven fixes. Each fixes a layout or
 painting bug that is still on litehtml's master (`8cf3cbb41b6e`, 2026-12-07). This folder holds each
 fix as a patch against that commit, a minimal reproduction, and a render test page in the form
 [litehtml-tests](https://github.com/litehtml/litehtml-tests) uses.
@@ -14,7 +14,7 @@ Each row is one pull request. "Upstream" is what master gives for the reproducti
 | --- | --- | --- | --- |
 | `flex-column-min-height` | An auto-height column flex container with `min-height: 50px` holding a 120px item stays near its min-height; centred items start above the box. | height 85, item top −35 | height 120, item top 0 |
 | `flex-column-percent-width` | In a column flex container with `box-sizing: border-box`, a width and padding, an item's percentage width resolves against the border box. Shows when `align-items` is not `stretch`. | `100%` = 200 | `100%` = 160 |
-| `overflow-min-content-width` | An `inline-flex` box with `overflow: hidden` and a `flex: 1` child has a min-content width of only its padding, so inside a shrink-to-fit parent it collapses. | width 0 | width of its text |
+| `overflow-flex-used-width` | A row flex container reports the sum of its items' base sizes as the width it used. With a `flex: 1` child that is 0, so an `inline-flex` box is laid out again at no width; with `overflow: hidden` nothing holds it open. | width 0 | width of its text |
 | `grid-item-min-height` | An auto-height grid item with a definite `min-height` gives its auto row all its content as the minimum, so a grid of definite height overflows. | 500 in a 180px grid | 180 |
 | `subgrid-row-content` | A row subgrid's items do not size the parent's auto rows; a tall item overflows its row. | row 30 | row 80 |
 | `gradient-stop-positions` | A colour stop placed at `0` after the first (`red 0 50%, blue 0 100%`) is treated as unplaced, and unplaced stops are spread by the sum of their neighbours' offsets instead of the difference. | `0 .5 0 1`; `.2 .53 .87 .8` | `0 .5 .5 1`; `.2 .4 .6 .8` |
@@ -23,13 +23,38 @@ Each row is one pull request. "Upstream" is what master gives for the reproducti
 Each patch, applied alone, fixes its own reproduction and none of the others. litehtml's local test
 targets (grid, math, stacking, reflow, focus, controls, table) pass with all seven applied.
 
+## Render suite results
+
+litehtml-tests (`e7b45164dde3`) run in its Docker image on 2026-12-07, each patch applied alone.
+Unpatched master passes all 8451 tests there (colima, aarch64), so a failure is the patch's.
+
+| Patch | Existing tests that change |
+| --- | --- |
+| `flex-column-min-height` | none |
+| `flex-column-percent-width` | none |
+| `overflow-flex-used-width` | none |
+| `grid-item-min-height` | none |
+| `gradient-stop-positions` | none |
+| `subgrid-row-content` | 1: `css-grid/subgrid/subgrid-paint-containment-change-crash.html` |
+| `atomic-line-strut` | 397, across css-grid, flex and css21 |
+
+The subgrid test that changes holds two items in a `subgrid [a] [b] [c]` with no span. Chrome gives
+that subgrid one row, so the items overlap; litehtml gives it two (the count of its line names) and
+overlapped them only because the first row had no height, which is the bug the patch fixes. With the
+patch they stack. Sending it means updating that golden or making the automatic span 1 as well.
+
+An earlier form of the overflow fix (dropping the rule that a scroll container's min-content width is
+its padding, in `render_item.cpp`) changed 5 tests, among them `overflow-axes.htm` and three
+`css21/floats-wrap-bfc-*`: other layout paths depend on that rule. It is not to be sent.
+
 ## Files
 
 - `patches/<name>.patch`: the change against litehtml `8cf3cbb41b6e`, apply with `patch -p1`.
 - `repro.cpp`: all seven reproductions as headless layout checks, using litehtml's own
   `tests/grid_test_container.h`. Prints PASS/FAIL per value.
-- `render/<name>.htm` and `.htm.cfg`: a render test page per issue for litehtml-tests. The golden
-  `.htm.png` files are not made yet (see below).
+- `render/<name>.htm` and `.htm.cfg`: a render test page per issue for litehtml-tests.
+- `render/<name>.htm.png`: its golden image, rendered in the Docker image with only that issue's patch
+  applied. Each differs from what unpatched master renders.
 
 Running the reproductions against a litehtml checkout:
 
@@ -58,14 +83,14 @@ with #3, #498):
 
 ## Before opening pull requests
 
-- **Run the render suite in Docker with each patch.** This has not been done: it needs the Docker
-  daemon. It produces the golden PNGs for the new pages and shows which of the 611 existing goldens
-  a patch changes.
-- **`atomic-line-strut` and `overflow-min-content-width` change behaviour upstream chose on purpose**
-  and are the likeliest to move existing goldens. The strut line carries the comment "Keep
-  atomic-only lines' sizing" (commit `efb0ec87`, 2026-11-20), and #507, a related line-box change,
-  was withdrawn by its author over browser corner cases. The overflow rule came with "Rendering
-  optimization" (`6fd7aaa6`, 2026-10-25). Send these two last, each with the Chrome measurements.
-- The other five are plain bug fixes with no existing issue or pull request upstream.
+- **Five are ready**: `flex-column-min-height`, `flex-column-percent-width`, `overflow-flex-used-width`,
+  `grid-item-min-height` and `gradient-stop-positions` change no existing test and have no issue or
+  pull request upstream.
+- **`subgrid-row-content`** needs the decision above about the one golden it changes.
+- **`atomic-line-strut`** goes against behaviour upstream chose on purpose: the line carries the
+  comment "Keep atomic-only lines' sizing" (commit `efb0ec87`, 2026-11-20), and #507, a related
+  line-box change, was withdrawn by its author over browser corner cases. With 397 goldens moving it
+  is better raised as an issue with the Chrome measurements than sent as a patch.
+- The patches have not been through `clang-format`; the repository has a `.clang-format`.
 - When a patch is merged and porth's litehtml pin moves past it, delete the matching file in
   `platform/litehtml/` and its lines in `build.zig` and `bin/porth.js`.

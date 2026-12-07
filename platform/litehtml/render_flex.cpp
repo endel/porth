@@ -1,6 +1,6 @@
 // porth: litehtml's src/render_flex.cpp (commit 8cf3cbb41b6e, the version build.zig.zon names), built in its place with
-// one change, marked below: a column flex container with a min-height and no height, holding more than that
-// min-height, is as tall as what it holds.
+// two changes, marked below: a column flex container with a min-height and no height, holding more than that
+// min-height, is as tall as what it holds; and a row's items that grew count at the width they use.
 // Take the upstream file again when litehtml is updated, and make the change there.
 
 #include "types.h"
@@ -169,15 +169,18 @@ litehtml::pixel_t litehtml::render_item_flex::_render_content(pixel_t x, pixel_t
     /////////////////////////////////////////////////////////////////
     for(auto& ln : m_lines)
     {
-        if(is_row_direction)
-        {
-            ret_width += ln.base_size + ln.gap_size();
-        }
+        const auto base_size = ln.base_size;
         if(reverse)
         {
             ln.items.reverse();
         }
         ln.init(container_main_size, fit_container, is_row_direction, stretch_to_height, self_size, fmt_ctx);
+        if(is_row_direction)
+        {
+            // porth: items that grew past their base size use that width too (upstream counts the base sizes only, so
+            // an inline-flex box holding a flex: 1 child was laid out again at no width when it clips its overflow)
+            ret_width += std::max(base_size, ln.main_size) + ln.gap_size();
+        }
         sum_cross_size += ln.cross_size;
         sum_main_size   = std::max(sum_main_size, ln.main_size + ln.gap_size());
     }
