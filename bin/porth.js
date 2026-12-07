@@ -338,7 +338,29 @@ const prepare = () => {
   // UMD wrapper's `typeof require`) imports esbuild's `<runtime>`: those are no import the file makes
   const commonJs = file => graph[file]?.format === 'cjs' && !graph[file].imports.some(x => x.kind === 'import-statement' && !x.path.startsWith('<define:') && x.path !== '<runtime>');
   // a file on another drive than the entry's keeps its drive's name, as a directory
-  const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '').replace(/^([A-Za-z]):/, '$1') + (commonJs(file) ? '.cjs' : '.mjs'));
+  // PORTH_KEEP_TYPES=1: the project's own TypeScript modules reach porffor as written, named .mts, and it believes
+  // their annotations as it does a .ts file's: a parameter, a variable or a return said to be a number, a string,
+  // an array or a typed array is not tested for one (birds: 4.5% fewer instructions a frame, 2.8% fewer cycles,
+  // docs/handoff-speed.md). Off unless asked for, because TypeScript checks none of it at run time: a value that
+  // is not what its annotation says (data cast with `as`, an index past the end) then computes with whatever its
+  // bits are, and one taken for an array can end the program with an access violation. It needs porffor's
+  // perf/math-storage of 2026-12-07 or later (the one pinned before loses the annotations at the first helper it
+  // compiles and takes a type's name for a use of node's global of that name).
+  // Not kept, and so compiled as before: a module esbuild has to fill in (import.meta.env, process.env, a browser
+  // global it renames: any that has the word, in a comment too), a worker's script (pasted into a function as
+  // text), CommonJS, anything under node_modules
+  const defined = new RegExp(`import[.]meta[.]env|process[.]env|(?<![A-Za-z0-9_$])(?:${browserGlobals.join('|')})(?![A-Za-z0-9_$])`);
+  const typesKept = new Map();
+  const keepsTypes = file => {
+    if (!process.env.PORTH_KEEP_TYPES || file === '<stdin>') return false;
+    if (!typesKept.has(file)) {
+      const source = onDisk(file);
+      typesKept.set(file, /\.[cm]?ts$/i.test(source) && !/[\\/]node_modules[\\/]/.test(source) && !workers.has(source) && !commonJs(file)
+        && fs.existsSync(source) && !defined.test(texts.get(source) ?? fs.readFileSync(source, 'utf8')));
+    }
+    return typesKept.get(file);
+  };
+  const mirror = file => file === '<stdin>' ? path.join(out, 'entry.mjs') : path.join(out, file.replace(/[?#].*$/, '').replace(/^([A-Za-z]):/, '$1') + (commonJs(file) ? '.cjs' : keepsTypes(file) ? '.mts' : '.mjs'));
   // a string literal's text, its escapes read
   const unescape = text => text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]+)\}|([^]))/g, (_, x, u, point, other) =>
     other === undefined ? String.fromCodePoint(parseInt(x ?? u ?? point, 16)) : { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }[other] ?? other);
@@ -431,7 +453,8 @@ const prepare = () => {
       else code = styleCode(rootUrls(css, source));
     } else {
       const loader = scriptLoaders[extension] ?? 'js';
-      try {
+      if (keepsTypes(file)) code = texts.get(source) ?? fs.readFileSync(source, 'utf8');
+      else try {
         code = transformSync(texts.get(source) ?? fs.readFileSync(source, 'utf8'), {
           loader, sourcefile: source, target: 'es2022', jsx: 'automatic', define, logLevel: 'warning',
           ...(loader === 'json' ? { format: 'esm' } : {}),
