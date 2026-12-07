@@ -9,7 +9,8 @@
 // window under the page, as a browser's white canvas is under a page without a background: kept out of the page, where
 // it would be a hole in it (the overlay shows the window's canvas where it is in the page). A
 // <meta name="porth-test-toggle" content="selector | class"> toggles the class on what the selector finds two frames
-// in, after the page was shown: what its transitions start from.
+// in, after the page was shown: what its transitions start from. A <meta name="porth-test-scroll" content="selector |
+// top"> scrolls what the selector finds to there then, or into view for "selector | into".
 const file = process.env.PORTH_CSS_PAGE;
 if (!file) throw new Error('PORTH_CSS_PAGE names no page');
 
@@ -33,6 +34,7 @@ const show = async () => {
     document.head.appendChild(style);
   }
   const toggles = [ ...head.matchAll(/<meta\b[^>]*\bname\s*=\s*["']porth-test-toggle["'][^>]*>/gi) ].map(m => (attribute(m[0], 'content') ?? '').split('|').map(x => x.trim()));
+  const scrolls = [ ...head.matchAll(/<meta\b[^>]*\bname\s*=\s*["']porth-test-scroll["'][^>]*>/gi) ].map(m => (attribute(m[0], 'content') ?? '').split('|').map(x => x.trim()));
   const rootAttributes = /<html\b([^>]*)>/i.exec(html)?.[1] ?? '';
   for (const m of rootAttributes.matchAll(/([\w-]+)\s*=\s*(["'])([^"']*)\2/g)) document.documentElement.setAttribute(m[1], m[3]);
   const body = /<body\b([^>]*)>([\s\S]*?)(?:<\/body\s*>|$)/i.exec(html);
@@ -49,6 +51,7 @@ const show = async () => {
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (++frames === 2) {
       for (const [ selector, name ] of toggles) for (const el of document.querySelectorAll(selector)) el.classList.toggle(name);
+      for (const [ selector, to ] of scrolls) for (const el of document.querySelectorAll(selector)) to === 'into' ? el.scrollIntoView() : el.scrollTop = Number(to);
     }
     requestAnimationFrame(frame);
   };

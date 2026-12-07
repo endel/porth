@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* background-clip: text: the gradient fills the letters, no box; layered with outlined copies as a headline is */
+body{margin:20px;background:#436;font:bold 64px sans-serif}
+.w{display:inline-grid;line-height:1}
+.w span{grid-area:1/1;color:#0000;position:relative}
+.hull{color:#214!important;-webkit-text-stroke:.14em #214}
+.face{background:linear-gradient(#fffbe0,#ffe95a 35%,#ffc21f 70%,#ff9a1f);-webkit-background-clip:text;background-clip:text}
+.plain{color:transparent;background:linear-gradient(90deg,#3cf,#f6c);background-clip:text;font-size:40px}
+.box{background:linear-gradient(#fff,#99a);background-clip:padding-box;border:6px dashed #214;padding:6px;font-size:24px;color:#214;width:200px}
+</style></head><body>
+<div><span class="w"><span class="hull">DRAW</span><span class="face">DRAW</span></span></div>
+<p class="plain">Clipped to text</p>
+<div class="box">padding-box</div>
+</body></html>

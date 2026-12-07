@@ -1,0 +1,31 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+@property --list-top{syntax:"<length>";inherits:false;initial-value:0px}
+*{box-sizing:border-box}
+body{margin:20px;font:14px sans-serif;background:#24a;color:#fff}
+.row{display:flex;gap:16px;margin-bottom:16px}
+.list{width:180px;height:150px;overflow:hidden;background:#36c;border-radius:10px;padding:8px}
+.list p{margin:0 0 6px;background:#fc3;color:#113;padding:4px 8px;border-radius:6px}
+.fade{mask-image:linear-gradient(#000 calc(100% - 2rem),#0000)}
+.both{mask-image:linear-gradient(to bottom,transparent,#000 24px,#000 calc(100% - 24px),transparent)}
+.side{mask-image:linear-gradient(to right,#000 50%,transparent)}
+.rays{width:150px;height:150px;border-radius:50%;background:repeating-conic-gradient(#ffec8c 0 9deg,transparent 9deg 22.5deg);mask:radial-gradient(closest-side,#000 20%,#0000 100%)}
+.cone{width:150px;height:150px;border-radius:12px;background:conic-gradient(from 45deg,#f33,#fc3,#3c6,#39f,#f33)}
+.pie{width:150px;height:150px;border-radius:50%;background:conic-gradient(#fc3 0 35%,#3c6 35% 60%,#0000 60% 75%,#f33 75%)}
+.reg{mask-image:linear-gradient(to bottom,transparent calc(var(--list-top) * var(--list-clear,0)),#000 var(--list-top),#000 calc(100% - 1.25rem),transparent)}
+.turn{transform:rotate(12deg)}
+.dim{opacity:.6}
+</style></head><body>
+<div class="row">
+<div class="list fade" id="a"><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p></div>
+<div class="list both" id="b"><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p></div>
+<div class="list side" id="c"><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p></div>
+<div class="list reg" id="d"><p>Registered</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p></div>
+</div>
+<div class="row">
+<div class="rays" id="e"></div>
+<div class="list fade turn" id="f"><p>Turned</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p></div>
+<div class="list fade dim" id="g"><p>Dim</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p></div>
+<div class="list" id="h" style="overflow:hidden;height:100px"><div class="fade" style="height:200px" id="i"><p>Clipped</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p></div></div>
+</div>
+<div class="row"><div class="cone" id="j"></div><div class="pie" id="k"></div><div class="rays" id="l" style="mask:none;--ray:#fff"></div></div>
+</body></html>

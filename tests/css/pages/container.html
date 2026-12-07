@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* container queries: rules that hold by the width of the nearest container, not the window's */
+body{margin:20px;font:16px sans-serif;background:#eef}
+.box{container-type:inline-size;border:2px solid #224;margin-bottom:12px;padding:8px;background:#fff}
+.row{display:flex;gap:8px}
+.tile{background:#48c;color:#fff;padding:6px 10px}
+.wide{display:none}
+.label{font-size:12px}
+.ink{font:bold 22px sans-serif;color:#fff;-webkit-text-stroke:4px #213;paint-order:stroke fill;letter-spacing:.03em}
+@container (width>=24rem){.wide{display:block;background:#c84}.label{font-size:20px}}
+@container not (width>=24rem){.tile{background:#284}}
+@container (width<=10rem){.row{flex-direction:column}}
+@container (min-width: 500px){.tile{padding:14px 20px}}
+</style></head><body>
+<div class="box" id="a" style="width:600px"><div class="row"><div class="tile" id="a1">one</div><div class="tile wide" id="a2">wide only</div><span class="label" id="a3">label</span></div></div>
+<div class="box" id="b" style="width:300px"><div class="row"><div class="tile" id="b1">one</div><div class="tile wide" id="b2">wide only</div><span class="label" id="b3">label</span></div></div>
+<div class="box" id="c" style="width:120px"><div class="row"><div class="tile" id="c1">one</div><div class="tile" id="c2">two</div></div></div>
+<div class="box" id="d" style="width:420px"><div class="row"><div class="tile" id="d1">one</div><div class="tile wide" id="d2">wide only</div><span class="label" id="d3">label</span><span class="ink" id="d4">INK</span></div></div>
+</body></html>

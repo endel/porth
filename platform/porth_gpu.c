@@ -109,17 +109,19 @@ static void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter got, WGPUStr
   adapter = got;
 }
 
+static void request_adapter(void) {
+  const WGPURequestAdapterOptions options = { .featureLevel = WGPUFeatureLevel_Core, .powerPreference = WGPUPowerPreference_HighPerformance };
+  wgpuInstanceRequestAdapter(instance, &options, (WGPURequestAdapterCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_adapter });
+  // Dawn answers during the request; a backend that doesn't is given the chance to
+  for (int i = 0; i < 100 && !adapter; i++) wgpuInstanceProcessEvents(instance);
+}
+
 int porth_gpu_init(void) {
   static int done;
   if (done) return done > 0;
   debug = getenv("PORTH_DEBUG") != NULL;
   instance = wgpuCreateInstance(NULL);
-  if (instance) {
-    const WGPURequestAdapterOptions options = { .featureLevel = WGPUFeatureLevel_Core, .powerPreference = WGPUPowerPreference_HighPerformance };
-    wgpuInstanceRequestAdapter(instance, &options, (WGPURequestAdapterCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_adapter });
-    // Dawn answers during the request; a backend that doesn't is given the chance to
-    for (int i = 0; i < 100 && !adapter; i++) wgpuInstanceProcessEvents(instance);
-  }
+  if (instance) request_adapter();
   done = adapter ? 1 : -1;
   if (debug) fprintf(stderr, adapter ? "porth: WebGPU adapter: %s, validation %s\n" : "porth: no WebGPU adapter\n", porth_gpu_adapter_text(3), validating() ? "on" : "off");
   return done > 0;
@@ -177,6 +179,16 @@ WGPUDevice porth_gpu_device(const double *features, int feature_count, const dou
     .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost },
     .uncapturedErrorCallbackInfo = { .callback = on_uncaptured },
   };
+  // an adapter makes one device: a page asking again (a library probing for support, then starting) gets a new one
+  static int consumed;
+  if (consumed) {
+    const WGPUAdapter used = adapter;
+    adapter = NULL;
+    request_adapter();
+    if (adapter) wgpuAdapterRelease(used);
+      else adapter = used;
+  }
+  consumed = 1;
   return wgpuAdapterCreateDevice(adapter, &descriptor);
 }
 
@@ -208,8 +220,126 @@ static void keep_frame(void) {
   wgpuQueueRelease(queue);
 }
 
+// --- the page's elements over the frame: their pixels in a texture, blended over the window's as it is presented
+
+static struct {
+  WGPUDevice device;
+  WGPUTexture texture;
+  WGPUTextureView view;
+  WGPUSampler sampler;
+  WGPURenderPipeline pipeline;
+  WGPUBindGroup group;
+  WGPUTextureFormat format;
+  int w, h, on, drawn;
+} over;
+
+static void over_release(void) {
+  if (over.group) wgpuBindGroupRelease(over.group);
+  if (over.view) wgpuTextureViewRelease(over.view);
+  if (over.texture) wgpuTextureRelease(over.texture);
+  over.group = NULL;
+  over.view = NULL;
+  over.texture = NULL;
+}
+
+static void gpu_overlay(const unsigned char *page, int stride, int w, int h, int x, int y, int dw, int dh) {
+  over.on = page != NULL;
+  if (!page || !config.device) return;
+  if (over.device != config.device) {
+    // another device's: left to it (the page lost or destroyed that one)
+    memset(&over, 0, sizeof over);
+    over.device = config.device;
+    over.on = 1;
+  }
+  if (!over.texture || over.w != w || over.h != h) {
+    over_release();
+    // plutovg's premultiplied ARGB words are B, G, R, A bytes
+    over.texture = wgpuDeviceCreateTexture(config.device, &(WGPUTextureDescriptor){
+      .usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst, .dimension = WGPUTextureDimension_2D,
+      .size = { (uint32_t)w, (uint32_t)h, 1 }, .format = WGPUTextureFormat_BGRA8Unorm, .mipLevelCount = 1, .sampleCount = 1,
+    });
+    over.view = wgpuTextureCreateView(over.texture, NULL);
+    over.w = w;
+    over.h = h;
+    x = y = 0;
+    dw = w;
+    dh = h;
+  }
+  if (dw <= 0 || dh <= 0) return;
+  const WGPUQueue queue = wgpuDeviceGetQueue(config.device);
+  wgpuQueueWriteTexture(queue,
+    &(WGPUTexelCopyTextureInfo){ .texture = over.texture, .origin = { (uint32_t)x, (uint32_t)y, 0 }, .aspect = WGPUTextureAspect_All },
+    page + (size_t)y * stride + (size_t)x * 4, (size_t)(dh - 1) * stride + (size_t)dw * 4,
+    &(WGPUTexelCopyBufferLayout){ .bytesPerRow = (uint32_t)stride, .rowsPerImage = (uint32_t)dh },
+    &(WGPUExtent3D){ (uint32_t)dw, (uint32_t)dh, 1 });
+  wgpuQueueRelease(queue);
+}
+
+static void over_draw(void) {
+  // once a frame: a dump of the frame draws it before the present would
+  if (over.drawn || !over.on || !over.texture || over.device != config.device) return;
+  over.drawn = 1;
+  const WGPUTextureFormat format = wgpuTextureGetFormat(current);
+  if (!over.pipeline || over.format != format) {
+    if (over.pipeline) wgpuRenderPipelineRelease(over.pipeline);
+    if (over.group) wgpuBindGroupRelease(over.group);
+    over.group = NULL;
+    over.format = format;
+    const WGPUShaderModule module = porth_gpu_shader_module(config.device,
+      "struct V { @builtin(position) at: vec4f, @location(0) uv: vec2f }\n"
+      "@vertex fn vs(@builtin(vertex_index) i: u32) -> V {\n"
+      "  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));\n"
+      "  return V(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));\n"
+      "}\n"
+      "@group(0) @binding(0) var page: texture_2d<f32>;\n"
+      "@group(0) @binding(1) var linear: sampler;\n"
+      "@fragment fn fs(v: V) -> @location(0) vec4f { return textureSample(page, linear, v.uv); }\n");
+    const WGPUBlendComponent blend = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha };
+    const WGPUBlendState blends = { .color = blend, .alpha = blend };
+    const WGPUColorTargetState target = { .format = format, .blend = &blends, .writeMask = WGPUColorWriteMask_All };
+    const WGPUFragmentState fragment = { .module = module, .entryPoint = { "fs", WGPU_STRLEN }, .targetCount = 1, .targets = &target };
+    over.pipeline = wgpuDeviceCreateRenderPipeline(config.device, &(WGPURenderPipelineDescriptor){
+      .vertex = { .module = module, .entryPoint = { "vs", WGPU_STRLEN } },
+      .primitive = { .topology = WGPUPrimitiveTopology_TriangleList },
+      .multisample = { .count = 1, .mask = 0xffffffff },
+      .fragment = &fragment,
+    });
+    wgpuShaderModuleRelease(module);
+    if (!over.sampler) over.sampler = wgpuDeviceCreateSampler(config.device, &(WGPUSamplerDescriptor){
+      .addressModeU = WGPUAddressMode_ClampToEdge, .addressModeV = WGPUAddressMode_ClampToEdge, .addressModeW = WGPUAddressMode_ClampToEdge,
+      .magFilter = WGPUFilterMode_Linear, .minFilter = WGPUFilterMode_Linear, .mipmapFilter = WGPUMipmapFilterMode_Nearest,
+      .lodMaxClamp = 32, .maxAnisotropy = 1,
+    });
+  }
+  if (!over.pipeline || !over.view) return;
+  if (!over.group) {
+    const WGPUBindGroupLayout layout = wgpuRenderPipelineGetBindGroupLayout(over.pipeline, 0);
+    const WGPUBindGroupEntry entries[2] = { { .binding = 0, .textureView = over.view }, { .binding = 1, .sampler = over.sampler } };
+    over.group = wgpuDeviceCreateBindGroup(config.device, &(WGPUBindGroupDescriptor){ .layout = layout, .entryCount = 2, .entries = entries });
+    wgpuBindGroupLayoutRelease(layout);
+  }
+  const WGPUTextureView view = wgpuTextureCreateView(current, NULL);
+  const WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(config.device, NULL);
+  const WGPURenderPassColorAttachment color = { .view = view, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = WGPULoadOp_Load, .storeOp = WGPUStoreOp_Store };
+  const WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &(WGPURenderPassDescriptor){ .colorAttachmentCount = 1, .colorAttachments = &color });
+  wgpuRenderPassEncoderSetPipeline(pass, over.pipeline);
+  wgpuRenderPassEncoderSetBindGroup(pass, 0, over.group, 0, NULL);
+  wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+  wgpuRenderPassEncoderEnd(pass);
+  const WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, NULL);
+  const WGPUQueue queue = wgpuDeviceGetQueue(config.device);
+  wgpuQueueSubmit(queue, 1, &commands);
+  wgpuQueueRelease(queue);
+  wgpuCommandBufferRelease(commands);
+  wgpuRenderPassEncoderRelease(pass);
+  wgpuCommandEncoderRelease(encoder);
+  wgpuTextureViewRelease(view);
+}
+
 static void gpu_present(void) {
   if (current) {
+    over_draw();
+    over.drawn = 0;
     if (dumping) keep_frame();
     wgpuSurfacePresent(surface);
     wgpuTextureRelease(current);
@@ -235,6 +365,7 @@ static void on_dump_map(WGPUMapAsyncStatus status, WGPUStringView message, void 
 
 // the frame being drawn, or the last one shown: copied out through a buffer
 static void gpu_dump(const char *path) {
+  if (current) over_draw();
   const WGPUTexture source = current ? current : kept;
   const WGPUTextureFormat f = config.format;
   const int bgra = f == WGPUTextureFormat_BGRA8Unorm || f == WGPUTextureFormat_BGRA8UnormSrgb;
@@ -281,7 +412,7 @@ static void gpu_dump(const char *path) {
   wgpuQueueRelease(queue);
 }
 
-static const porth_presenter presenter = { gpu_present, gpu_vsync, gpu_dump };
+static const porth_presenter presenter = { gpu_present, gpu_vsync, gpu_dump, gpu_overlay };
 
 int porth_gpu_open(const char *title, double w, double h) {
   if (!porth_gpu_init()) return 0;

@@ -1,8 +1,8 @@
 // the frame loop: window events become DOM events, then requestAnimationFrame callbacks run and the frame is shown
 import {
-  arenaBase, threadTime, drawCount, openWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus,
+  arenaBase, threadTime, drawCount, openWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus, setTextInput,
 } from './native.js';
-import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen } from './dom.js';
+import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen, HTMLInputElement, focus } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
 import { pollNetwork } from './net.js';
 import { pollAudio } from './audio.js';
@@ -115,6 +115,7 @@ const pickSurface = () => {
 // the first canvas to ask for a context opens the window, with the graphics API it asked for: `open` is
 // native.js's openWindow for GLES, runtime/webgpu.js's for WebGPU. A window draws with one API for its whole life
 let windowApi = null;
+export const windowDrawsWith = () => windowApi;
 export const showCanvas = (canvas, api, open) => {
   if (surface === null) {
     debug(`opening a ${innerWidth}x${innerHeight} ${api} window`);
@@ -198,6 +199,44 @@ const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0
   }
   pointerX = x;
   pointerY = y;
+  return target;
+};
+
+// --- fields: a press focuses one (and takes focus from one pressed outside of), a slider follows the pointer while
+// it is held, and the keyboard's text is asked for while a field that takes it has focus
+
+let sliding = null;
+focus.changed = to => setTextInput(to instanceof HTMLInputElement && to._typed());
+
+const pressField = (target, x) => {
+  const active = document.activeElement;
+  if (!(target instanceof HTMLInputElement) || target.disabled) {
+    if (active instanceof HTMLInputElement) active.blur();
+    return;
+  }
+  target.focus();
+  if (target.type !== 'range') return;
+  sliding = target;
+  target._slide(x);
+};
+
+const releaseField = () => {
+  if (sliding === null) return;
+  sliding.dispatchEvent(new DOMEvent('change', { bubbles: true }));
+  sliding = null;
+};
+
+// what a key does in the field with focus, once the page has heard the key and left it alone
+const keyField = (field, code) => {
+  if (field.type === 'range') {
+    const by = code === 'ArrowRight' || code === 'ArrowUp' ? 1 : code === 'ArrowLeft' || code === 'ArrowDown' ? -1 : 0;
+    if (by !== 0 && field._step(by)) field.dispatchEvent(new DOMEvent('change', { bubbles: true }));
+    return;
+  }
+  if (!field._typed()) return;
+  if (code === 'Backspace') field._erase();
+  else if (code === 'Enter' && field.localName === 'textarea') field._type('\n');
+  else if (code === 'Enter' || code === 'NumpadEnter') field.form?.dispatchEvent(new DOMEvent('submit', { bubbles: true, cancelable: true, submitter: null }));
 };
 
 // --- fingers: each a pointer of its own, a touch in the touch events, and for a tap the mouse events a page
@@ -206,6 +245,16 @@ const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0
 const touches = new Map();
 let primaryTouch = -1;
 const TAP_SLOP = 10;
+
+// the wheel's and a finger's scrolling: the nearest element around target that scrolls and has that way left to go
+const scrollUnder = (target, dx, dy) => {
+  for (let node = target; node && node.nodeType === 1; node = node.parentNode) {
+    if (!node._scrolls()) continue;
+    const x = node.scrollLeft, y = node.scrollTop;
+    node.scrollBy(dx, dy);
+    if (node.scrollLeft !== x || node.scrollTop !== y) return;
+  }
+};
 
 const touchList = target => [ ...touches.values() ].map(t => ({
   identifier: t.id, target, clientX: t.x, clientY: t.y, pageX: t.x, pageY: t.y, screenX: t.x, screenY: t.y,
@@ -239,9 +288,11 @@ const dispatchTouch = (type, id, x, y, force, mods) => {
   const changed = touchList(target).filter(t => t.identifier === id);
   if (lifted) touches.delete(id);
   const all = touchList(target);
-  target.dispatchEvent(new DOMEvent(down ? 'touchstart' : up ? 'touchend' : cancel ? 'touchcancel' : 'touchmove', modifiers({
+  const went = target.dispatchEvent(new DOMEvent(down ? 'touchstart' : up ? 'touchend' : cancel ? 'touchcancel' : 'touchmove', modifiers({
     bubbles: true, cancelable: true, touches: all, targetTouches: all, changedTouches: changed,
   }, mods)));
+  // a finger dragged over something that scrolls drags it along
+  if (went && primary && !down && !lifted && touch.moved) scrollUnder(touch.target, -movementX, -movementY);
 
   if (lifted && primary) primaryTouch = -1;
   if (up && primary && !touch.moved) {
@@ -268,6 +319,11 @@ const dispatchInput = () => {
     const locked = document.pointerLockElement !== null;
     const type = event[0], button = event[1], x = locked ? pointerX : event[2], y = locked ? pointerY : event[3], mods = event[6];
     // buttons and keys are traced under PORTH_DEBUG; movement would drown them out
+    if (type === 11) {
+      const field = document.activeElement;
+      if (field instanceof HTMLInputElement && field._typed()) field._type(eventChars(i));
+      continue;
+    }
     if (type >= 7) {
       if (type !== 9) debug(`input touch ${[ 'down', 'up', '', 'cancelled' ][type - 7]} ${button} at ${Math.round(event[2])},${Math.round(event[3])} (frame ${presented})`);
       dispatchTouch(type, button, event[2], event[3], event[7], mods);
@@ -276,17 +332,22 @@ const dispatchInput = () => {
     if (type !== 3 && type !== 6) debug(`input ${[ '', 'button down', 'button up', '', 'key down', 'key up' ][type]} ${type < 3 ? `${button} at ${Math.round(x)},${Math.round(y)}` : eventCode(i)} (frame ${presented})`);
     if (type === 1) {
       buttons |= buttonBit(button);
-      dispatchPointer(button === 2 ? [ 'pointerdown', 'mousedown', 'contextmenu' ] : [ 'pointerdown', 'mousedown' ], x, y, button, mods);
+      const target = dispatchPointer(button === 2 ? [ 'pointerdown', 'mousedown', 'contextmenu' ] : [ 'pointerdown', 'mousedown' ], x, y, button, mods);
+      if (button === 0 && !locked) pressField(target, x);
     } else if (type === 2) {
       buttons &= ~buttonBit(button);
+      if (button === 0) releaseField();
       dispatchPointer(button === 0 ? [ 'pointerup', 'mouseup', 'click' ] : [ 'pointerup', 'mouseup' ], x, y, button, mods);
     } else if (type === 3) {
+      if (sliding !== null) sliding._slide(x);
       dispatchPointer([ 'pointermove', 'mousemove' ], x, y, -1, mods, event[7], event[8]);
     } else if (type === 6) {
-      pointerTarget().dispatchEvent(new DOMEvent('wheel', modifiers({
+      const under = pointerTarget();
+      const went = under.dispatchEvent(new DOMEvent('wheel', modifiers({
         bubbles: true, cancelable: true, clientX: x, clientY: y, pageX: x, pageY: y, offsetX: x, offsetY: y,
         deltaX: event[7], deltaY: event[8], deltaZ: 0, deltaMode: 0, buttons,
       }, mods)));
+      if (went) scrollUnder(under, event[7], event[8]);
     } else if (type === 4 || type === 5) {
       const code = eventCode(i), chars = eventChars(i);
       // Escape frees a locked pointer and the page never sees the key, as in a browser
@@ -298,9 +359,10 @@ const dispatchInput = () => {
       if (type === 4 && code === 'F11' && event[5] === 0) setFullscreen(!isFullscreen());
       const key = namedKeys.has(code) ? code : code === 'Space' ? ' ' : (mods & 1) !== 0 ? chars.toUpperCase() : chars;
       const target = document.activeElement ?? document.body;
-      target.dispatchEvent(new DOMEvent(type === 4 ? 'keydown' : 'keyup', modifiers({
+      const left = target.dispatchEvent(new DOMEvent(type === 4 ? 'keydown' : 'keyup', modifiers({
         bubbles: true, cancelable: true, code, key: key || 'Unidentified', repeat: event[5] !== 0, location: 0, isComposing: false,
       }, mods)));
+      if (type === 4 && left && target instanceof HTMLInputElement) keyField(target, code);
     }
   }
 };

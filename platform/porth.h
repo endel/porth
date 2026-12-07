@@ -42,7 +42,7 @@ extern unsigned porth_draws;
 void porth_dump(const char *path);
 
 /** For a touch, `button` is which finger (0 to PORTH_TOUCHES - 1) and `dx` its pressure. */
-enum { PORTH_DOWN = 1, PORTH_UP, PORTH_MOVE, PORTH_KEYDOWN, PORTH_KEYUP, PORTH_WHEEL, PORTH_TOUCH_DOWN, PORTH_TOUCH_UP, PORTH_TOUCH_MOVE, PORTH_TOUCH_CANCEL };
+enum { PORTH_DOWN = 1, PORTH_UP, PORTH_MOVE, PORTH_KEYDOWN, PORTH_KEYUP, PORTH_WHEEL, PORTH_TOUCH_DOWN, PORTH_TOUCH_UP, PORTH_TOUCH_MOVE, PORTH_TOUCH_CANCEL, PORTH_TEXT };
 #define PORTH_TOUCHES 10
 /** The leading doubles are copied to JS as one Float64Array. */
 typedef struct {
@@ -61,6 +61,8 @@ int porth_pointer_lock(int on);
 
 /** Asks for the window to fill its display, or to stop, which it does some frames later. Returns 0 when it cannot. */
 int porth_fullscreen(int on);
+/* text typed is reported (PORTH_TEXT, in chars) while on: a phone shows its keyboard */
+void porth_text_input(int on);
 /** Whether it does, whoever asked: the program, or the person at the window with the system's own control. */
 int porth_is_fullscreen(void);
 

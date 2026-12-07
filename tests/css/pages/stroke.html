@@ -1,0 +1,17 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* -webkit-text-stroke: an outline centred on the letters' edges, under them with paint-order: stroke fill */
+body{margin:20px;background:#59c;font:bold 44px sans-serif;color:#fff}
+.a{-webkit-text-stroke:6px #214;paint-order:stroke fill}
+.b{-webkit-text-stroke:2px #214}
+.c{--w:.12em;-webkit-text-stroke:var(--w) #c22;paint-order:stroke fill;font-size:30px}
+.d{-webkit-text-stroke:5px #214;paint-order:stroke fill;letter-spacing:.1em;text-shadow:0 4px 0 #214}
+.e{--stroke:max(.1875rem, .13em);-webkit-text-stroke:var(--stroke) #214;paint-order:stroke fill;font-size:16px}
+.off{-webkit-text-stroke:0}
+</style></head><body>
+<div class="a">Under <span class="off">off</span> again</div>
+<div class="b">Over the fill</div>
+<div class="c">Sized in em, <span style="color:#fd0">inherited</span></div>
+<div class="d">With a shadow</div>
+<div class="e">A width from max(), <span style="font-size:40px">and bigger</span></div>
+<div>None</div>
+</body></html>

@@ -3,7 +3,7 @@
 // platform/porth_gpu.c reads back in the same order.
 import './native.js';
 import { DOMEvent, DOMEventTarget, contextFactories } from './dom.js';
-import { showCanvas } from './frames.js';
+import { showCanvas, windowDrawsWith } from './frames.js';
 import { stats } from './stats.js';
 import {
   TextureFormat, TextureDimension, TextureViewDimension, TextureAspect, AddressMode, FilterMode, MipmapFilterMode,
@@ -1345,6 +1345,8 @@ const gpu = {
     let ok = 0;
     Porffor.c`ok = porth_gpu_init();`;
     if (ok !== 1 || (options && options.forceFallbackAdapter)) return Promise.resolve(null);
+    // a window that already draws with webgl cannot show a webgpu canvas: no adapter, so a library takes its webgl path
+    if (windowDrawsWith() === 'webgl') return Promise.resolve(null);
     if (adapter === null) adapter = new GPUAdapter();
     return Promise.resolve(adapter);
   },

@@ -354,8 +354,13 @@ pub fn build(b: *std.Build) void {
     if (ios) {
         // headers only: the app links Apple's SDL3.framework build
         mod.addIncludePath(b.dependency("sdl", .{}).path("include"));
-        // the page's HTML is not drawn there yet: litehtml is C++, which iOS links with Apple's libc++, as it does ada
-        mod.addCSourceFile(.{ .file = b.path("platform/porth_html_none.c"), .flags = platform_flags });
+        // litehtml and porth's painter of it are C++, which iOS links with Apple's libc++, as it does ada: bin/porth.js
+        // compiles them with Apple's compiler. Its HTML parser is C, and built here
+        mod.addCSourceFiles(.{
+            .root = b.dependency("litehtml", .{}).path("src/gumbo/src"),
+            .files = &.{ "attribute.c", "char_ref.c", "char_ref_gperf.c", "error.c", "parser.c", "string_buffer.c", "string_piece.c", "tag.c", "tokenizer.c", "utf8.c", "util.c", "vector.c" },
+            .flags = &.{ "-O2", "-std=c99", "-ffunction-sections", "-fdata-sections" },
+        });
     } else {
         mod.linkLibrary(b.dependency("sdl", .{ .target = target, .optimize = .fast }).artifact("SDL3"));
         mod.addCSourceFile(.{
@@ -377,7 +382,7 @@ pub fn build(b: *std.Build) void {
                 "codepoint.cpp",         "css_length.cpp",         "css_grid.cpp",           "grid_placement.cpp",    "grid_sizing.cpp",
                 "css_selector.cpp",      "css_tokenizer.cpp",      "css_parser.cpp",         "document.cpp",          "document_container.cpp",
                 "control_text_layout.cpp", "el_anchor.cpp",        "el_base.cpp",            "el_before_after.cpp",   "el_body.cpp",
-                "el_break.cpp",          "el_cdata.cpp",           "el_comment.cpp",        "el_div.cpp",
+                "el_break.cpp",          "el_button.cpp",          "el_cdata.cpp",           "el_comment.cpp",        "el_div.cpp",
                 "element.cpp",           "el_font.cpp",            "el_image.cpp",           "el_input.cpp",          "el_label.cpp",
                 "el_link.cpp",           "el_form.cpp",            "el_optgroup.cpp",        "el_option.cpp",         "el_para.cpp",
                 "el_script.cpp",         "el_select.cpp",          "el_space.cpp",           "el_style.cpp",          "el_svg.cpp",
@@ -386,9 +391,9 @@ pub fn build(b: *std.Build) void {
                 "iterators.cpp",         "media_query.cpp",        "style.cpp",              "stylesheet.cpp",        "table.cpp",
                 "url.cpp",               "url_path.cpp",           "utf8_strings.cpp",       "web_color.cpp",         "num_cvt.cpp",
                 "strtod.cpp",            "string_id.cpp",          "css_properties.cpp",     "css_borders.cpp",
-                "render_item.cpp",       "render_block_context.cpp", "render_block.cpp",     "render_multicol.cpp",   "render_inline_context.cpp",
-                "render_table.cpp",      "render_flex.cpp",        "render_grid.cpp",        "render_image.cpp",      "formatting_context.cpp",
-                "flex_item.cpp",         "flex_line.cpp",          "background.cpp",         "gradient.cpp",          "mask.cpp",
+                "render_block_context.cpp", "render_block.cpp",     "render_multicol.cpp",   "render_inline_context.cpp",
+                "render_table.cpp",      "render_image.cpp",      "formatting_context.cpp",
+                          "gradient.cpp",          "mask.cpp",
                 "render_text.cpp",
             },
             .flags = cxx,
@@ -399,9 +404,14 @@ pub fn build(b: *std.Build) void {
         // its internal headers, for porth's copies of its files (platform/litehtml)
         mod.addIncludePath(litehtml.path("src"));
         mod.addIncludePath(litehtml.path("containers/cairo/nanosvg"));
-        // litehtml's line boxes and buttons with a change of porth's each (see the files)
+        // litehtml's line boxes, grids, boxes, flex containers and backgrounds, each with a change of porth's (see the files)
         mod.addCSourceFile(.{ .file = b.path("platform/litehtml/line_box.cpp"), .flags = cxx });
-        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/el_button.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/render_grid.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/render_item.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/render_flex.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/flex_item.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/flex_line.cpp"), .flags = cxx });
+        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/background.cpp"), .flags = cxx });
         mod.addCSourceFile(.{ .file = b.path("platform/porth_html.cpp"), .flags = cxx });
         mod.addCSourceFile(.{ .file = b.path("platform/porth_svg.cpp"), .flags = cxx });
     }

@@ -1,4 +1,4 @@
-// porth: litehtml's src/line_box.cpp (commit a4df1a0e3eb2, the version build.zig.zon names), built in its place with
+// porth: litehtml's src/line_box.cpp (commit 8cf3cbb41b6e, the version build.zig.zon names), built in its place with
 // one change, marked below: a line that holds only inline-blocks or images has the block's strut, as in a browser in
 // standards mode (the font's descent under their baseline: the gap under an image), not only a line with text.
 // Take the upstream file again when litehtml is updated, and make the change there.

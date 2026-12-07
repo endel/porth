@@ -58,6 +58,8 @@ const usage = () => {
   --keep-pages   never return freed heap pages to the system
   --wasm, --no-wasm  link the WebAssembly interpreter or leave it out (default: linked when the program names WebAssembly)
   --webgpu, --no-webgpu  link Dawn for WebGPU or leave it out (default: linked when the program names navigator.gpu)
+  --eval, --no-eval  interpret code generated at run time (new Function), slowly, or refuse it (default: refused, unless
+                 the page is a bundle carrying pixi.js, which cannot run without)
   --xr, --no-xr  link OpenXR for WebXR or leave it out (default: linked when the program names navigator.xr)
   -o <dir>       output directory (default: dist/<target>)
   --name <name>  executable name (default: the entry's file name)
@@ -137,7 +139,7 @@ const readPage = file => {
     else if (/\brel\s*=\s*["']?stylesheet/i.test(m[2])) {
       const href = attribute(m[2], 'href');
       if (href && /^(https?:)?\/\//i.test(href)) sheets.push({ remote: href });
-      else if (href && !/^[a-z]+:/i.test(href) && fs.existsSync(local(href))) sheets.push({ css: fs.readFileSync(local(href), 'utf8'), from: local(href) });
+      else if (href && !/^[a-z]+:/i.test(href) && fs.existsSync(local(href))) sheets.push({ file: local(href), from: local(href) });
     }
   }
   const body = /<body\b([^>]*)>([\s\S]*?)(?:<\/body\s*>|$)/i.exec(html);
@@ -228,9 +230,23 @@ const rootUrls = (css, from) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, 
   return fs.existsSync(asset) ? `url("${emitAsset(asset)}")` : whole;
 });
 
+// a stylesheet as the project's Tailwind compiles it (bin/tailwind.js), or as it is where the project has none:
+// utilities are made for the class names found under the package the sheet is in, as a bundler's plugin does
+const sheetText = file => {
+  const css = fs.readFileSync(file, 'utf8');
+  if (!/@(import|tailwind|theme|apply|utility|plugin|source|reference|variant|custom-variant)\b/.test(css)) return css;
+  let project = path.dirname(file);
+  while (!fs.existsSync(path.join(project, 'package.json')) && project !== path.dirname(project)) project = path.dirname(project);
+  const made = spawnSync(process.execPath, [ path.join(root, 'bin/tailwind.js'), file, project ], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  if (made.status === 0) return made.stdout;
+  if (made.status !== 2) die(`could not compile ${file} with Tailwind:\n${made.stderr}`);
+  return css;
+};
+
 // a stylesheet as a <style> in the page's head, as a bundler's dev server makes it, which the overlay
 // (runtime/overlay.js) lays the page out with
-const styleCode = css => `{ const style = document.createElement('style'); style.textContent = ${JSON.stringify(css)}; document.head.appendChild(style); }\n`;
+// (data-href: the file it was, so a <link> to it added later is known to be in already)
+const styleCode = (css, href = null) => `{ const style = document.createElement('style');${href === null ? '' : ` style.setAttribute('data-href', ${JSON.stringify(href)});`} style.textContent = ${JSON.stringify(css)}; document.head.appendChild(style); }\n`;
 
 // the markup's event handler attributes (<img onload="this.classList.add('in')">), compiled here as functions, since
 // a program cannot compile code at run time: each set on its element, as a browser sets it from the attribute
@@ -279,7 +295,7 @@ const prepare = () => {
     // what the markup gave the page, then its scripts in order: an inline one is a module beside the build
     const prelude = path.join(work, 'page.js');
     let code = page.title !== null ? `document.title = ${JSON.stringify(page.title)};\n` : '';
-    for (const sheet of page.sheets) code += styleCode(rootUrls(sheet.css, sheet.from));
+    for (const sheet of page.sheets) code += styleCode(rootUrls(sheet.file ? sheetText(sheet.file) : sheet.css, sheet.from), sheet.file ? `/${path.relative(path.dirname(page.file), sheet.file).replaceAll('\\', '/')}` : null);
     for (const [ key, value ] of Object.entries(page.bodyAttributes)) code += `document.body.setAttribute(${JSON.stringify(key)}, ${JSON.stringify(value)});\n`;
     if (page.body.trim() !== '') code += `document.body.innerHTML = ${JSON.stringify(page.body)};\n`;
     code += handlerCode(page.body);
@@ -305,6 +321,7 @@ const prepare = () => {
     // pasted into string literals, where a Windows path's backslashes would read as escapes
     fs.writeFileSync(prelude, fs.readFileSync(path.join(root, 'runtime/preludes/pixi.js'), 'utf8').replaceAll('PIXI_UNSAFE_EVAL', unsafeEval.replaceAll('\\', '/')));
     start = `import ${JSON.stringify(prelude)};\n${start}`;
+    options.pixiPrelude = true;
     // the prelude sits outside the project: its imports resolve from the entry's packages
     for (let dir = path.dirname(entry); dir !== path.dirname(dir); dir = path.dirname(dir)) nodePaths.push(path.join(dir, 'node_modules'));
   } catch {}
@@ -331,6 +348,17 @@ const prepare = () => {
   try {
     // resolved as if it sat beside the entry
     graph = resolveGraph({ stdin: { contents: start, resolveDir: path.dirname(entry), loader: 'js' } });
+    // the interpreter of generated code (runtime/function.js) goes in with the page's modules, so that the globals
+    // it names are the page's too. Asked for with --eval, and needed by a bundle that carries pixi.js: its no-eval
+    // build (the prelude's) cannot be put in a bundle's place, and it refuses to start where `new Function` does
+    if (options.eval === undefined) options.eval = !options.pixiPrelude && Object.keys(graph).some(file => {
+      const source = onDisk(file);
+      return /\.[cm]?js$/.test(source) && fs.existsSync(source) && fs.readFileSync(source, 'utf8').includes('pixi.js/unsafe-eval module');
+    });
+    if (options.eval) {
+      start = `import ${JSON.stringify(path.join(root, 'runtime/function.js'))};\n${start}`;
+      graph = resolveGraph({ stdin: { contents: start, resolveDir: path.dirname(entry), loader: 'js' } });
+    }
   } catch {
     die('could not resolve the program\'s imports');
   }
@@ -429,9 +457,8 @@ const prepare = () => {
     } else if (assetExtensions.includes(extension.slice(1))) {
       code = `export default ${JSON.stringify(emitAsset(source))};\n`;
     } else if (extension === '.css') {
-      const css = fs.readFileSync(source, 'utf8');
-      if (file.includes('?raw')) code = `export default ${JSON.stringify(css)};\n`;
-      else code = styleCode(rootUrls(css, source));
+      if (file.includes('?raw')) code = `export default ${JSON.stringify(fs.readFileSync(source, 'utf8'))};\n`;
+      else code = styleCode(rootUrls(sheetText(source), source));
     } else {
       const loader = scriptLoaders[extension] ?? 'js';
       try {
@@ -1248,10 +1275,36 @@ const bundleIos = lib => {
     xcrun('--sdk', 'iphoneos', 'clang++', ...arch, '-std=c++20', '-O2', '-fno-exceptions', '-fno-rtti', '-c', path.join(adaDir, 'ada.cpp'), '-o', adaObject);
   }
 
+  // so are the page's elements: litehtml and porth's painter of it (build.zig has the same files for the rest)
+  const pinned = pkg => path.join(zigPkgs, fs.readFileSync(path.join(root, 'build.zig.zon'), 'utf8').match(new RegExp(`\\.${pkg} = \\.\\{[^}]*?\\.hash = "([^"]+)"`))[1]);
+  const litehtml = pinned('litehtml');
+  const htmlSources = [
+    ...fs.readdirSync(path.join(litehtml, 'src')).filter(x => x.endsWith('.cpp') && ![ 'line_box.cpp', 'render_grid.cpp', 'render_item.cpp', 'render_flex.cpp', 'flex_item.cpp', 'flex_line.cpp', 'background.cpp' ].includes(x)).map(x => path.join(litehtml, 'src', x)),
+    ...[ 'litehtml/line_box.cpp', 'litehtml/render_grid.cpp', 'litehtml/render_item.cpp', 'litehtml/render_flex.cpp', 'litehtml/flex_item.cpp', 'litehtml/flex_line.cpp', 'litehtml/background.cpp', 'porth_html.cpp', 'porth_svg.cpp' ].map(x => path.join(root, 'platform', x)),
+  ];
+  const htmlFlags = [
+    ...arch, '-std=c++17', '-O2', '-Wno-everything', '-ffunction-sections', '-fdata-sections', '-DPLUTOVG_BUILD_STATIC=1', '-F', frameworks,
+    ...[ 'include', 'include/litehtml', 'src/gumbo/src', 'src', 'containers/cairo/nanosvg' ].flatMap(x => [ '-I', path.join(litehtml, x) ]),
+    '-I', path.join(pinned('plutovg'), 'include'), '-I', path.join(root, 'platform'),
+  ];
+  // an object per source, named after what it was made from: only a changed file is compiled again
+  const htmlDir = path.join(cache, 'ios-html');
+  fs.mkdirSync(htmlDir, { recursive: true });
+  const headers = crypto.createHash('sha1').update(litehtml).update(htmlFlags.join(' '));
+  for (const header of [ 'porth_html.h', 'porth_svg.h', 'porth_canvas.h' ]) if (fs.existsSync(path.join(root, 'platform', header))) headers.update(fs.readFileSync(path.join(root, 'platform', header)));
+  const headersKey = headers.digest('hex');
+  const htmlObjects = htmlSources.map(source => path.join(htmlDir, `${path.basename(source, '.cpp')}-${crypto.createHash('sha1').update(headersKey).update(fs.readFileSync(source)).digest('hex').slice(0, 12)}.o`));
+  const stale = htmlSources.map((source, i) => [ source, htmlObjects[i] ]).filter(x => !fs.existsSync(x[1]));
+  if (stale.length > 0) {
+    const made = spawnSync('xargs', [ '-P', String(os.cpus().length), '-n', '3', 'xcrun', '--sdk', 'iphoneos', 'clang++', ...htmlFlags, '-c' ],
+      { input: stale.map(x => `${JSON.stringify(x[0])} -o ${JSON.stringify(x[1])}`).join('\n'), stdio: [ 'pipe', 'inherit', 'inherit' ] });
+    if (made.status !== 0) die('could not compile litehtml for iOS');
+  }
+
   const app = path.join(outDir, `${name}.app`);
   fs.rmSync(app, { recursive: true, force: true });
   fs.mkdirSync(path.join(app, 'Frameworks'), { recursive: true });
-  xcrun('--sdk', 'iphoneos', 'clang++', ...arch, path.join(lib, `lib${name}.a`), adaObject,
+  xcrun('--sdk', 'iphoneos', 'clang++', ...arch, path.join(lib, `lib${name}.a`), adaObject, ...htmlObjects,
     '-F', frameworks, '-framework', 'SDL3', '-framework', 'OpenGLES', '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'QuartzCore',
     '-Wl,-dead_strip', '-Wl,-rpath,@executable_path/Frameworks', '-Wl,-stack_size,0x1000000', '-o', path.join(app, name));
   fs.cpSync(path.join(frameworks, 'SDL3.framework'), path.join(app, 'Frameworks/SDL3.framework'), { recursive: true });

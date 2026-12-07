@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* a card's two faces: the one turned away is not painted (backface-visibility), rotateY seen flat */
+body{margin:20px;background:#eee;font:bold 20px sans-serif}
+.row{display:flex;gap:20px}
+.card{position:relative;width:150px;height:100px}
+.inner{position:absolute;inset:0;transform-style:preserve-3d}
+.down .inner{transform:rotateY(180deg)}
+.face{position:absolute;inset:0;backface-visibility:hidden;display:flex;align-items:center;justify-content:center;border:4px solid #214}
+.front{background:#fc3}
+.back{background:#63c;color:#fff;transform:rotateY(180deg)}
+.half{transform:rotateY(60deg);background:#3a6;width:150px;height:100px}
+.both{transform:rotateY(180deg);background:#c33;color:#fff;width:150px;height:100px}
+</style></head><body><div class="row">
+<div class="card"><div class="inner"><div class="face front">front</div><div class="face back">back</div></div></div>
+<div class="card down"><div class="inner"><div class="face front">front</div><div class="face back">back</div></div></div>
+<div class="half"></div>
+<div class="both"></div>
+</div></body></html>
