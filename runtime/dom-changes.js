@@ -32,3 +32,7 @@ export const recentMarks = () => {
   for (let i = recentAt - Math.min(recentAt, 16); i < recentAt; i++) out.push(recent[i & 15]);
   return out;
 };
+
+/** Inline style properties changed since the overlay last laid the page out, as [ element, field ], kept only once a
+ * page listens for transitionend (on): the overlay asks which of them a transition covers, to say when it ends. */
+export const transitionWatch = { on: false, changed: [] };
