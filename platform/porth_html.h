@@ -45,6 +45,7 @@ int porth_html_scroll(int id, double x, double y);
 /* 17 numbers: padding, margin and border widths (top, right, bottom, left), font size, line height, width, height,
  * overflow (0 visible, 1 hidden, 2 scroll, 3 auto) */
 int porth_html_computed(int id, double *out);
+double porth_html_transition(int id, const char *property);
 /** An SVG file's pixels at its own size, straight RGBA in a buffer free() releases: 1 when bytes are an SVG it drew. */
 int porth_html_decode_svg(const uint8_t *bytes, size_t size, int *w, int *h, unsigned char **rgba);
 /** The CSS cursor of the element last under the pointer, "" for none. */
