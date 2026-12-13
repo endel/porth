@@ -104,6 +104,10 @@ pub fn build(b: *std.Build) void {
     // stack whole, a throw is a plain jump, the Windows profile reads unwind tables). birds: 3.7% fewer instructions
     // and 2% fewer cycles a frame. Not where PORTH_TRACE_THROWS names a throw's chain by them (above)
     if (release and !(symbols and os != .windows)) c_flags.append(b.allocator, "-fomit-frame-pointer") catch @panic("OOM");
+    // a Mac program exports every symbol not hidden, and dyld then has a weak definition to check for each inline C++
+    // function: nothing outside the program calls into it. Every C and C++ unit takes it
+    const hidden: []const []const u8 = if (os == .macos) &.{"-fvisibility=hidden"} else &.{};
+    c_flags.appendSlice(b.allocator, hidden) catch @panic("OOM");
     // the program's units only: the C library built as bitcode loses symbols the link then asks for
     // samples are matched to code by line: the units carry line tables (stripped from a release program at its link)
     if (pgo) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-sample-use={s}", .{file}), "-gline-tables-only" }) catch @panic("OOM");
@@ -178,12 +182,13 @@ pub fn build(b: *std.Build) void {
     // headers only: porf.h includes these whenever the node runtime is in the program
     mod.addIncludePath(b.path("platform/include/stub"));
 
-    const platform_flags: []const []const u8 = &.{ "-O2", "-ffunction-sections", "-fdata-sections" };
+    const platform_flags = std.mem.concat(b.allocator, []const u8, &.{ &.{ "-O2", "-ffunction-sections", "-fdata-sections" }, hidden }) catch @panic("OOM");
     mod.addCSourceFiles(.{
         .root = b.path("platform"),
         .files = &.{ "porth_gl.c", "porth_glq.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c", "porth_workers.c" },
         .flags = platform_flags,
     });
+    if (os == .macos) mod.addCSourceFile(.{ .file = b.path("platform/porth_new.c"), .flags = platform_flags });
     // the name is which directory the program's saved data goes in
     mod.addCSourceFile(.{
         .file = b.path("platform/porth.c"),
@@ -331,14 +336,14 @@ pub fn build(b: *std.Build) void {
                 "common/object_info.cpp",                        "external/jsoncpp/src/lib_json/json_reader.cpp", "external/jsoncpp/src/lib_json/json_value.cpp",
                 "external/jsoncpp/src/lib_json/json_writer.cpp",
             },
-            .flags = std.mem.concat(b.allocator, []const u8, &.{ loader_os, &.{
+            .flags = std.mem.concat(b.allocator, []const u8, &.{ loader_os, hidden, &.{
                 "-std=c++17",                                    "-O2",                                                  "-w",                                                                     "-fno-rtti", "-ffunction-sections", "-fdata-sections",
                 b.fmt("-I{s}", .{b.pathJoin(&.{ dir, "src" })}), b.fmt("-I{s}", .{b.pathJoin(&.{ dir, "src/common" })}), b.fmt("-I{s}", .{b.pathJoin(&.{ dir, "src/external/jsoncpp/include" })}),
             } }) catch @panic("OOM"),
         });
         mod.addCSourceFile(.{
             .file = .{ .cwd_relative = b.pathJoin(&.{ dir, "src/xr_generated_dispatch_table_core.c" }) },
-            .flags = std.mem.concat(b.allocator, []const u8, &.{ loader_os, &.{ "-O2", "-w", "-ffunction-sections", "-fdata-sections" } }) catch @panic("OOM"),
+            .flags = std.mem.concat(b.allocator, []const u8, &.{ loader_os, hidden, &.{ "-O2", "-w", "-ffunction-sections", "-fdata-sections" } }) catch @panic("OOM"),
         });
         if (os == .macos) {
             for ([_][]const u8{ "Metal", "Foundation" }) |framework| mod.linkFramework(framework, .{});
@@ -365,7 +370,7 @@ pub fn build(b: *std.Build) void {
         mod.linkLibrary(b.dependency("sdl", .{ .target = target, .optimize = .fast }).artifact("SDL3"));
         mod.addCSourceFile(.{
             .file = ada.path("ada.cpp"),
-            .flags = &.{ "-std=c++20", "-O2", "-fno-exceptions", "-fno-rtti", "-ffunction-sections", "-fdata-sections" },
+            .flags = std.mem.concat(b.allocator, []const u8, &.{ &.{ "-std=c++20", "-O2", "-fno-exceptions", "-fno-rtti", "-ffunction-sections", "-fdata-sections" }, hidden }) catch @panic("OOM"),
         });
         // the page's HTML and CSS: litehtml lays them out (gumbo parses), porth_html.cpp paints them with plutovg and
         // nanosvg (litehtml's copy, for SVG images)
@@ -375,7 +380,7 @@ pub fn build(b: *std.Build) void {
             .files = &.{ "attribute.c", "char_ref.c", "char_ref_gperf.c", "error.c", "parser.c", "string_buffer.c", "string_piece.c", "tag.c", "tokenizer.c", "utf8.c", "util.c", "vector.c" },
             .flags = &.{ "-O2", "-std=c99", "-ffunction-sections", "-fdata-sections" },
         });
-        const cxx: []const []const u8 = &.{ "-std=c++17", "-O2", "-ffunction-sections", "-fdata-sections", "-Wno-everything" };
+        const cxx = std.mem.concat(b.allocator, []const u8, &.{ &.{ "-std=c++17", "-O2", "-ffunction-sections", "-fdata-sections", "-Wno-everything" }, hidden }) catch @panic("OOM");
         mod.addCSourceFiles(.{
             .root = litehtml.path("src"),
             .files = &.{

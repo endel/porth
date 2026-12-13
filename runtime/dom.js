@@ -1438,7 +1438,10 @@ globalThis.innerWidth = initialSize[0];
 globalThis.innerHeight = initialSize[1];
 globalThis.outerWidth = initialSize[0];
 globalThis.outerHeight = initialSize[1];
-globalThis.devicePixelRatio = screenScale();
+// read when first asked: the screen's scale starts the window system (~80 ms on macOS), which a program that never
+// opens a window does not wait for
+let pixelRatio;
+Object.defineProperty(globalThis, 'devicePixelRatio', { get() { return pixelRatio ?? (pixelRatio = screenScale()); }, set(v) { pixelRatio = v; }, configurable: true, enumerable: true });
 globalThis.screen = { width: initialSize[0], height: initialSize[1], availWidth: initialSize[0], availHeight: initialSize[1] };
 // PORTH_URL=http://localhost:2567/?name=x stands in for the address bar: pages read their server and options from it
 const pageUrl = /^([a-z]+:)\/\/([^/:?#]*)(?::(\d+))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(process.env.PORTH_URL ?? '');

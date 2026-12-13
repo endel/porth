@@ -42,6 +42,8 @@ static struct {
   _Alignas(64) Uint64 commands, bytes;
 } q;
 static SDL_Semaphore *wake, *frames, *started;
+// the page's thread asleep on a call's answer, woken as the GL thread answers it
+static SDL_Semaphore *answered;
 static SDL_Thread *thread;
 static SDL_Window *glq_window;
 static SDL_GLContext glq_context;
@@ -78,8 +80,9 @@ void porth_glq_flush(void) {
   if (porth_glq_on && !glq_here && q.published != q.at) glq_publish();
 }
 
+#define SPINS 20000
 static void backoff(unsigned *spins) {
-  if (++*spins < 20000) SDL_CPUPauseInstruction();
+  if (++*spins < SPINS) SDL_CPUPauseInstruction();
     else SDL_Delay(1);
 }
 
@@ -164,11 +167,12 @@ static inline void glq_commit(void) {
   if (q.at - q.published >= (ab_publish && porth_ab_off ? 0u : publish_bytes)) glq_publish();
 }
 
+// done: 0 while the call runs, 1 answered, 2 while the page's thread sleeps on it
 typedef struct { glq_fn fn; void *arg; SDL_AtomicInt *done; } glq_waiting;
 static void wait_run(void *p) {
   glq_waiting *w = p;
   w->fn(w->arg);
-  SDL_SetAtomicInt(w->done, 1);
+  if (SDL_SetAtomicInt(w->done, 1) == 2) SDL_SignalSemaphore(answered);
 }
 
 static void glq_wait(glq_fn fn, void *arg, int which) {
@@ -181,7 +185,10 @@ static void glq_wait(glq_fn fn, void *arg, int which) {
   glq_commit();
   if (q.published != q.at) glq_publish();
   const Uint64 t0 = counting ? SDL_GetPerformanceCounter() : 0;
-  for (unsigned spins = 0; !SDL_GetAtomicInt(&done); backoff(&spins)) {}
+  // a short spin, then sleep until woken: backoff()'s 1 ms sleeps last ~1.3 ms on macOS, and every call that
+  // takes longer than the spin (a shader compile, a uniform's location) paid that in full
+  for (unsigned spins = 0; !SDL_GetAtomicInt(&done) && spins < SPINS; spins++) SDL_CPUPauseInstruction();
+  if (SDL_CompareAndSwapAtomicInt(&done, 0, 2)) SDL_WaitSemaphore(answered);
   if (counting) {
     waited += SDL_GetPerformanceCounter() - t0;
     if (which >= 0 && which < 256) waits[which]++;
@@ -388,9 +395,10 @@ void porth_glq_release(void) {
 int porth_glq_start(void *window, void *context) {
   ring = SDL_aligned_alloc(64, RING_BYTES);
   wake = SDL_CreateSemaphore(0);
+  answered = SDL_CreateSemaphore(0);
   frames = SDL_CreateSemaphore(0);
   started = SDL_CreateSemaphore(0);
-  if (!ring || !wake || !frames || !started) return 0;
+  if (!ring || !wake || !answered || !frames || !started) return 0;
   const char *queued = getenv("PORTH_GL_FRAMES");
   if (queued && atoi(queued) >= 0) most_in_flight = atoi(queued);
   counting = getenv("PORTH_GL_THREAD_STATS") != NULL;
