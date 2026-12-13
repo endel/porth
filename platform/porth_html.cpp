@@ -12,6 +12,12 @@
 #include <litehtml/el_div.h>
 #include <plutovg.h>
 #include <SDL3/SDL_timer.h>
+#ifdef __APPLE__
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -1127,7 +1133,8 @@ class container : public litehtml::document_container {
     return (plutovg_font_face_t *)&mark;
   }
   struct emoji_font {
-    std::string bytes;
+    // the file mapped, not read: it is ~190 MB, and only its tables and the glyphs drawn are touched
+    std::string_view bytes;
     // cmap's groups (first and last character, first glyph), and the strikes' offsets in the file with their sizes
     std::vector<std::array<uint32_t, 3>> groups;
     std::vector<std::pair<uint32_t, uint32_t>> strikes;
@@ -1147,15 +1154,17 @@ class container : public litehtml::document_container {
     static const char *const files[] = { "/System/Library/Fonts/Apple Color Emoji.ttc", "/System/Library/Fonts/Core/AppleColorEmoji.ttc",
       "/System/Library/Fonts/Core/AppleColorEmoji@2x.ttc" };
     for (const char *file : files) {
-      if (FILE *in = std::fopen(file, "rb")) {
-        std::fseek(in, 0, SEEK_END);
-        const long size = std::ftell(in);
-        std::fseek(in, 0, SEEK_SET);
-        font.bytes.resize(size > 0 ? (size_t)size : 0);
-        if (std::fread(font.bytes.data(), 1, font.bytes.size(), in) != font.bytes.size()) font.bytes.clear();
-        std::fclose(in);
-        if (!font.bytes.empty()) break;
+#ifdef __APPLE__
+      const int fd = open(file, O_RDONLY);
+      if (fd < 0) continue;
+      struct stat st;
+      void *at = fstat(fd, &st) == 0 && st.st_size > 0 ? mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+      close(fd);
+      if (at != MAP_FAILED) {
+        font.bytes = std::string_view((const char *)at, (size_t)st.st_size);
+        break;
       }
+#endif
     }
     const emoji_font &f = font;
     if (f.bytes.size() < 12) return font;
@@ -1165,7 +1174,7 @@ class container : public litehtml::document_container {
     for (uint32_t i = 0, count = f.u16(base + 4); i < count; i++) {
       const size_t entry = base + 12 + (size_t)i * 16;
       if (entry + 16 > f.bytes.size()) break;
-      const std::string tag = f.bytes.substr(entry, 4);
+      const std::string_view tag = f.bytes.substr(entry, 4);
       if (tag == "cmap") cmap = f.u32(entry + 8);
       else if (tag == "sbix") sbix = f.u32(entry + 8);
       else if (tag == "maxp") maxp = f.u32(entry + 8);
