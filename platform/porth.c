@@ -674,12 +674,17 @@ void porth_safe_area(double *out) {
 
 /** How many fingers the screen follows: 0 without a touch screen. */
 int porth_touch_points(void) {
+#if defined(__APPLE__) && !PORTH_MOBILE
+  // a Mac's trackpad is never a touch screen, and asking SDL starts the window system
+  return 0;
+#else
   if (!init()) return 0;
   int count = 0, direct = PORTH_MOBILE;
   SDL_TouchID *devices = SDL_GetTouchDevices(&count);
   for (int i = 0; devices && i < count; i++) direct |= SDL_GetTouchDeviceType(devices[i]) == SDL_TOUCH_DEVICE_DIRECT;
   SDL_free(devices);
   return direct ? PORTH_TOUCHES : 0;
+#endif
 }
 
 /** Whether a finger, not a mouse, is how this device is pointed at. */
