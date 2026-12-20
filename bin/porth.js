@@ -361,9 +361,13 @@ const prepare = () => {
     // the interpreter of generated code (runtime/function.js) goes in with the page's modules, so that the globals
     // it names are the page's too. Asked for with --eval, and needed by a bundle that carries pixi.js: its no-eval
     // build (the prelude's) cannot be put in a bundle's place, and it refuses to start where `new Function` does
-    if (options.eval === undefined) options.eval = !options.pixiPrelude && Object.keys(graph).some(file => {
+    // So is a worker made from a function's text in a blob (three's Draco and KTX2 decoders)
+    if (options.eval === undefined) options.eval = Object.keys(graph).some(file => {
       const source = onDisk(file);
-      return /\.[cm]?js$/.test(source) && fs.existsSync(source) && fs.readFileSync(source, 'utf8').includes('pixi.js/unsafe-eval module');
+      if (!/\.[cm]?[jt]s$/.test(source) || !fs.existsSync(source)) return false;
+      const text = fs.readFileSync(source, 'utf8');
+      return !options.pixiPrelude && text.includes('pixi.js/unsafe-eval module')
+        || text.includes('createObjectURL') && /new Blob\b/.test(text) && /\.toString\(\s*\)/.test(text);
     });
     if (options.eval) {
       start = `import ${JSON.stringify(path.join(root, 'runtime/function.js'))};\n${start}`;
@@ -411,6 +415,43 @@ const prepare = () => {
   // such URL, so each script is resolved here and its own imports joined to the graph, until no new one turns up.
   // runtime/web.js runs each on the main thread
   const workerUrl = /new\s+Worker\s*\(\s*new\s+URL\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n])*)\1\s*,\s*import\.meta\.url\s*\)/g;
+  // `F.toString()` gives F's source, where F is a function or class the module defines: a library that builds a
+  // worker from a function's text (three's DRACOLoader and KTX2Loader) needs it, and porffor keeps no source
+  const embedSources = code => {
+    if (!/\.toString\(\s*\)/.test(code)) return code;
+    const require = createRequire(createRequire(import.meta.url).resolve('sval'));
+    let tree;
+    try {
+      tree = require('acorn').parse(code, { ecmaVersion: 'latest', sourceType: 'module' });
+    } catch {
+      return code;
+    }
+    const nameOf = node => node.type === 'Identifier' ? node.name
+      : node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier' && nameOf(node.object) ? `${nameOf(node.object)}.${node.property.name}` : null;
+    const isCode = node => node && /^(Function|ArrowFunction|Class)(Expression|Declaration)$/.test(node.type);
+    const defs = new Map(), calls = [];
+    const walk = node => {
+      if (!node || typeof node.type !== 'string') return;
+      if ((node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') && node.id) defs.set(node.id.name, node);
+      else if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && isCode(node.init)) defs.set(node.id.name, node.init);
+      else if (node.type === 'AssignmentExpression' && isCode(node.right) && nameOf(node.left)) defs.set(nameOf(node.left), node.right);
+      else if (node.type === 'CallExpression' && node.arguments.length === 0 && node.callee.type === 'MemberExpression' && !node.callee.computed
+        && node.callee.property.name === 'toString' && nameOf(node.callee.object)) calls.push(node);
+      for (const key in node) {
+        const value = node[key];
+        if (Array.isArray(value)) for (const x of value) walk(x);
+          else if (value && typeof value === 'object' && key !== 'loc') walk(value);
+      }
+    };
+    walk(tree);
+    let out = code;
+    for (const call of calls.filter(x => defs.has(nameOf(x.callee.object))).sort((a, b) => b.start - a.start)) {
+      const def = defs.get(nameOf(call.callee.object));
+      out = out.slice(0, call.start) + JSON.stringify(code.slice(def.start, def.end)) + out.slice(call.end);
+    }
+    return out;
+  };
+  const metaUrl = /new\s+URL\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n$])*)\1\s*,\s*import\.meta\.url\s*\)/g;
   const workerScript = (from, text) => {
     const script = path.resolve(path.dirname(from), unescape(text));
     if (!fs.existsSync(script)) die(`cannot find the worker ${script}, started in ${from}`);
@@ -551,6 +592,7 @@ const prepare = () => {
       } catch {
         die(`could not transform ${source}`);
       }
+      code = embedSources(code);
     }
     // every specifier becomes the path esbuild resolved it to. Matched by what it says, not how it is spelt:
     // esbuild writes backslashes and non-ASCII characters as escapes
@@ -571,6 +613,12 @@ const prepare = () => {
         return `new Worker(__porth_worker_${scripts.length - 1}`;
       });
       if (scripts.length > 0) code = `${scripts.join('\n')}\n${code}`;
+      // any other file named that way (a decoder's .wasm and its loader script): copied in as an asset, served from the root
+      code = code.replace(metaUrl, (whole, quote, text) => {
+        const file = path.resolve(path.dirname(source), unescape(text).replace(/[?#].*$/, ''));
+        if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return whole;
+        return `new URL(${JSON.stringify(emitAsset(file))}, globalThis.location?.href ?? 'file:///')`;
+      });
     }
     if (workers.has(source)) {
       const to = workerModule(source);
@@ -853,6 +901,19 @@ const readWasmHeader = (text, module) => {
 const toDouble = (type, value) => type === 'u32' ? `(f64)(int32_t)${value}` : type === 'u64' ? `(f64)(int64_t)${value}` : `(f64)${value}`;
 const fromDouble = (type, value) => type === 'u32' ? `(u32)(int32_t)(int64_t)${value}` : type === 'u64' ? `(u64)(int64_t)${value}` : `(${type})${value}`;
 
+// a module's function types, as its get_func_type lists them: what a table entry can be called as from the page.
+// Those with a reference or vector type, or more than one result, are left out
+const funcTypes = source => {
+  const c = { I32: 'u32', I64: 'u64', F32: 'f32', F64: 'f64' }, out = [];
+  const pattern = /if \(param_count == (\d+) && result_count == (\d+)\) \{\s*va_start\(args, result_count\);\s*if \(true((?: && va_arg\(args, int\) == WASM_RT_\w+)*)\)/g;
+  for (const m of source.matchAll(pattern)) {
+    const all = [ ...m[3].matchAll(/WASM_RT_(\w+)/g) ].map(x => x[1]), params = Number(m[1]), results = Number(m[2]);
+    if (results > 1 || all.some(x => !c[x])) continue;
+    out.push({ kinds: all, params: all.slice(0, params).map(x => c[x]), result: results === 1 ? c[all[params]] : 'void' });
+  }
+  return out;
+};
+
 const compileWasm = () => {
   if (process.env.PORTH_WASM_AOT === '0') return null;
   const files = wasmFiles();
@@ -873,7 +934,8 @@ const compileWasm = () => {
     const outputs = Math.max(1, Math.min(16, Math.ceil(bytes.length / (256 * 1024))));
     const header = path.join(dir, `${name}.h`);
     const sources = outputs === 1 ? [ `${name}.c` ] : Array.from({ length: outputs }, (_, i) => `${name}_${i}.c`);
-    if (!fs.existsSync(header) || sources.some(x => !fs.existsSync(path.join(dir, x)))) {
+    const written = outputs === 1 ? [ ...sources ] : [ ...sources, `${name}-impl.h` ]; // split output shares an -impl.h
+    if (!fs.existsSync(header) || written.some(x => !fs.existsSync(path.join(dir, x)))) {
       const made = spawnSync(wasm2c, [ file, '-n', name, '-o', path.join(dir, `${name}.c`), ...(outputs > 1 ? [ `--num-outputs=${outputs}` ] : []) ], { encoding: 'utf8' });
       if (made.status !== 0) {
         console.error(`porth: wasm2c could not compile ${path.relative(process.cwd(), file)}, which stays interpreted: ${(made.stderr || made.error?.message || '').trim().split('\n')[0]}`);
@@ -885,9 +947,9 @@ const compileWasm = () => {
       console.error(`porth: ${path.relative(process.cwd(), file)} stays interpreted: ${read.unsupported}`);
       continue;
     }
-    for (const source of sources) keep.add(source);
+    for (const x of written) keep.add(x);
     keep.add(`${name}.h`);
-    modules.push({ ...read, key, file, sources });
+    modules.push({ ...read, key, file, sources, types: funcTypes(sources.map(x => fs.readFileSync(path.join(dir, x), 'utf8')).join('\n')) });
   }
   // what a module that is gone left behind
   for (const entry of fs.readdirSync(dir)) if (!keep.has(entry)) fs.rmSync(path.join(dir, entry), { force: true });
@@ -1054,6 +1116,41 @@ const compileWasm = () => {
   });
   c.push('  }');
   c.push('  return NULL;');
+  c.push('}');
+  c.push('');
+  c.push('// a table entry called by the page, by its type: arguments and result in porth_aot_args. The result is whether');
+  c.push('// one came back (porth_aot_table_result: 1, 0 for none, -1 for an entry of a type the page cannot call)');
+  c.push('int porth_aot_table_result;');
+  c.push('static int porth_aot_type_eq(wasm_rt_func_type_t a, wasm_rt_func_type_t b) { return a == b || (a && b && memcmp(a, b, 32) == 0); }');
+  modules.forEach((module, i) => c.push(`static wasm_rt_func_type_t porth_aot_types_${i}[${Math.max(1, module.types.length)}]; static int porth_aot_types_${i}_ready;`));
+  c.push('uint32_t porth_aot_table_size(void *table) { return ((wasm_rt_funcref_table_t *)table)->size; }');
+  c.push('int porth_aot_table_call(int module, void *table, uint32_t index) {');
+  c.push('  wasm_rt_jmp_buf saved = g_wasm_rt_jmp_buf;');
+  c.push('  int trap = PORTH_AOT_TRY();');
+  c.push('  if (trap == 0) {');
+  c.push('    wasm_rt_funcref_table_t *t = (wasm_rt_funcref_table_t *)table;');
+  c.push('    if (index >= t->size || !t->data[index].func) wasm_rt_trap(WASM_RT_TRAP_CALL_INDIRECT);');
+  c.push('    const wasm_rt_funcref_t *f = &t->data[index];');
+  c.push('    f64 *args = porth_aot_args;');
+  c.push('    porth_aot_table_result = -1;');
+  c.push('    switch (module) {');
+  modules.forEach((module, i) => {
+    c.push(`    case ${i}:`);
+    c.push(`      if (!porth_aot_types_${i}_ready) {`);
+    module.types.forEach((type, k) => c.push(`        porth_aot_types_${i}[${k}] = wasm2c_${module.module}_get_func_type(${type.params.length}, ${type.result === 'void' ? 0 : 1}${type.kinds.map(x => `, WASM_RT_${x}`).join('')});`));
+    c.push(`        porth_aot_types_${i}_ready = 1;`);
+    c.push('      }');
+    module.types.forEach((type, k) => {
+      const cast = `((${type.result} (*)(void *${type.params.map(x => `, ${x}`).join('')}))f->func)`;
+      const call = `${cast}(f->module_instance${type.params.map((x, j) => `, ${fromDouble(x, `args[${j}]`)}`).join('')})`;
+      c.push(`      ${k === 0 ? 'if' : 'else if'} (porth_aot_type_eq(f->func_type, porth_aot_types_${i}[${k}])) { ${type.result === 'void' ? `${call}; porth_aot_table_result = 0;` : `args[0] = ${toDouble(type.result, call)}; porth_aot_table_result = 1;`} }`);
+    });
+    c.push('      break;');
+  });
+  c.push('    }');
+  c.push('  }');
+  c.push('  g_wasm_rt_jmp_buf = saved;');
+  c.push('  return trap;');
   c.push('}');
   c.push('');
   c.push('const char *porth_aot_trap_message(int trap) { return wasm_rt_strerror((wasm_rt_trap_t)trap); }');
