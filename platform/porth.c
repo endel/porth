@@ -105,7 +105,10 @@ static double display_scale(SDL_DisplayID display) {
   return s > 0 ? s : 1;
 }
 
+// a hidden window is one pixel per point (create_window): a page asking before it opens is told so too
 double porth_screen_scale(void) {
+  const char *hidden_env = getenv("PORTH_HIDDEN");
+  if (hidden_env && hidden_env[0] && hidden_env[0] != '0') return 1;
   return init() ? display_scale(SDL_GetPrimaryDisplay()) : 1;
 }
 
@@ -217,6 +220,7 @@ static void shown(void) {
   measure();
 }
 
+static void resolve_reads(void);
 int porth_open(const char *title, double w, double h, int antialias) {
   if (!init() || window) return 0;
 #if defined(__APPLE__) && !PORTH_MOBILE
@@ -290,6 +294,7 @@ int porth_open(const char *title, double w, double h, int antialias) {
 #endif
   default_framebuffer = system_framebuffer;
   porth_gl_stage_uploads();
+  resolve_reads();
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
   // GL calls queued for a thread of their own, as a browser's GPU process runs them: the default on Windows (where it
   // has run), PORTH_GL_THREAD=1 elsewhere, PORTH_GL_THREAD=0 not at all. An XR session takes the context back
@@ -337,12 +342,70 @@ static void drop_back(void) {
   back = back_color = back_depth = resolved = resolved_color = 0;
 }
 
+// Reads from the canvas's multisampled buffer (readPixels, copyTex*Image*) go through its resolved copy, as a
+// browser's do: GLES refuses them from a multisampled framebuffer. Installed in the GL table, so they run where the
+// context is current, the GL thread included
+static porth_gl_api unresolved;
+
+static int resolve_for_read(void) {
+  if (!resolved) return 0;
+  GLint read = 0, draw = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  if ((GLuint)read != back) return 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+  glDisable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolved);
+  glBlitFramebuffer(0, 0, back_w, back_h, 0, 0, back_w, back_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (scissor) glEnable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, resolved);
+  return 1;
+}
+
+static void GL_APIENTRY resolved_ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void *pixels) {
+  const int r = resolve_for_read();
+  unresolved.ReadPixels(x, y, w, h, format, type, pixels);
+  if (r) glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+}
+static void GL_APIENTRY resolved_CopyTexImage2D(GLenum target, GLint level, GLenum internal, GLint x, GLint y, GLsizei w, GLsizei h, GLint border) {
+  const int r = resolve_for_read();
+  unresolved.CopyTexImage2D(target, level, internal, x, y, w, h, border);
+  if (r) glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+}
+static void GL_APIENTRY resolved_CopyTexSubImage2D(GLenum target, GLint level, GLint dx, GLint dy, GLint x, GLint y, GLsizei w, GLsizei h) {
+  const int r = resolve_for_read();
+  unresolved.CopyTexSubImage2D(target, level, dx, dy, x, y, w, h);
+  if (r) glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+}
+static void GL_APIENTRY resolved_CopyTexSubImage3D(GLenum target, GLint level, GLint dx, GLint dy, GLint dz, GLint x, GLint y, GLsizei w, GLsizei h) {
+  const int r = resolve_for_read();
+  unresolved.CopyTexSubImage3D(target, level, dx, dy, dz, x, y, w, h);
+  if (r) glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+}
+
+static void resolve_reads(void) {
+  unresolved = porth_gl;
+  porth_gl.ReadPixels = resolved_ReadPixels;
+  porth_gl.CopyTexImage2D = resolved_CopyTexImage2D;
+  porth_gl.CopyTexSubImage2D = resolved_CopyTexSubImage2D;
+  porth_gl.CopyTexSubImage3D = resolved_CopyTexSubImage3D;
+}
+
+// where in the window the canvas's buffer goes: its CSS box, as fractions of the window (0, 0, 1, 1 when it fills it)
+static float canvas_box[4] = { 0, 0, 1, 1 };
+static double asked_w, asked_h;
+
 void porth_canvas_size(double cw, double ch) {
+  asked_w = cw;
+  asked_h = ch;
   if (!window || !context) return;
   int pw = 0, ph = 0;
   SDL_GetWindowSizeInPixels(window, &pw, &ph);
   const int w = cw >= 1 ? (int)cw : pw, h = ch >= 1 ? (int)ch : ph;
-  int wanted = own_samples > 0;
+  // a canvas in a box of the page draws apart from the window, put there as the frame ends
+  const int boxed = !(canvas_box[0] == 0 && canvas_box[1] == 0 && canvas_box[2] == 1 && canvas_box[3] == 1);
+  int wanted = own_samples > 0 || boxed;
   if (!wanted && (w != pw || h != ph)) {
     // a multisampled window cannot be scaled into: there the canvas keeps drawing in its corner
     GLint bound = 0, multisampled = 0;
