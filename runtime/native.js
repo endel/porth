@@ -77,10 +77,27 @@ export const threadTime = () => {
   return out;
 };
 
+export const glBackdrop = on => {
+  const flag = on ? 1 : 0;
+  Porffor.c`porth_gl_backdrop((int)NUM(flag));`;
+};
+
 export const screenScale = () => {
   let out = 1;
   Porffor.c`out = porth_screen_scale();`;
   return out;
+};
+
+export const canvasBox = (x, y, w, h) => {
+  Porffor.c`porth_canvas_box(NUM(x), NUM(y), NUM(w), NUM(h));`;
+};
+export const openPageWindow = (title, width, height) => {
+  let ok = 0;
+  Porffor.c`{ char *t = pw_cstr(title); ok = porth_page_open(t, NUM(width), NUM(height)); free(t); }`;
+  return ok === 1;
+};
+export const closePageWindow = () => {
+  Porffor.c`porth_page_close();`;
 };
 
 export const openWindow = (title, width, height, antialias) => {

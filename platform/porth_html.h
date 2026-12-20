@@ -60,3 +60,6 @@ int porth_overlay_part_expect(int x, int y, int w, int h);
 void porth_overlay_part(unsigned char *px, int x, int y, int w, int h);
 
 #endif
+
+/** What shows through a window canvas's transparent pixels: the root's background, or white. 0xAARRGGBB */
+uint32_t porth_html_backdrop(void);

@@ -38,15 +38,18 @@ const pageCanvases = new Set();
 const canvasImage = canvas => {
   const context = canvas._context;
   const window = canvas._surface === true;
-  if (!window && (!context || canvas._contextType !== '2d' || !context._id)) return '';
+  // one with nothing to show (no context yet, or another API's) still takes its place, as in a browser
+  // (a WebGPU canvas not the window's is read back into one: runtime/webgpu.js)
+  const drawn = window || (context && (canvas._contextType === '2d' || context._mirror === true) && context._id);
   const id = number(canvas);
-  if (!window) pageCanvases.add(canvas);
+  if (drawn && !window) pageCanvases.add(canvas);
   const style = canvas._style.cssText;
   // its pixel size is its natural size, given as attributes so that a stylesheet's rule sizing it wins, as for a
   // canvas in a browser (an inline size would override the rule)
   let attributes = ` width="${canvas.width}" height="${canvas.height}"`;
   for (const name of canvas.getAttributeNames()) if (name !== 'style' && name !== 'width' && name !== 'height') attributes += ` ${name}="${escapeAttribute(String(canvas.getAttribute(name)))}"`;
-  return `<canvas data-porth="${id}" src="${window ? 'porth-window' : `porth-canvas:${context._id}`}"${attributes}${style ? ` style="${escapeAttribute(style)}"` : ''}></canvas>`;
+  const src = window ? ' src="porth-window"' : drawn ? ` src="porth-canvas:${context._id}"` : '';
+  return `<canvas data-porth="${id}"${src}${attributes}${style ? ` style="${escapeAttribute(style)}"` : ''}></canvas>`;
 };
 
 // a long data: URL (a picture a script made, canvas.toDataURL's) given to porth_html.cpp once and written as

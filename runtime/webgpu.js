@@ -3,7 +3,8 @@
 // platform/porth_gpu.c reads back in the same order.
 import './native.js';
 import { DOMEvent, DOMEventTarget, contextFactories } from './dom.js';
-import { showCanvas, windowDrawsWith } from './frames.js';
+import { showCanvas, windowDrawsWith, surfaceBox, frameHooks } from './frames.js';
+import { touch, ATTRS } from './dom-changes.js';
 import { stats } from './stats.js';
 import {
   TextureFormat, TextureDimension, TextureViewDimension, TextureAspect, AddressMode, FilterMode, MipmapFilterMode,
@@ -14,6 +15,8 @@ import {
 
 Porffor.c`
 #include "porth_gpu.h"
+#include "porth_canvas.h"
+uint32_t porth_html_backdrop(void);
 
 #define PG_H(x) ((void *)(uintptr_t)NUM(x))
 #define PG_OUT(x) ((f64)(uintptr_t)(x))
@@ -1254,6 +1257,50 @@ const openGpuWindow = (title, width, height) => {
 // the context whose configuration the window's surface has
 let surfaceOwner = null;
 
+// canvases not the window's, each read back into a 2d canvas of porth_canvas.c's that the page paints (_id, _version,
+// as a 2d context has them)
+const mirrored = new Set();
+const mirrorCanvas = (w, h) => {
+  let id = 0;
+  Porffor.c`id = porth_canvas_create((int)NUM(w), (int)NUM(h));`;
+  return id;
+};
+const mirrorResize = (id, w, h) => {
+  Porffor.c`porth_canvas_resize((int)NUM(id), (int)NUM(w), (int)NUM(h));`;
+};
+const mirrorRead = (device, texture, id, w, h, format, opaque) => {
+  let landed = 0;
+  Porffor.c`landed = porth_gpu_mirror(PG_H(device), PG_H(texture), (int)NUM(id), (int)NUM(w), (int)NUM(h), (int)NUM(format), (int)NUM(opaque));`;
+  return landed;
+};
+frameHooks.mirror = () => {
+  for (const context of mirrored) {
+    const canvas = context.canvas, texture = context._texture;
+    if (!canvas.isConnected || canvas._surface || context._config === null || texture === null || !texture._owned) continue;
+    const w = context._width, h = context._height;
+    if (context._id === 0) {
+      const id = mirrorCanvas(w, h);
+      if (id === 0) continue;
+      context._id = id;
+      context._mirrorW = w;
+      context._mirrorH = h;
+      // written as its pixels from now on
+      touch(canvas, ATTRS, 'mirror');
+    } else if (context._mirrorW !== w || context._mirrorH !== h) {
+      mirrorResize(context._id, w, h);
+      context._mirrorW = w;
+      context._mirrorH = h;
+    }
+    const landed = mirrorRead(context._config.device._h, context._drawn ? texture._h : 0, context._id, w, h,
+      enumOf(TextureFormat, context._config.format), context._config.alphaMode === 'premultiplied' ? 0 : 1);
+    context._drawn = false;
+    if (landed !== context._landed) {
+      context._landed = landed;
+      context._version++;
+    }
+  }
+};
+
 class GPUCanvasContext {
   constructor(canvas) {
     this.canvas = canvas;
@@ -1262,6 +1309,15 @@ class GPUCanvasContext {
     this._frame = -1;
     this._width = 0;
     this._height = 0;
+    this._composing = false;
+    // read back for the page when the canvas is not the window's
+    this._mirror = true;
+    this._id = 0;
+    this._version = 0;
+    this._landed = 0;
+    this._drawn = false;
+    this._mirrorW = 0;
+    this._mirrorH = 0;
   }
   configure(config) {
     this._config = {
@@ -1280,8 +1336,17 @@ class GPUCanvasContext {
     }
   }
   getConfiguration() { return this._config; }
+  _compose(box) {
+    const config = this._config, device = box === null ? 0 : config.device._h, format = box === null ? 0 : enumOf(TextureFormat, config.format);
+    const texture = box === null ? 0 : this._texture._h, premultiplied = box !== null && config.alphaMode === 'premultiplied' ? 1 : 0;
+    const x = box === null ? 0 : box[0], y = box === null ? 0 : box[1], w = box === null ? 1 : box[2], h = box === null ? 1 : box[3];
+    Porffor.c`porth_gpu_compose(PG_H(device), (int)NUM(format), PG_H(texture), NUM(x), NUM(y), NUM(w), NUM(h), (int)NUM(premultiplied));`;
+    this._composing = box !== null;
+  }
   _drop() {
     if (this._texture === null) return;
+    // the window lets go of it first
+    if (this._composing) this._compose(null);
     this._texture._releaseViews();
     if (this._texture._owned) this._texture.destroy();
     this._texture = null;
@@ -1299,22 +1364,35 @@ class GPUCanvasContext {
   getCurrentTexture() {
     const config = this._config, canvas = this.canvas, width = canvas.width, height = canvas.height;
     if (config === null) throw new Error('the canvas context is not configured');
-    // a canvas that is not the window's draws into a texture of its own
-    if (!canvas._surface) {
+    // a canvas that is not the window's draws into a texture of its own, read back for the page to show; so does the
+    // window's in a box of the page, put there as the frame is presented
+    const box = canvas._surface ? surfaceBox() : null;
+    if (!canvas._surface || box !== null) {
       if (this._texture === null || !this._texture._owned || width !== this._width || height !== this._height) {
         this._drop();
-        this._texture = config.device.createTexture({ size: [ width, height ], format: config.format, usage: config.usage, viewFormats: config.viewFormats });
+        const usage = box !== null ? config.usage | GPUTextureUsage.TEXTURE_BINDING : config.usage | GPUTextureUsage.COPY_SRC;
+        this._texture = config.device.createTexture({ size: [ width, height ], format: config.format, usage, viewFormats: config.viewFormats });
         this._width = width;
         this._height = height;
       }
+      if (box !== null) {
+        if (surfaceOwner === this) surfaceOwner = null;
+        this._compose(box);
+      } else {
+        this._drawn = true;
+        mirrored.add(this);
+      }
       return this._texture;
     }
+    if (this._composing) this._drop();
     if (surfaceOwner !== this || width !== this._width || height !== this._height) {
       this._drop();
       this._configureSurface(width, height);
     }
     let h = 0, frame = 0, waited = 0;
-    Porffor.c`h = PG_OUT(porth_gpu_current_texture()); frame = porth_gpu_frame(); waited = porth_gpu_waited();`;
+    // a transparent pixel shows the page behind the canvas, as in a browser
+    const premultiplied = config.alphaMode === 'premultiplied' ? 1 : 0;
+    Porffor.c`porth_gpu_backdrop((int)NUM(premultiplied), porth_html_backdrop()); h = PG_OUT(porth_gpu_current_texture()); frame = porth_gpu_frame(); waited = porth_gpu_waited();`;
     stats.wait = waited;
     if (this._texture !== null && this._frame === frame && this._texture._h === h) return this._texture;
     // last frame's texture went to the window, and its views with it

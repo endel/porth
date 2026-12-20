@@ -5154,6 +5154,20 @@ int porth_html_render(const char *html, double width, double height, double scal
   return visible ? 1 : 0;
 }
 
+// what shows through a window canvas's transparent pixels: the root's background (body's, propagated, when the root has
+// none), or the browser's white. 0xAARRGGBB
+uint32_t porth_html_backdrop(void) {
+  const auto pack = [](const litehtml::web_color &c) { return (uint32_t)c.alpha << 24 | (uint32_t)c.red << 16 | (uint32_t)c.green << 8 | c.blue; };
+  if (!doc || !doc->root()) return 0xffffffffu;
+  const litehtml::element::ptr root = doc->root();
+  if (root->css().get_bg().m_color.alpha != 0) return pack(root->css().get_bg().m_color);
+  for (const auto &child : root->children()) {
+    const char *tag = child->get_tagName();
+    if (tag && std::strcmp(tag, "body") == 0 && child->css().get_bg().m_color.alpha != 0) return pack(child->css().get_bg().m_color);
+  }
+  return 0xffffffffu;
+}
+
 int porth_html_patch(int id, const char *inner) {
   if (!doc) return 0;
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
