@@ -229,7 +229,7 @@ const windows = (() => {
   let win32 = 0;
   Porffor.c`
 #ifdef _WIN32
-  win32 = 1;
+  ${win32} = 1;
 #endif
 `;
   return win32 ? true : false;

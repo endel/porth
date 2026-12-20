@@ -22,27 +22,27 @@ const VIEW_FLOATS = 23;
 
 const available = () => {
   let out = 0;
-  Porffor.c`out = porth_xr_gl_available();`;
+  Porffor.c`${out} = porth_xr_gl_available();`;
   return out === 1;
 };
 const supports = mode => {
   let out = 0;
-  Porffor.c`out = porth_xr_supports((int)NUM(mode));`;
+  Porffor.c`${out} = porth_xr_supports((int)NUM(${mode}));`;
   return out === 1;
 };
 const begin = mode => {
   let out = 0;
-  Porffor.c`out = porth_xr_gl_begin((int)NUM(mode));`;
+  Porffor.c`${out} = porth_xr_gl_begin((int)NUM(${mode}));`;
   return out === 1;
 };
 const poll = () => {
   let out = 0;
-  Porffor.c`out = porth_xr_poll();`;
+  Porffor.c`${out} = porth_xr_poll();`;
   return out;
 };
 const frameBegin = () => {
   let out = 0;
-  Porffor.c`out = porth_xr_frame_begin();`;
+  Porffor.c`${out} = porth_xr_frame_begin();`;
   return out;
 };
 const frameEnd = () => {
@@ -59,12 +59,12 @@ const freeImages = () => {
 };
 const locateViews = (space, near, far, out) => {
   let count = 0;
-  Porffor.c`count = porth_xr_views((int)NUM(space), NUM(near), NUM(far), (float *)PW_VIEW(out));`;
+  Porffor.c`${count} = porth_xr_views((int)NUM(${space}), NUM(${near}), NUM(${far}), (float *)PW_VIEW(${out}));`;
   return count;
 };
 const locate = (space, base, out) => {
   let found = 0;
-  Porffor.c`found = porth_xr_locate((int)NUM(space), (int)NUM(base), (float *)PW_VIEW(out));`;
+  Porffor.c`${found} = porth_xr_locate((int)NUM(${space}), (int)NUM(${base}), (float *)PW_VIEW(${out}));`;
   return found === 1;
 };
 // the framebuffer's GL name, its size into `size`
@@ -73,8 +73,8 @@ const makeLayer = (antialias, size) => {
   let name = 0;
   Porffor.c`{
   unsigned w = 0, h = 0;
-  name = porth_xr_gl_layer((int)NUM(aa), &w, &h);
-  f64 *out = (f64 *)PW_VIEW(size);
+  ${name} = porth_xr_gl_layer((int)NUM(${aa}), &w, &h);
+  f64 *out = (f64 *)PW_VIEW(${size});
   out[0] = w;
   out[1] = h;
 }`;

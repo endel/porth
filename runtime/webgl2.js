@@ -246,64 +246,64 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   }
   createShader(type) {
     let out = 0;
-    Porffor.c`out = glCreateShader((GLenum)NUM(type));`;
+    Porffor.c`${out} = glCreateShader((GLenum)NUM(${type}));`;
     return out === 0 ? null : this._track(new WebGLShader(out), 'shader');
   }
   shaderSource(shader, source) {
     this._shaderSources.set(shader._h, source);
     const h = shader._h, src = source;
-    Porffor.c`{ char *s = pw_cstr(src); const GLchar *list[1] = { s }; glShaderSource((GLuint)NUM(h), 1, list, NULL); free(s); }`;
+    Porffor.c`{ char *s = pw_cstr(${src}); const GLchar *list[1] = { s }; glShaderSource((GLuint)NUM(${h}), 1, list, NULL); free(s); }`;
   }
   getShaderSource(shader) { return this._shaderSources.get(shader._h) ?? null; }
   getShaderParameter(shader, pname) {
     const h = shader._h;
     let out = 0;
-    Porffor.c`{ GLint v = 0; glGetShaderiv((GLuint)NUM(h), (GLenum)NUM(pname), &v); out = v; }`;
+    Porffor.c`{ GLint v = 0; glGetShaderiv((GLuint)NUM(${h}), (GLenum)NUM(${pname}), &v); ${out} = v; }`;
     return pname === C.SHADER_TYPE ? out : out !== 0;
   }
   getShaderInfoLog(shader) {
     const h = shader._h;
     let out;
-    Porffor.c`out = pw_info_log((GLuint)NUM(h), 0);`;
+    Porffor.c`${out} = pw_info_log((GLuint)NUM(${h}), 0);`;
     return out;
   }
   createProgram() {
     let out = 0;
-    Porffor.c`out = glCreateProgram();`;
+    Porffor.c`${out} = glCreateProgram();`;
     return this._track(new WebGLProgram(out), 'program');
   }
   getProgramParameter(program, pname) {
     const h = program._h;
     let out = 0;
-    Porffor.c`{ GLint v = 0; glGetProgramiv((GLuint)NUM(h), (GLenum)NUM(pname), &v); out = v; }`;
+    Porffor.c`{ GLint v = 0; glGetProgramiv((GLuint)NUM(${h}), (GLenum)NUM(${pname}), &v); ${out} = v; }`;
     return pname === C.LINK_STATUS || pname === C.VALIDATE_STATUS || pname === C.DELETE_STATUS || pname === 0x91B1 ? out !== 0 : out;
   }
   getProgramInfoLog(program) {
     const h = program._h;
     let out;
-    Porffor.c`out = pw_info_log((GLuint)NUM(h), 1);`;
+    Porffor.c`${out} = pw_info_log((GLuint)NUM(${h}), 1);`;
     return out;
   }
   getAttribLocation(program, name) {
     const h = program._h;
     let out = 0;
-    Porffor.c`{ char *s = pw_cstr(name); out = glGetAttribLocation((GLuint)NUM(h), s); free(s); }`;
+    Porffor.c`{ char *s = pw_cstr(${name}); ${out} = glGetAttribLocation((GLuint)NUM(${h}), s); free(s); }`;
     return out;
   }
   bindAttribLocation(program, at, name) {
     const h = program._h;
-    Porffor.c`{ char *s = pw_cstr(name); glBindAttribLocation((GLuint)NUM(h), (GLuint)NUM(at), s); free(s); }`;
+    Porffor.c`{ char *s = pw_cstr(${name}); glBindAttribLocation((GLuint)NUM(${h}), (GLuint)NUM(${at}), s); free(s); }`;
   }
   getUniformLocation(program, name) {
     const h = program._h;
     let out = 0;
-    Porffor.c`{ char *s = pw_cstr(name); out = glGetUniformLocation((GLuint)NUM(h), s); free(s); }`;
+    Porffor.c`{ char *s = pw_cstr(${name}); ${out} = glGetUniformLocation((GLuint)NUM(${h}), s); free(s); }`;
     return out === -1 ? null : new WebGLUniformLocation(out);
   }
   getUniformBlockIndex(program, name) {
     const h = program._h;
     let out = 0;
-    Porffor.c`{ char *s = pw_cstr(name); out = glGetUniformBlockIndex((GLuint)NUM(h), s); free(s); }`;
+    Porffor.c`{ char *s = pw_cstr(${name}); ${out} = glGetUniformBlockIndex((GLuint)NUM(${h}), s); free(s); }`;
     return out;
   }
   getActiveUniform(program, at) { return this._activeInfo(program._h, at, 0); }
@@ -315,24 +315,24 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   GLsizei len = 0;
   GLint sz = 0;
   GLenum ty = 0;
-  if ((int)NUM(attrib)) glGetActiveAttrib((GLuint)NUM(h), (GLuint)NUM(at), 256, &len, &sz, &ty, buf);
-    else glGetActiveUniform((GLuint)NUM(h), (GLuint)NUM(at), 256, &len, &sz, &ty, buf);
-  name = porf_bstr_of(buf, len);
-  size = sz;
-  type = ty;
-  length = len;
+  if ((int)NUM(${attrib})) glGetActiveAttrib((GLuint)NUM(${h}), (GLuint)NUM(${at}), 256, &len, &sz, &ty, buf);
+    else glGetActiveUniform((GLuint)NUM(${h}), (GLuint)NUM(${at}), 256, &len, &sz, &ty, buf);
+  ${name} = porf_bstr_of(buf, len);
+  ${size} = sz;
+  ${type} = ty;
+  ${length} = len;
 }`;
     return length === 0 ? null : new WebGLActiveInfo(name, size, type);
   }
   getShaderPrecisionFormat(shaderType, precisionType) {
     let rangeMin = 0, rangeMax = 0, precision = 0;
-    Porffor.c`{ GLint range[2] = { 0, 0 }, p = 0; glGetShaderPrecisionFormat((GLenum)NUM(shaderType), (GLenum)NUM(precisionType), range, &p); rangeMin = range[0]; rangeMax = range[1]; precision = p; }`;
+    Porffor.c`{ GLint range[2] = { 0, 0 }, p = 0; glGetShaderPrecisionFormat((GLenum)NUM(${shaderType}), (GLenum)NUM(${precisionType}), range, &p); ${rangeMin} = range[0]; ${rangeMax} = range[1]; ${precision} = p; }`;
     return new WebGLShaderPrecisionFormat(rangeMin, rangeMax, precision);
   }
 
   bindVertexArray(vertexArray) {
     const h = vertexArray === null || vertexArray === undefined ? 0 : vertexArray._h;
-    Porffor.c`glBindVertexArray((GLuint)NUM(h));`;
+    Porffor.c`glBindVertexArray((GLuint)NUM(${h}));`;
   }
 
   // buffers
@@ -345,7 +345,7 @@ export class WebGL2RenderingContext extends WebGL2Generated {
     this._bufferData(target, data.byteLength, 3, data, 0, usage);
   }
   _bufferData(target, size, kind, data, offset, usage) {
-    Porffor.c`glBufferData((GLenum)NUM(target), (GLsizeiptr)NUM(size), (int)NUM(kind) == 3 ? PW_ARRAYBUFFER(data) : PW_DATA(kind, data, offset), (GLenum)NUM(usage));`;
+    Porffor.c`glBufferData((GLenum)NUM(${target}), (GLsizeiptr)NUM(${size}), (int)NUM(${kind}) == 3 ? PW_ARRAYBUFFER(${data}) : PW_DATA(${kind}, ${data}, ${offset}), (GLenum)NUM(${usage}));`;
   }
   bufferSubData(target, dstByteOffset, data, srcOffset, length) {
     if (isView(data)) {
@@ -355,18 +355,18 @@ export class WebGL2RenderingContext extends WebGL2Generated {
     this._bufferSubData(target, dstByteOffset, data.byteLength, 3, data, 0);
   }
   _bufferSubData(target, dst, size, kind, data, offset) {
-    Porffor.c`glBufferSubData((GLenum)NUM(target), (GLintptr)NUM(dst), (GLsizeiptr)NUM(size), (int)NUM(kind) == 3 ? PW_ARRAYBUFFER(data) : PW_DATA(kind, data, offset));`;
+    Porffor.c`glBufferSubData((GLenum)NUM(${target}), (GLintptr)NUM(${dst}), (GLsizeiptr)NUM(${size}), (int)NUM(${kind}) == 3 ? PW_ARRAYBUFFER(${data}) : PW_DATA(${kind}, ${data}, ${offset}));`;
   }
   getBufferSubData(target, srcByteOffset, dst, dstOffset, length) {
     const bpe = dst.BYTES_PER_ELEMENT ?? 1, start = (dstOffset ?? 0) * bpe, size = length ? length * bpe : dst.byteLength - start;
     Porffor.c`{
-  const void *src = glMapBufferRange((GLenum)NUM(target), (GLintptr)NUM(srcByteOffset), (GLsizeiptr)NUM(size), GL_MAP_READ_BIT);
-  if (src) { memcpy((u8 *)PW_VIEW(dst) + (size_t)NUM(start), src, (size_t)NUM(size)); glUnmapBuffer((GLenum)NUM(target)); }
+  const void *src = glMapBufferRange((GLenum)NUM(${target}), (GLintptr)NUM(${srcByteOffset}), (GLsizeiptr)NUM(${size}), GL_MAP_READ_BIT);
+  if (src) { memcpy((u8 *)PW_VIEW(${dst}) + (size_t)NUM(${start}), src, (size_t)NUM(${size})); glUnmapBuffer((GLenum)NUM(${target})); }
 }`;
   }
   getBufferParameter(target, pname) {
     let out = 0;
-    Porffor.c`{ GLint v = 0; glGetBufferParameteriv((GLenum)NUM(target), (GLenum)NUM(pname), &v); out = v; }`;
+    Porffor.c`{ GLint v = 0; glGetBufferParameteriv((GLenum)NUM(${target}), (GLenum)NUM(${pname}), &v); ${out} = v; }`;
     return out;
   }
 
@@ -377,7 +377,7 @@ export class WebGL2RenderingContext extends WebGL2Generated {
     if (pname === C.UNPACK_PREMULTIPLY_ALPHA_WEBGL) return void (this._premultiplyAlpha = value !== 0);
     if (pname === C.UNPACK_COLORSPACE_CONVERSION_WEBGL) return;
     if (pname === C.UNPACK_ALIGNMENT) this._unpackAlignment = value;
-    Porffor.c`glPixelStorei((GLenum)NUM(pname), (GLint)NUM(value));`;
+    Porffor.c`glPixelStorei((GLenum)NUM(${pname}), (GLint)NUM(${value}));`;
   }
 
   texImage2D(...a) {
@@ -426,9 +426,9 @@ export class WebGL2RenderingContext extends WebGL2Generated {
       rowBytes = Math.ceil(width * pixelBytes(format, type) / align) * align;
     }
     const flip = kind === 1 && this._flipY ? 1 : 0;
-    Porffor.c`pw_tex_upload((int)NUM(sub), (int)NUM(dims), (GLenum)NUM(target), (GLint)NUM(level), (GLint)NUM(internalformat),
-  (GLint)NUM(x), (GLint)NUM(y), (GLint)NUM(z), (GLsizei)NUM(width), (GLsizei)NUM(height), (GLsizei)NUM(depth),
-  (GLenum)NUM(format), (GLenum)NUM(type), PW_DATA(kind, source, offset), (size_t)NUM(rowBytes), (int)NUM(flip), 0);`;
+    Porffor.c`pw_tex_upload((int)NUM(${sub}), (int)NUM(${dims}), (GLenum)NUM(${target}), (GLint)NUM(${level}), (GLint)NUM(${internalformat}),
+  (GLint)NUM(${x}), (GLint)NUM(${y}), (GLint)NUM(${z}), (GLsizei)NUM(${width}), (GLsizei)NUM(${height}), (GLsizei)NUM(${depth}),
+  (GLenum)NUM(${format}), (GLenum)NUM(${type}), PW_DATA(${kind}, ${source}, ${offset}), (size_t)NUM(${rowBytes}), (int)NUM(${flip}), 0);`;
   }
 
   // images, canvases and ImageData: rgba8 pixels converted to what the call asked for
@@ -450,11 +450,11 @@ export class WebGL2RenderingContext extends WebGL2Generated {
     const n = channels[format] ?? 4, convert = n !== 4 || this._premultiplyAlpha ? 1 : 0, premultiply = this._premultiplyAlpha ? 1 : 0;
     const d = dims === 3 ? (depth ?? 1) : 1, rows = dims === 3 ? height / d : height, rowBytes = width * n, flip = this._flipY ? 1 : 0;
     Porffor.c`{
-  const u8 *px = (const u8 *)PW_VIEW(pixels);
-  u8 *converted = (int)NUM(convert) ? pw_dom_pixels(px, (size_t)NUM(width) * (size_t)NUM(height), (int)NUM(n), (int)NUM(premultiply)) : NULL;
-  pw_tex_upload((int)NUM(sub), (int)NUM(dims), (GLenum)NUM(target), (GLint)NUM(level), (GLint)NUM(internalformat),
-    (GLint)NUM(x), (GLint)NUM(y), (GLint)NUM(z), (GLsizei)NUM(width), (GLsizei)NUM(rows), (GLsizei)NUM(d),
-    (GLenum)NUM(format), (GLenum)NUM(type), converted ? converted : px, (size_t)NUM(rowBytes), (int)NUM(flip), 1);
+  const u8 *px = (const u8 *)PW_VIEW(${pixels});
+  u8 *converted = (int)NUM(${convert}) ? pw_dom_pixels(px, (size_t)NUM(${width}) * (size_t)NUM(${height}), (int)NUM(${n}), (int)NUM(${premultiply})) : NULL;
+  pw_tex_upload((int)NUM(${sub}), (int)NUM(${dims}), (GLenum)NUM(${target}), (GLint)NUM(${level}), (GLint)NUM(${internalformat}),
+    (GLint)NUM(${x}), (GLint)NUM(${y}), (GLint)NUM(${z}), (GLsizei)NUM(${width}), (GLsizei)NUM(${rows}), (GLsizei)NUM(${d}),
+    (GLenum)NUM(${format}), (GLenum)NUM(${type}), converted ? converted : px, (size_t)NUM(${rowBytes}), (int)NUM(${flip}), 1);
   free(converted);
 }`;
   }
@@ -462,25 +462,25 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   _uploadCanvas(sub, target, level, internalformat, x, y, format, type, id, width, height) {
     const premultiply = this._premultiplyAlpha ? 1 : 0, flip = this._flipY ? 1 : 0, rowBytes = width * 4;
     Porffor.c`{
-  const size_t bytes = (size_t)NUM(width) * (size_t)NUM(height) * 4;
+  const size_t bytes = (size_t)NUM(${width}) * (size_t)NUM(${height}) * 4;
   u8 *px = malloc(bytes);
-  porth_canvas_copy((int)NUM(id), px, bytes, (int)NUM(premultiply), (int)NUM(flip));
-  pw_tex_upload((int)NUM(sub), 2, (GLenum)NUM(target), (GLint)NUM(level), (GLint)NUM(internalformat),
-    (GLint)NUM(x), (GLint)NUM(y), 0, (GLsizei)NUM(width), (GLsizei)NUM(height), 1,
-    (GLenum)NUM(format), (GLenum)NUM(type), px, (size_t)NUM(rowBytes), 0, 1);
+  porth_canvas_copy((int)NUM(${id}), px, bytes, (int)NUM(${premultiply}), (int)NUM(${flip}));
+  pw_tex_upload((int)NUM(${sub}), 2, (GLenum)NUM(${target}), (GLint)NUM(${level}), (GLint)NUM(${internalformat}),
+    (GLint)NUM(${x}), (GLint)NUM(${y}), 0, (GLsizei)NUM(${width}), (GLsizei)NUM(${height}), 1,
+    (GLenum)NUM(${format}), (GLenum)NUM(${type}), px, (size_t)NUM(${rowBytes}), 0, 1);
   free(px);
 }`;
   }
 
   getTexParameter(target, pname) {
     let out = 0;
-    Porffor.c`{ GLint v = 0; glGetTexParameteriv((GLenum)NUM(target), (GLenum)NUM(pname), &v); out = v; }`;
+    Porffor.c`{ GLint v = 0; glGetTexParameteriv((GLenum)NUM(${target}), (GLenum)NUM(${pname}), &v); ${out} = v; }`;
     return out;
   }
 
   readPixels(x, y, width, height, format, type, dst, dstOffset) {
     const kind = typeof dst === 'number' ? 2 : 1, offset = kind === 2 ? dst : (dstOffset ?? 0) * (dst.BYTES_PER_ELEMENT ?? 1);
-    Porffor.c`glReadPixels((GLint)NUM(x), (GLint)NUM(y), (GLsizei)NUM(width), (GLsizei)NUM(height), (GLenum)NUM(format), (GLenum)NUM(type), (void *)PW_DATA(kind, dst, offset));`;
+    Porffor.c`glReadPixels((GLint)NUM(${x}), (GLint)NUM(${y}), (GLsizei)NUM(${width}), (GLsizei)NUM(${height}), (GLenum)NUM(${format}), (GLenum)NUM(${type}), (void *)PW_DATA(${kind}, ${dst}, ${offset}));`;
   }
 
   // uniforms: arrays become typed arrays, a null location does nothing
@@ -490,10 +490,10 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   uniform4fv(l, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformfv(l._h, 4, d, d.length / 4); } }
   _uniformfv(h, size, data, count) {
     Porffor.c`{
-  const GLint l = (GLint)NUM(h);
-  const GLsizei n = (GLsizei)NUM(count);
-  const GLfloat *p = (const GLfloat *)PW_VIEW(data);
-  switch ((int)NUM(size)) {
+  const GLint l = (GLint)NUM(${h});
+  const GLsizei n = (GLsizei)NUM(${count});
+  const GLfloat *p = (const GLfloat *)PW_VIEW(${data});
+  switch ((int)NUM(${size})) {
     case 1: glUniform1fv(l, n, p); break;
     case 2: glUniform2fv(l, n, p); break;
     case 3: glUniform3fv(l, n, p); break;
@@ -507,10 +507,10 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   uniform4iv(l, v, o, n) { if (l !== null) { const d = i32(v, o, n); this._uniformiv(l._h, 4, d, d.length / 4); } }
   _uniformiv(h, size, data, count) {
     Porffor.c`{
-  const GLint l = (GLint)NUM(h);
-  const GLsizei n = (GLsizei)NUM(count);
-  const GLint *p = (const GLint *)PW_VIEW(data);
-  switch ((int)NUM(size)) {
+  const GLint l = (GLint)NUM(${h});
+  const GLsizei n = (GLsizei)NUM(${count});
+  const GLint *p = (const GLint *)PW_VIEW(${data});
+  switch ((int)NUM(${size})) {
     case 1: glUniform1iv(l, n, p); break;
     case 2: glUniform2iv(l, n, p); break;
     case 3: glUniform3iv(l, n, p); break;
@@ -524,10 +524,10 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   uniform4uiv(l, v, o, n) { if (l !== null) { const d = u32(v, o, n); this._uniformuiv(l._h, 4, d, d.length / 4); } }
   _uniformuiv(h, size, data, count) {
     Porffor.c`{
-  const GLint l = (GLint)NUM(h);
-  const GLsizei n = (GLsizei)NUM(count);
-  const GLuint *p = (const GLuint *)PW_VIEW(data);
-  switch ((int)NUM(size)) {
+  const GLint l = (GLint)NUM(${h});
+  const GLsizei n = (GLsizei)NUM(${count});
+  const GLuint *p = (const GLuint *)PW_VIEW(${data});
+  switch ((int)NUM(${size})) {
     case 1: glUniform1uiv(l, n, p); break;
     case 2: glUniform2uiv(l, n, p); break;
     case 3: glUniform3uiv(l, n, p); break;
@@ -540,11 +540,11 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   uniformMatrix4fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrix(l._h, 4, t ? 1 : 0, d, d.length / 16); } }
   _uniformMatrix(h, size, transpose, data, count) {
     Porffor.c`{
-  const GLint l = (GLint)NUM(h);
-  const GLsizei n = (GLsizei)NUM(count);
-  const GLboolean t = (GLboolean)NUM(transpose);
-  const GLfloat *p = (const GLfloat *)PW_VIEW(data);
-  switch ((int)NUM(size)) {
+  const GLint l = (GLint)NUM(${h});
+  const GLsizei n = (GLsizei)NUM(${count});
+  const GLboolean t = (GLboolean)NUM(${transpose});
+  const GLfloat *p = (const GLfloat *)PW_VIEW(${data});
+  switch ((int)NUM(${size})) {
     case 2: glUniformMatrix2fv(l, n, t, p); break;
     case 3: glUniformMatrix3fv(l, n, t, p); break;
     case 4: glUniformMatrix4fv(l, n, t, p); break;
@@ -558,9 +558,9 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   _vertexAttribfv(at, data) {
     const size = data.length;
     Porffor.c`{
-  const GLuint i = (GLuint)NUM(at);
-  const GLfloat *p = (const GLfloat *)PW_VIEW(data);
-  switch ((int)NUM(size)) {
+  const GLuint i = (GLuint)NUM(${at});
+  const GLfloat *p = (const GLfloat *)PW_VIEW(${data});
+  switch ((int)NUM(${size})) {
     case 1: glVertexAttrib1fv(i, p); break;
     case 2: glVertexAttrib2fv(i, p); break;
     case 3: glVertexAttrib3fv(i, p); break;
@@ -572,23 +572,23 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   // framebuffers: null is the window's, which the system may draw through one of its own
   bindFramebuffer(target, framebuffer) {
     const h = framebuffer === null || framebuffer === undefined ? 0 : framebuffer._h;
-    Porffor.c`glBindFramebuffer((GLenum)NUM(target), NUM(h) == 0 ? porth_default_framebuffer() : (GLuint)NUM(h));`;
+    Porffor.c`glBindFramebuffer((GLenum)NUM(${target}), NUM(${h}) == 0 ? porth_default_framebuffer() : (GLuint)NUM(${h}));`;
   }
   drawBuffers(buffers) {
     const list = u32(buffers), count = list.length;
-    Porffor.c`glDrawBuffers((GLsizei)NUM(count), (const GLenum *)PW_VIEW(list));`;
+    Porffor.c`glDrawBuffers((GLsizei)NUM(${count}), (const GLenum *)PW_VIEW(${list}));`;
   }
   clearBufferfv(buffer, drawbuffer, values, srcOffset) {
     const d = f32(values, srcOffset);
-    Porffor.c`glClearBufferfv((GLenum)NUM(buffer), (GLint)NUM(drawbuffer), (const GLfloat *)PW_VIEW(d));`;
+    Porffor.c`glClearBufferfv((GLenum)NUM(${buffer}), (GLint)NUM(${drawbuffer}), (const GLfloat *)PW_VIEW(${d}));`;
   }
   clearBufferiv(buffer, drawbuffer, values, srcOffset) {
     const d = i32(values, srcOffset);
-    Porffor.c`glClearBufferiv((GLenum)NUM(buffer), (GLint)NUM(drawbuffer), (const GLint *)PW_VIEW(d));`;
+    Porffor.c`glClearBufferiv((GLenum)NUM(${buffer}), (GLint)NUM(${drawbuffer}), (const GLint *)PW_VIEW(${d}));`;
   }
   clearBufferuiv(buffer, drawbuffer, values, srcOffset) {
     const d = u32(values, srcOffset);
-    Porffor.c`glClearBufferuiv((GLenum)NUM(buffer), (GLint)NUM(drawbuffer), (const GLuint *)PW_VIEW(d));`;
+    Porffor.c`glClearBufferuiv((GLenum)NUM(${buffer}), (GLint)NUM(${drawbuffer}), (const GLuint *)PW_VIEW(${d}));`;
   }
   // only a hint, safe to skip
   invalidateFramebuffer() {}
@@ -608,7 +608,7 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   getActiveUniformBlockName(program, at) {
     const h = program._h;
     let out;
-    Porffor.c`{ GLchar buf[256]; GLsizei len = 0; glGetActiveUniformBlockName((GLuint)NUM(h), (GLuint)NUM(at), 256, &len, buf); out = porf_bstr_of(buf, len); }`;
+    Porffor.c`{ GLchar buf[256]; GLsizei len = 0; glGetActiveUniformBlockName((GLuint)NUM(${h}), (GLuint)NUM(${at}), 256, &len, buf); ${out} = porf_bstr_of(buf, len); }`;
     return out;
   }
   getActiveUniformBlockParameter(program, at, pname) {
@@ -617,12 +617,12 @@ export class WebGL2RenderingContext extends WebGL2Generated {
       return this._blockUniformIndices(h, at, this.getActiveUniformBlockParameter(program, at, C.UNIFORM_BLOCK_ACTIVE_UNIFORMS));
     }
     let out = 0;
-    Porffor.c`{ GLint v = 0; glGetActiveUniformBlockiv((GLuint)NUM(h), (GLuint)NUM(at), (GLenum)NUM(pname), &v); out = v; }`;
+    Porffor.c`{ GLint v = 0; glGetActiveUniformBlockiv((GLuint)NUM(${h}), (GLuint)NUM(${at}), (GLenum)NUM(${pname}), &v); ${out} = v; }`;
     return pname === C.UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER || pname === C.UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER ? out !== 0 : out;
   }
   _blockUniformIndices(h, at, count) {
     const list = new Int32Array(Math.max(1, count));
-    Porffor.c`glGetActiveUniformBlockiv((GLuint)NUM(h), (GLuint)NUM(at), GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES, (GLint *)PW_VIEW(list));`;
+    Porffor.c`glGetActiveUniformBlockiv((GLuint)NUM(${h}), (GLuint)NUM(${at}), GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES, (GLint *)PW_VIEW(${list}));`;
     return new Uint32Array(list.subarray(0, count));
   }
   getUniformIndices(program, names) {
@@ -632,12 +632,12 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   }
   _uniformIndex(h, name) {
     let out = 0;
-    Porffor.c`{ char *s = pw_cstr(name); const GLchar *list[1] = { s }; GLuint v = 0; glGetUniformIndices((GLuint)NUM(h), 1, list, &v); out = v; free(s); }`;
+    Porffor.c`{ char *s = pw_cstr(${name}); const GLchar *list[1] = { s }; GLuint v = 0; glGetUniformIndices((GLuint)NUM(${h}), 1, list, &v); ${out} = v; free(s); }`;
     return out;
   }
   getActiveUniforms(program, indices, pname) {
     const h = program._h, list = u32(indices), count = list.length, values = new Int32Array(Math.max(1, count));
-    Porffor.c`glGetActiveUniformsiv((GLuint)NUM(h), (GLsizei)NUM(count), (const GLuint *)PW_VIEW(list), (GLenum)NUM(pname), (GLint *)PW_VIEW(values));`;
+    Porffor.c`glGetActiveUniformsiv((GLuint)NUM(${h}), (GLsizei)NUM(${count}), (const GLuint *)PW_VIEW(${list}), (GLenum)NUM(${pname}), (GLint *)PW_VIEW(${values}));`;
     const out = [];
     for (let i = 0; i < count; i++) out.push(pname === C.UNIFORM_IS_ROW_MAJOR ? values[i] !== 0 : values[i]);
     return out;
@@ -645,7 +645,7 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   getFragDataLocation(program, name) {
     const h = program._h;
     let out = 0;
-    Porffor.c`{ char *s = pw_cstr(name); out = glGetFragDataLocation((GLuint)NUM(h), s); free(s); }`;
+    Porffor.c`{ char *s = pw_cstr(${name}); ${out} = glGetFragDataLocation((GLuint)NUM(${h}), s); free(s); }`;
     return out;
   }
   uniformMatrix2x3fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrixNxM(l._h, 23, t ? 1 : 0, d, d.length / 6); } }
@@ -656,11 +656,11 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   uniformMatrix4x3fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrixNxM(l._h, 43, t ? 1 : 0, d, d.length / 12); } }
   _uniformMatrixNxM(h, shape, transpose, data, count) {
     Porffor.c`{
-  const GLint l = (GLint)NUM(h);
-  const GLsizei n = (GLsizei)NUM(count);
-  const GLboolean t = (GLboolean)NUM(transpose);
-  const GLfloat *p = (const GLfloat *)PW_VIEW(data);
-  switch ((int)NUM(shape)) {
+  const GLint l = (GLint)NUM(${h});
+  const GLsizei n = (GLsizei)NUM(${count});
+  const GLboolean t = (GLboolean)NUM(${transpose});
+  const GLfloat *p = (const GLfloat *)PW_VIEW(${data});
+  switch ((int)NUM(${shape})) {
     case 23: glUniformMatrix2x3fv(l, n, t, p); break;
     case 32: glUniformMatrix3x2fv(l, n, t, p); break;
     case 24: glUniformMatrix2x4fv(l, n, t, p); break;
@@ -672,46 +672,46 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   }
   vertexAttribI4iv(at, v) {
     const d = i32(v);
-    Porffor.c`glVertexAttribI4iv((GLuint)NUM(at), (const GLint *)PW_VIEW(d));`;
+    Porffor.c`glVertexAttribI4iv((GLuint)NUM(${at}), (const GLint *)PW_VIEW(${d}));`;
   }
   vertexAttribI4uiv(at, v) {
     const d = u32(v);
-    Porffor.c`glVertexAttribI4uiv((GLuint)NUM(at), (const GLuint *)PW_VIEW(d));`;
+    Porffor.c`glVertexAttribI4uiv((GLuint)NUM(${at}), (const GLuint *)PW_VIEW(${d}));`;
   }
 
   // object queries
   getFramebufferAttachmentParameter(target, attachment, pname) {
     let out = 0;
-    Porffor.c`{ GLint v = 0; glGetFramebufferAttachmentParameteriv((GLenum)NUM(target), (GLenum)NUM(attachment), (GLenum)NUM(pname), &v); out = v; }`;
+    Porffor.c`{ GLint v = 0; glGetFramebufferAttachmentParameteriv((GLenum)NUM(${target}), (GLenum)NUM(${attachment}), (GLenum)NUM(${pname}), &v); ${out} = v; }`;
     if (pname !== C.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) return out;
     return this._lookup('texture', out) ?? this._lookup('renderbuffer', out);
   }
   getRenderbufferParameter(target, pname) {
     let out = 0;
-    Porffor.c`{ GLint v = 0; glGetRenderbufferParameteriv((GLenum)NUM(target), (GLenum)NUM(pname), &v); out = v; }`;
+    Porffor.c`{ GLint v = 0; glGetRenderbufferParameteriv((GLenum)NUM(${target}), (GLenum)NUM(${pname}), &v); ${out} = v; }`;
     return out;
   }
   getInternalformatParameter(target, internalformat, pname) {
     let count = 0;
-    Porffor.c`{ GLint v = 0; glGetInternalformativ((GLenum)NUM(target), (GLenum)NUM(internalformat), GL_NUM_SAMPLE_COUNTS, 1, &v); count = v; }`;
+    Porffor.c`{ GLint v = 0; glGetInternalformativ((GLenum)NUM(${target}), (GLenum)NUM(${internalformat}), GL_NUM_SAMPLE_COUNTS, 1, &v); ${count} = v; }`;
     const out = new Int32Array(Math.max(1, count));
-    Porffor.c`glGetInternalformativ((GLenum)NUM(target), (GLenum)NUM(internalformat), (GLenum)NUM(pname), (GLsizei)NUM(count), (GLint *)PW_VIEW(out));`;
+    Porffor.c`glGetInternalformativ((GLenum)NUM(${target}), (GLenum)NUM(${internalformat}), (GLenum)NUM(${pname}), (GLsizei)NUM(${count}), (GLint *)PW_VIEW(${out}));`;
     return out.subarray(0, count);
   }
   getIndexedParameter(target, at) {
     let out = 0;
-    Porffor.c`{ GLint64 v = 0; glGetInteger64i_v((GLenum)NUM(target), (GLuint)NUM(at), &v); out = (f64)v; }`;
+    Porffor.c`{ GLint64 v = 0; glGetInteger64i_v((GLenum)NUM(${target}), (GLuint)NUM(${at}), &v); ${out} = (f64)v; }`;
     return target === C.UNIFORM_BUFFER_BINDING || target === C.TRANSFORM_FEEDBACK_BUFFER_BINDING ? this._lookup('buffer', out) : out;
   }
   getSamplerParameter(sampler, pname) {
     const h = sampler._h;
     let out = 0;
-    Porffor.c`{ GLfloat v = 0; glGetSamplerParameterfv((GLuint)NUM(h), (GLenum)NUM(pname), &v); out = v; }`;
+    Porffor.c`{ GLfloat v = 0; glGetSamplerParameterfv((GLuint)NUM(${h}), (GLenum)NUM(${pname}), &v); ${out} = v; }`;
     return out;
   }
   getVertexAttribOffset(at, pname) {
     let out = 0;
-    Porffor.c`{ void *p = NULL; glGetVertexAttribPointerv((GLuint)NUM(at), (GLenum)NUM(pname), &p); out = (f64)(uintptr_t)p; }`;
+    Porffor.c`{ void *p = NULL; glGetVertexAttribPointerv((GLuint)NUM(${at}), (GLenum)NUM(${pname}), &p); ${out} = (f64)(uintptr_t)p; }`;
     return out;
   }
   getAttachedShaders() { return []; }
@@ -731,27 +731,27 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   // occlusion and timing queries
   beginQuery(target, query) {
     const h = query._h;
-    Porffor.c`glBeginQuery((GLenum)NUM(target), (GLuint)NUM(h));`;
+    Porffor.c`glBeginQuery((GLenum)NUM(${target}), (GLuint)NUM(${h}));`;
   }
   endQuery(target) {
-    Porffor.c`glEndQuery((GLenum)NUM(target));`;
+    Porffor.c`glEndQuery((GLenum)NUM(${target}));`;
   }
   getQuery() { return null; }
   getQueryParameter(query, pname) {
     const h = query._h;
     let out = 0;
-    Porffor.c`{ GLuint v = 0; glGetQueryObjectuiv((GLuint)NUM(h), (GLenum)NUM(pname), &v); out = v; }`;
+    Porffor.c`{ GLuint v = 0; glGetQueryObjectuiv((GLuint)NUM(${h}), (GLenum)NUM(${pname}), &v); ${out} = v; }`;
     return pname === C.QUERY_RESULT_AVAILABLE ? out !== 0 : out;
   }
 
   // compressed textures: bytes go up as they are
   compressedTexImage2D(target, level, internalformat, width, height, border, data) {
     const size = data.byteLength;
-    Porffor.c`glCompressedTexImage2D((GLenum)NUM(target), (GLint)NUM(level), (GLenum)NUM(internalformat), (GLsizei)NUM(width), (GLsizei)NUM(height), 0, (GLsizei)NUM(size), PW_VIEW(data));`;
+    Porffor.c`glCompressedTexImage2D((GLenum)NUM(${target}), (GLint)NUM(${level}), (GLenum)NUM(${internalformat}), (GLsizei)NUM(${width}), (GLsizei)NUM(${height}), 0, (GLsizei)NUM(${size}), PW_VIEW(${data}));`;
   }
   compressedTexSubImage2D(target, level, x, y, width, height, format, data) {
     const size = data.byteLength;
-    Porffor.c`glCompressedTexSubImage2D((GLenum)NUM(target), (GLint)NUM(level), (GLint)NUM(x), (GLint)NUM(y), (GLsizei)NUM(width), (GLsizei)NUM(height), (GLenum)NUM(format), (GLsizei)NUM(size), PW_VIEW(data));`;
+    Porffor.c`glCompressedTexSubImage2D((GLenum)NUM(${target}), (GLint)NUM(${level}), (GLint)NUM(${x}), (GLint)NUM(${y}), (GLsizei)NUM(${width}), (GLsizei)NUM(${height}), (GLenum)NUM(${format}), (GLsizei)NUM(${size}), PW_VIEW(${data}));`;
   }
 
   // inline C only sees parameters and function-level locals, so each result shape gets its own method
@@ -784,27 +784,27 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   }
   _getString(pname) {
     let out;
-    Porffor.c`out = pw_str((const char *)glGetString((GLenum)NUM(pname)));`;
+    Porffor.c`${out} = pw_str((const char *)glGetString((GLenum)NUM(${pname})));`;
     return out;
   }
   _getInt(pname) {
     let out = 0;
-    Porffor.c`{ GLint64 v[64] = { 0 }; glGetInteger64v((GLenum)NUM(pname), v); out = (f64)v[0]; }`;
+    Porffor.c`{ GLint64 v[64] = { 0 }; glGetInteger64v((GLenum)NUM(${pname}), v); ${out} = (f64)v[0]; }`;
     return out;
   }
   _getInts(pname) {
     const out = new Int32Array(4);
-    Porffor.c`{ GLint v[64] = { 0 }; glGetIntegerv((GLenum)NUM(pname), v); memcpy(PW_VIEW(out), v, 4 * sizeof(GLint)); }`;
+    Porffor.c`{ GLint v[64] = { 0 }; glGetIntegerv((GLenum)NUM(${pname}), v); memcpy(PW_VIEW(${out}), v, 4 * sizeof(GLint)); }`;
     return out;
   }
   _getFloats(pname) {
     const out = new Float32Array(4);
-    Porffor.c`{ GLfloat v[64] = { 0 }; glGetFloatv((GLenum)NUM(pname), v); memcpy(PW_VIEW(out), v, 4 * sizeof(GLfloat)); }`;
+    Porffor.c`{ GLfloat v[64] = { 0 }; glGetFloatv((GLenum)NUM(${pname}), v); memcpy(PW_VIEW(${out}), v, 4 * sizeof(GLfloat)); }`;
     return out;
   }
   _getBools(pname) {
     const out = new Uint8Array(4);
-    Porffor.c`{ GLboolean v[64] = { 0 }; glGetBooleanv((GLenum)NUM(pname), v); memcpy(PW_VIEW(out), v, 4); }`;
+    Porffor.c`{ GLboolean v[64] = { 0 }; glGetBooleanv((GLenum)NUM(${pname}), v); memcpy(PW_VIEW(${out}), v, 4); }`;
     return out;
   }
 }
