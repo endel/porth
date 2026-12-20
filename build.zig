@@ -185,7 +185,7 @@ pub fn build(b: *std.Build) void {
     const platform_flags = std.mem.concat(b.allocator, []const u8, &.{ &.{ "-O2", "-ffunction-sections", "-fdata-sections" }, hidden }) catch @panic("OOM");
     mod.addCSourceFiles(.{
         .root = b.path("platform"),
-        .files = &.{ "porth_gl.c", "porth_glq.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c", "porth_workers.c" },
+        .files = &.{ "porth_gl.c", "porth_gl_stage.c", "porth_glq.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c", "porth_workers.c" },
         .flags = platform_flags,
     });
     if (os == .macos) mod.addCSourceFile(.{ .file = b.path("platform/porth_new.c"), .flags = platform_flags });

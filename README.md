@@ -75,7 +75,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 | `PORTH_WASM_SIMD=1` | let WebAssembly feature probes for SIMD pass (off by default: wasmz crashes in meshoptimizer's SIMD decoder) |
 | `PORTH_AUDIO=off` | open no audio device; the mix still runs, at the wall clock's pace |
 | `PORTH_AUDIO_DUMP=mix.f32` | write the mix as raw 48 kHz stereo float samples, to check sound unattended |
-| `PORTH_ANGLE=metal` | macOS: draw through ANGLE's Metal backend instead of Apple's OpenGL. Frames wait for the display inside the first draw call, uncapped runs included |
+| `PORTH_ANGLE=gl` | macOS: draw through Apple's OpenGL instead of ANGLE's Metal backend, the default (and the fallback when no Metal context can be made). On Metal the display paces frames even uncapped: a frame that does little takes ~3.4 ms under `PORTH_BENCH` |
 | `PORTH_GPU_VALIDATE=1` | WebGPU: keep Dawn's validation and shader bounds checks in a `--release` build (`0` drops them from any build) |
 | `PORTH_MAX_FPS=30` | cap frames below the display's rate; `0` lifts the cap, to measure headroom |
 | `PORTH_PROFILE=1` `PORTH_PROFILE_AFTER=3` | Windows: sample the main thread and print where its CPU time went when the program exits (or write it to the file named), leaving out the first seconds. A `--debug` build names the program's own functions and their callers; `PORTH_PROFILE_CALLERS=part` adds who called the functions with that in their name (`part,through` looks past callers named by the second) |
@@ -149,7 +149,7 @@ A program that names `navigator.xr` gets [OpenXR](https://www.khronos.org/openxr
 
 What a session has: `requestReferenceSpace` for `viewer`, `local`, `local-floor` and `unbounded` (and `getOffsetReferenceSpace`), `XRFrame.getViewerPose` and `getPose` between reference spaces, `XRWebGLLayer` with `antialias`, `updateRenderState` (`baseLayer`, `depthNear`, `depthFar`), `requestAnimationFrame` at the headset's rate, `end()`, and the `end` and `visibilitychange` events. `inputSources` is empty: no controllers or hands yet. What is left is in [docs/roadmap.md](docs/roadmap.md).
 
-- On macOS the window draws through ANGLE's Metal backend whenever a headset is found as it opens (the headset's images are Metal textures), and through Apple's OpenGL as usual when none is.
+- On macOS the window draws through ANGLE's Metal backend, as the headset's images are Metal textures: under `PORTH_ANGLE=gl` a headset has nothing to draw into.
 - On Windows the headset's images are Direct3D 11 textures of the GPU it is plugged into, so the window opens on that GPU whenever a headset is found, whichever one Windows would have picked.
 - Nothing draws a page's "Enter VR" button, so a program asks for its session outright, without the click a browser insists on.
 - The window shows nothing while a session runs.

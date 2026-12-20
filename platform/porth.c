@@ -164,7 +164,7 @@ static void find_angle(void) {
   }
 }
 
-// PORTH_ANGLE=metal: ANGLE's Metal backend instead of its default here, Apple's OpenGL
+// ANGLE's Metal backend, porth's default here; PORTH_ANGLE=gl: Apple's OpenGL, ANGLE's own default
 static SDL_EGLAttrib *angle_platform(void *userdata) {
   (void)userdata;
   SDL_EGLAttrib *attribs = SDL_malloc(3 * sizeof(*attribs));
@@ -222,11 +222,7 @@ int porth_open(const char *title, double w, double h, int antialias) {
 #if defined(__APPLE__) && !PORTH_MOBILE
   find_angle();
   const char *backend = getenv("PORTH_ANGLE");
-  int metal = backend && !strcmp(backend, "metal");
-#ifdef PORTH_XR
-  // a headset's images are Metal textures: with one to be had, the window draws with Metal too
-  if (!backend && porth_xr_gl_available()) metal = 1;
-#endif
+  const int metal = !(backend && !strcmp(backend, "gl"));
   if (metal) {
     SDL_GL_SetAttribute(SDL_GL_EGL_PLATFORM, 0x3202); // EGL_PLATFORM_ANGLE_ANGLE
     SDL_EGL_SetAttributeCallbacks(angle_platform, NULL, NULL, NULL);
@@ -264,6 +260,20 @@ int porth_open(const char *title, double w, double h, int antialias) {
     SDL_DestroyWindow(window);
     window = NULL;
   }
+#if defined(__APPLE__) && !PORTH_MOBILE
+  // no Metal context (a virtual machine without a Metal device): Apple's OpenGL, unless Metal was asked for
+  if (!window && metal && !backend) {
+    fprintf(stderr, "porth: no Metal context (%s), drawing with OpenGL\n", SDL_GetError());
+    SDL_GL_UnloadLibrary();
+    SDL_EGL_SetAttributeCallbacks(NULL, NULL, NULL, NULL);
+    SDL_GL_SetAttribute(SDL_GL_EGL_PLATFORM, 0);
+    window = create_window(title, w, h, SDL_WINDOW_OPENGL);
+    if (window && !(context = SDL_GL_CreateContext(window))) {
+      SDL_DestroyWindow(window);
+      window = NULL;
+    }
+  }
+#endif
   if (!window) {
     fprintf(stderr, "porth: no GLES 3.0 context: %s\n", SDL_GetError());
     return 0;
@@ -279,6 +289,7 @@ int porth_open(const char *title, double w, double h, int antialias) {
   system_renderbuffer = (unsigned)SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_OPENGL_RENDERBUFFER_NUMBER, 0);
 #endif
   default_framebuffer = system_framebuffer;
+  porth_gl_stage_uploads();
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
   // GL calls queued for a thread of their own, as a browser's GPU process runs them: the default on Windows (where it
   // has run), PORTH_GL_THREAD=1 elsewhere, PORTH_GL_THREAD=0 not at all. An XR session takes the context back
