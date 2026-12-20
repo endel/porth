@@ -205,11 +205,33 @@ const parseFont = font => {
 // a canvas dimension as the platform sees it: a whole number of pixels, never negative
 const wholeSize = value => value > 0 ? Math.floor(value) : 0;
 
-const stateKeys = [
-  'fillStyle', 'strokeStyle', 'globalAlpha', 'lineWidth', 'lineCap', 'lineJoin', 'miterLimit', 'lineDashOffset', 'font', 'textAlign',
-  'textBaseline', 'direction', 'letterSpacing', 'globalCompositeOperation', 'imageSmoothingEnabled', 'shadowBlur', 'shadowColor',
-  'shadowOffsetX', 'shadowOffsetY', 'filter',
-];
+// what save() keeps, by name: the matrix and dash arrays are shared, as both are replaced, never changed in place
+class SavedState {
+  constructor(c) {
+    this.fillStyle = c.fillStyle;
+    this.strokeStyle = c.strokeStyle;
+    this.globalAlpha = c.globalAlpha;
+    this.lineWidth = c.lineWidth;
+    this.lineCap = c.lineCap;
+    this.lineJoin = c.lineJoin;
+    this.miterLimit = c.miterLimit;
+    this.lineDashOffset = c.lineDashOffset;
+    this.font = c.font;
+    this.textAlign = c.textAlign;
+    this.textBaseline = c.textBaseline;
+    this.direction = c.direction;
+    this.letterSpacing = c.letterSpacing;
+    this.globalCompositeOperation = c.globalCompositeOperation;
+    this.imageSmoothingEnabled = c.imageSmoothingEnabled;
+    this.shadowBlur = c.shadowBlur;
+    this.shadowColor = c.shadowColor;
+    this.shadowOffsetX = c.shadowOffsetX;
+    this.shadowOffsetY = c.shadowOffsetY;
+    this.filter = c.filter;
+    this.matrix = c._matrix;
+    this.dash = c._dash;
+  }
+}
 
 // --- Path2D: a path of its own, its commands kept here (7 numbers each, an op's code and its numbers) and drawn by
 // fill(path), stroke(path) or clip(path). new Path2D("M0 0L10 10") is SVG path data, as plutovg reads it
@@ -403,15 +425,33 @@ class CanvasRenderingContext2D {
 
   // state
   save() {
-    const id = this._begin(), state = { matrix: this._matrix.slice(), dash: this._dash.slice() };
-    for (const key of stateKeys) state[key] = this[key];
-    this._stack.push(state);
+    const id = this._begin();
+    this._stack.push(new SavedState(this));
     op(id, SAVE, 0, 0, 0, 0, 0, 0);
   }
   restore() {
     const id = this._begin(), state = this._stack.pop();
     if (!state) return;
-    for (const key of stateKeys) this[key] = state[key];
+    this.fillStyle = state.fillStyle;
+    this.strokeStyle = state.strokeStyle;
+    this.globalAlpha = state.globalAlpha;
+    this.lineWidth = state.lineWidth;
+    this.lineCap = state.lineCap;
+    this.lineJoin = state.lineJoin;
+    this.miterLimit = state.miterLimit;
+    this.lineDashOffset = state.lineDashOffset;
+    this.font = state.font;
+    this.textAlign = state.textAlign;
+    this.textBaseline = state.textBaseline;
+    this.direction = state.direction;
+    this.letterSpacing = state.letterSpacing;
+    this.globalCompositeOperation = state.globalCompositeOperation;
+    this.imageSmoothingEnabled = state.imageSmoothingEnabled;
+    this.shadowBlur = state.shadowBlur;
+    this.shadowColor = state.shadowColor;
+    this.shadowOffsetX = state.shadowOffsetX;
+    this.shadowOffsetY = state.shadowOffsetY;
+    this.filter = state.filter;
     this._matrix = state.matrix;
     this._dash = state.dash;
     this._fontSet = '';

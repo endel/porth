@@ -16,6 +16,8 @@ static struct {
   // how many save()s are open, and how many were when the clip in force was set (-1 with none): plutovg does not
   // say whether there is one. Only the restore of that save takes it away.
   int saves, clip_at;
+  // nothing drawn since the surface was made or wholly cleared: clearing it again changes nothing
+  int blank;
 } canvases[MAX_CANVASES];
 static plutovg_font_face_cache_t *fonts;
 
@@ -45,8 +47,8 @@ static uint32_t cq_publish_bytes = 4096;
 static unsigned cq_idle_spins = CQ_IDLE_SPINS;
 static int cq_ab_publish, cq_ab_spins;
 static SDL_AtomicU32 cq_written, cq_read;
-static SDL_AtomicInt cq_sleeping;
-static SDL_Semaphore *cq_wake;
+static SDL_AtomicInt cq_sleeping, cq_draining;
+static SDL_Semaphore *cq_wake, *cq_drained;
 static int cq_state = -1;
 static _Thread_local int cq_here, cq_producer;
 
@@ -73,6 +75,8 @@ static int SDLCALL cq_main(void *unused) {
       r += size;
       SDL_SetAtomicU32(&cq_read, r);
     }
+    // a page's thread waiting for all of it is woken, as this thread is (cq_publish)
+    if (SDL_GetAtomicInt(&cq_draining) && SDL_CompareAndSwapAtomicInt(&cq_draining, 1, 0)) SDL_SignalSemaphore(cq_drained);
   }
   return 0;
 }
@@ -90,7 +94,8 @@ static int cq_queued(void) {
     if (!(env && env[0] == '0')) {
       cq_ring = malloc(CQ_RING);
       cq_wake = SDL_CreateSemaphore(0);
-      if (cq_ring && cq_wake && SDL_CreateThread(cq_main, "porth canvas", NULL)) {
+      cq_drained = SDL_CreateSemaphore(0);
+      if (cq_ring && cq_wake && cq_drained && SDL_CreateThread(cq_main, "porth canvas", NULL)) {
         cq_state = 1;
         cq_producer = 1;
       }
@@ -151,7 +156,13 @@ static void cq_drain(void) {
   if (cq_state != 1 || !cq_producer) return;
   if (cq_published != cq_at) cq_publish();
   const Uint64 t0 = cq_counting > 0 ? SDL_GetPerformanceCounter() : 0;
-  for (unsigned spins = 0; SDL_GetAtomicU32(&cq_read) != cq_at; cq_spin(&spins)) {}
+  // a short spin, then asleep until the canvas thread has caught up: not SDL_Delay's whole millisecond
+  for (unsigned spins = 0; SDL_GetAtomicU32(&cq_read) != cq_at; spins++) {
+    if (spins < 20000) { SDL_CPUPauseInstruction(); continue; }
+    SDL_SetAtomicInt(&cq_draining, 1);
+    // the canvas thread signals only a waiter it sees: it saw this one if it cleared the flag
+    if (SDL_GetAtomicU32(&cq_read) != cq_at || !SDL_CompareAndSwapAtomicInt(&cq_draining, 1, 0)) SDL_WaitSemaphore(cq_drained);
+  }
   cq_seen = cq_at;
   if (cq_counting > 0) cq_waits++, cq_waited += SDL_GetPerformanceCounter() - t0;
 }
@@ -248,6 +259,7 @@ static void attach(int id, int w, int h) {
   canvases[id].canvas = plutovg_canvas_create(canvases[id].surface);
   canvases[id].saves = 0;
   canvases[id].clip_at = -1;
+  canvases[id].blank = 1;
 }
 
 int porth_canvas_create(int w, int h) {
@@ -304,6 +316,7 @@ void porth_canvas_write(int id, const uint8_t *rgba, int x, int y, int w, int h)
     }
     cq_drain();
   }
+  canvases[id].blank = 0;
   plutovg_surface_t *s = canvases[id].surface;
   const int sw = plutovg_surface_get_width(s), sh = plutovg_surface_get_height(s), stride = plutovg_surface_get_stride(s);
   uint8_t *data = plutovg_surface_get_data(s);
@@ -475,9 +488,13 @@ void porth_canvas_close(int id) { plutovg_canvas_close_path(C(id)); }
 // fill, stroke and clip leave the path in place, as the DOM's do
 void porth_canvas_fill(int id, int even_odd) {
   plutovg_canvas_set_fill_rule(C(id), even_odd ? PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
+  canvases[id].blank = 0;
   plutovg_canvas_fill_preserve(C(id));
 }
-void porth_canvas_stroke(int id) { plutovg_canvas_stroke_preserve(C(id)); }
+void porth_canvas_stroke(int id) {
+  canvases[id].blank = 0;
+  plutovg_canvas_stroke_preserve(C(id));
+}
 void porth_canvas_clip(int id, int even_odd) {
   plutovg_canvas_set_fill_rule(C(id), even_odd ? PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
   plutovg_canvas_clip_preserve(C(id));
@@ -524,6 +541,7 @@ void porth_canvas_path(int id, int mode, int even_odd, const float *ops, int cou
   }
   plutovg_path_t *path = build_path(ops, count);
   plutovg_canvas_set_fill_rule(C(id), even_odd ? PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
+  canvases[id].blank = 0;
   if (mode == 0) plutovg_canvas_fill_path(C(id), path);
   else if (mode == 1) plutovg_canvas_stroke_path(C(id), path);
   else {
@@ -571,22 +589,96 @@ static void unpark(int id, plutovg_path_t *kept) {
   plutovg_path_destroy(kept);
 }
 
+// a solid source-over fill of whole pixels, blended here as plutovg blends one (plutovg-blend.c) without making the
+// rectangle's cells first; 0 for what this does not cover
+static uint32_t byte_mul(uint32_t x, uint32_t a) {
+  uint32_t t = (x & 0xff00ff) * a;
+  t = ((t + ((t >> 8) & 0xff00ff) + 0x800080) >> 8) & 0xff00ff;
+  x = ((x >> 8) & 0xff00ff) * a;
+  x = (x + ((x >> 8) & 0xff00ff) + 0x800080) & 0xff00ff00;
+  return x | t;
+}
+static int fill_rect_fast(int id, float x, float y, float w, float h) {
+  if (canvases[id].clip_at >= 0) return 0;
+  plutovg_canvas_t *canvas = C(id);
+  plutovg_color_t color;
+  if (plutovg_canvas_get_paint(canvas, &color) || plutovg_canvas_get_operator(canvas) != PLUTOVG_OPERATOR_SRC_OVER) return 0;
+  plutovg_matrix_t m;
+  plutovg_canvas_get_matrix(canvas, &m);
+  if (m.b != 0 || m.c != 0) return 0;
+  float x0 = m.a * x + m.e, x1 = m.a * (x + w) + m.e, y0 = m.d * y + m.f, y1 = m.d * (y + h) + m.f;
+  if (x0 > x1) { const float t = x0; x0 = x1; x1 = t; }
+  if (y0 > y1) { const float t = y0; y0 = y1; y1 = t; }
+  if (x0 != floorf(x0) || x1 != floorf(x1) || y0 != floorf(y0) || y1 != floorf(y1)) return 0;
+  plutovg_surface_t *s = plutovg_canvas_get_surface(canvas);
+  const int sw = plutovg_surface_get_width(s), sh = plutovg_surface_get_height(s), stride = plutovg_surface_get_stride(s);
+  const int ix0 = x0 < 0 ? 0 : x0 > sw ? sw : (int)x0, ix1 = x1 < 0 ? 0 : x1 > sw ? sw : (int)x1;
+  const int iy0 = y0 < 0 ? 0 : y0 > sh ? sh : (int)y0, iy1 = y1 < 0 ? 0 : y1 > sh ? sh : (int)y1;
+  if (ix1 <= ix0 || iy1 <= iy0) return 1;
+  const uint32_t alpha = (uint32_t)lroundf(color.a * plutovg_canvas_get_opacity(canvas) * 255);
+  const uint32_t solid = alpha << 24 | (uint32_t)lroundf(color.r * alpha) << 16 | (uint32_t)lroundf(color.g * alpha) << 8 | (uint32_t)lroundf(color.b * alpha);
+  if (alpha == 0) return 1;
+  canvases[id].blank = 0;
+  unsigned char *data = plutovg_surface_get_data(s);
+  const uint32_t ialpha = 255 - alpha;
+  for (int r = iy0; r < iy1; r++) {
+    uint32_t *row = (uint32_t *)(data + (size_t)r * stride);
+    if (alpha == 255) for (int i = ix0; i < ix1; i++) row[i] = solid;
+      else for (int i = ix0; i < ix1; i++) row[i] = solid + byte_mul(row[i], ialpha);
+  }
+  return 1;
+}
+
 void porth_canvas_fill_rect(int id, float x, float y, float w, float h) {
+  static int fast = -1;
+  if (fast < 0) fast = !getenv("PORTH_NO_FAST_FILL");
+  if (fast && fill_rect_fast(id, x, y, w, h)) return;
   plutovg_path_t *kept = park(id);
+  canvases[id].blank = 0;
   plutovg_canvas_fill_rect(C(id), x, y, w, h);
   unpark(id, kept);
 }
 void porth_canvas_stroke_rect(int id, float x, float y, float w, float h) {
   plutovg_path_t *kept = park(id);
+  canvases[id].blank = 0;
   plutovg_canvas_stroke_rect(C(id), x, y, w, h);
   unpark(id, kept);
 }
+// cleared rows zeroed in place: no clip, no rotation or skew, and the rectangle on whole device pixels (as a clear
+// of the whole canvas each frame is), which plutovg would otherwise rasterize and composite pixel by pixel
+static int clear_rect_fast(int id, float x, float y, float w, float h) {
+  if (canvases[id].clip_at >= 0) return 0;
+  plutovg_matrix_t m;
+  plutovg_canvas_get_matrix(C(id), &m);
+  if (m.b != 0 || m.c != 0) return 0;
+  float x0 = m.a * x + m.e, x1 = m.a * (x + w) + m.e, y0 = m.d * y + m.f, y1 = m.d * (y + h) + m.f;
+  if (x0 > x1) { const float t = x0; x0 = x1; x1 = t; }
+  if (y0 > y1) { const float t = y0; y0 = y1; y1 = t; }
+  if (x0 != floorf(x0) || x1 != floorf(x1) || y0 != floorf(y0) || y1 != floorf(y1)) return 0;
+  plutovg_surface_t *s = plutovg_canvas_get_surface(C(id));
+  const int sw = plutovg_surface_get_width(s), sh = plutovg_surface_get_height(s), stride = plutovg_surface_get_stride(s);
+  const int ix0 = x0 < 0 ? 0 : x0 > sw ? sw : (int)x0, ix1 = x1 < 0 ? 0 : x1 > sw ? sw : (int)x1;
+  const int iy0 = y0 < 0 ? 0 : y0 > sh ? sh : (int)y0, iy1 = y1 < 0 ? 0 : y1 > sh ? sh : (int)y1;
+  if (ix1 <= ix0 || iy1 <= iy0) return 1;
+  const int whole = ix0 == 0 && iy0 == 0 && ix1 == sw && iy1 == sh;
+  if (whole && canvases[id].blank) return 1;
+  unsigned char *data = plutovg_surface_get_data(s);
+  if (ix0 == 0 && ix1 == sw && stride == sw * 4) memset(data + (size_t)iy0 * stride, 0, (size_t)(iy1 - iy0) * stride);
+  else for (int r = iy0; r < iy1; r++) memset(data + (size_t)r * stride + (size_t)ix0 * 4, 0, (size_t)(ix1 - ix0) * 4);
+  if (whole) canvases[id].blank = 1;
+  return 1;
+}
+
 void porth_canvas_clear_rect(int id, float x, float y, float w, float h) {
+  static int fast = -1;
+  if (fast < 0) fast = !getenv("PORTH_NO_FAST_CLEAR");
+  if (fast && clear_rect_fast(id, x, y, w, h)) return;
   plutovg_path_t *kept = park(id);
   plutovg_canvas_save(C(id));
   plutovg_canvas_set_operator(C(id), PLUTOVG_OPERATOR_CLEAR);
   plutovg_canvas_set_opacity(C(id), 1);
   plutovg_canvas_set_rgba(C(id), 0, 0, 0, 1);
+  canvases[id].blank = 0;
   plutovg_canvas_fill_rect(C(id), x, y, w, h);
   plutovg_canvas_restore(C(id));
   unpark(id, kept);
@@ -600,6 +692,7 @@ static void draw_surface(int id, plutovg_surface_t *s, float sx, float sy, float
   plutovg_matrix_init_translate(&m, dx - sx * dw / sw, dy - sy * dh / sh);
   plutovg_matrix_scale(&m, dw / sw, dh / sh);
   plutovg_canvas_set_texture(C(id), s, PLUTOVG_TEXTURE_TYPE_PLAIN, 1, &m);
+  canvases[id].blank = 0;
   plutovg_canvas_fill_rect(C(id), dx, dy, dw, dh);
   plutovg_canvas_restore(C(id));
   unpark(id, parked);
@@ -805,6 +898,7 @@ static int fill_text_cached(int id, const char *utf8, float x, float y) {
   const uint32_t alpha = (uint32_t)lroundf(color.a * plutovg_canvas_get_opacity(canvas) * 255);
   if (alpha == 0) return 1;
   const uint32_t solid = alpha << 24 | (uint32_t)lroundf(color.r * (float)alpha) << 16 | (uint32_t)lroundf(color.g * (float)alpha) << 8 | (uint32_t)lroundf(color.b * (float)alpha);
+  canvases[id].blank = 0;
   plutovg_surface_t *surface = canvases[id].surface;
   const int width = plutovg_surface_get_width(surface), height = plutovg_surface_get_height(surface), stride = plutovg_surface_get_stride(surface);
   uint8_t *data = plutovg_surface_get_data(surface);
@@ -855,6 +949,7 @@ void porth_canvas_text(int id, const char *utf8, float x, float y, int stroke) {
   if (!plutovg_canvas_get_font_face(C(id))) return;
   if (!stroke && fill_text_cached(id, utf8, x, y)) return;
   plutovg_path_t *kept = park(id);
+  canvases[id].blank = 0;
   if (stroke) plutovg_canvas_stroke_text(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, x, y);
     else plutovg_canvas_fill_text(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, x, y);
   unpark(id, kept);
