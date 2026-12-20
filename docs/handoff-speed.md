@@ -319,6 +319,9 @@ The browser (`browser2.sh <log> chromium "<extra flags>"` wraps this), with `qui
 (`PORTH_PGO_GEN=~/.cache/porth/tools/llvm-pgo-22.1.8/libclang_rt.profile-x86_64.a`), a training flight on another
 seed (11) with `LLVM_PROFILE_FILE=<dir>/birds-%p.profraw`, `llvm-profdata merge` of the main process's file, and the
 build with it (`PORTH_PGO_USE=<file.profdata>`).
+- No LLVM needed: `PORTH_PGO_GEN=1` compiles the profile runtime from `platform/profile` (compiler-rt 22.1.8),
+  and `node bin/profdata.mjs <binary> <file.profraw> <out.profdata>` stands in for `llvm-profdata merge` (one raw
+  file, macOS: it reads the binary with otool). webgpu-cubes: script time -5%, whole-process CPU 1.02x Chrome.
 - A profile fits only the C it was made from: after any change to porffor or to birds, train again. Kept as
   `~/.cache/porth/pgo/birds-seed11-<porffor commit>.profdata` (83a4ca9c is the current one). It can be used again
   for a build that differs only in compiler flags: the "use" build alone, 6 minutes (10 under ThinLTO).
