@@ -47,9 +47,18 @@ plutovg_surface_t *porth_canvas_surface(int id);
 int porth_canvas_queued_size(int id, int *w, int *h);
 int porth_canvas_post(void (*fn)(void *), const void *arg, size_t bytes);
 plutovg_surface_t *porth_canvas_surface_queued(int id);
+int porth_vg_clip_rect(plutovg_canvas_t *canvas, float x, float y, float w, float h);
 const char *porth_base_path(void);
 const unsigned char *porth_read_file(const char *path, size_t *size);
 void porth_safe_area(double *out);
+}
+
+// clipped to a square-cornered box: on whole pixels without the rasterizer (porth_vg.c), as most are
+static void clip_rect(plutovg_canvas_t *c, float x, float y, float w, float h) {
+  if (porth_vg_clip_rect(c, x, y, w, h)) return;
+  plutovg_canvas_new_path(c);
+  plutovg_canvas_rect(c, x, y, w, h);
+  plutovg_canvas_clip(c);
 }
 
 #define NANOSVG_IMPLEMENTATION
@@ -652,8 +661,7 @@ class container : public litehtml::document_container {
     plutovg_canvas_save(c);
     plutovg_canvas_set_matrix(c, &d.matrix);
     for (const auto &[pos, radius] : d.clips) {
-      rounded(c, pos, radius);
-      plutovg_canvas_clip(c);
+      clip_to(c, pos, radius);
     }
     clip_layer(c, d.layer);
     plutovg_matrix_t m;
@@ -922,6 +930,14 @@ class container : public litehtml::document_container {
   static void rounded(plutovg_canvas_t *c, const litehtml::position &p, const litehtml::border_radiuses &r) {
     rounded(c, p.x, p.y, p.width, p.height, r);
   }
+  // clipped to the box, its corners rounded: one with none takes clip_rect's way
+  static void clip_to(plutovg_canvas_t *c, const litehtml::position &p, const litehtml::border_radiuses &r) {
+    const auto none = [](litehtml::pixel_t v) { return (float)v <= 0; };
+    if (none(r.top_left_x) && none(r.top_left_y) && none(r.top_right_x) && none(r.top_right_y) && none(r.bottom_right_x) &&
+        none(r.bottom_right_y) && none(r.bottom_left_x) && none(r.bottom_left_y)) return clip_rect(c, p.x, p.y, p.width, p.height);
+    rounded(c, p, r);
+    plutovg_canvas_clip(c);
+  }
 
   // a clip's box: one that clips a single axis (overflow-x or -y alone) reaches past everything on the other
   static litehtml::position clip_box(const litehtml::clipping &clip) {
@@ -944,8 +960,7 @@ class container : public litehtml::document_container {
         plutovg_canvas_get_matrix(c, &now);
         plutovg_canvas_set_matrix(c, &outer->before);
       }
-      rounded(c, clip_box(k), k.radius());
-      plutovg_canvas_clip(c);
+      clip_to(c, clip_box(k), k.radius());
       if (outer) plutovg_canvas_set_matrix(c, &now);
     });
   }
@@ -954,17 +969,12 @@ class container : public litehtml::document_container {
   static void clip_gradient(plutovg_canvas_t *c, const litehtml::background_layer &layer) {
     clip_layer(c, layer);
     if (layer.repeat != litehtml::background_repeat_no_repeat) return;
-    plutovg_canvas_new_path(c);
-    plutovg_canvas_rect(c, layer.origin_box.x, layer.origin_box.y, layer.origin_box.width, layer.origin_box.height);
-    plutovg_canvas_clip(c);
+    clip_rect(c, layer.origin_box.x, layer.origin_box.y, layer.origin_box.width, layer.origin_box.height);
   }
 
   static void clip_layer(plutovg_canvas_t *c, const litehtml::background_layer &layer) {
-    rounded(c, layer.border_box, layer.border_radius);
-    plutovg_canvas_clip(c);
-    plutovg_canvas_new_path(c);
-    plutovg_canvas_rect(c, layer.clip_box.x, layer.clip_box.y, layer.clip_box.width, layer.clip_box.height);
-    plutovg_canvas_clip(c);
+    clip_to(c, layer.border_box, layer.border_radius);
+    clip_rect(c, layer.clip_box.x, layer.clip_box.y, layer.clip_box.width, layer.clip_box.height);
   }
 
   // --- fonts
@@ -1725,9 +1735,7 @@ class container : public litehtml::document_container {
     clip_layer(c, layer);
     if (layer.repeat == litehtml::background_repeat_repeat_x || layer.repeat == litehtml::background_repeat_repeat_y) {
       const bool across = layer.repeat == litehtml::background_repeat_repeat_x;
-      plutovg_canvas_new_path(c);
-      plutovg_canvas_rect(c, across ? k.x : o.x, across ? o.y : k.y, across ? k.width : o.width, across ? o.height : k.height);
-      plutovg_canvas_clip(c);
+      clip_rect(c, across ? k.x : o.x, across ? o.y : k.y, across ? k.width : o.width, across ? o.height : k.height);
     }
     plutovg_matrix_t m;
     plutovg_matrix_init_translate(&m, o.x, o.y);
@@ -1916,8 +1924,7 @@ class container : public litehtml::document_container {
         paint_blurred(c, shape, blur, s.color, PLUTOVG_FILL_RULE_NON_ZERO, [&](plutovg_canvas_t *t) { add_rounded(t, shape.x, shape.y, shape.width, shape.height, corners); });
       }
     } else {
-      rounded(c, box, radius);
-      plutovg_canvas_clip(c);
+      clip_to(c, box, radius);
       // everything outside the box shrunk by the spread (and moved by the offset), as far out as the blur reaches in
       const float reach = blur * 1.5f + std::fabs((float)s.x) + std::fabs((float)s.y) + 2;
       const litehtml::position outer(box.x - reach, box.y - reach, box.width + 2 * reach, box.height + 2 * reach);
@@ -5440,9 +5447,7 @@ bool paint_moved() {
   for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
   page->recording = false;
   plutovg_canvas_save(page->main);
-  plutovg_canvas_new_path(page->main);
-  plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-  plutovg_canvas_clip(page->main);
+  clip_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
   page->reset_opacity();
   page->reset_transforms();
   const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
@@ -5609,9 +5614,7 @@ bool paint_changed() {
   for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
   page->recording = false;
   plutovg_canvas_save(page->main);
-  plutovg_canvas_new_path(page->main);
-  plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-  plutovg_canvas_clip(page->main);
+  clip_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
   page->reset_opacity();
   page->reset_transforms();
   const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
@@ -5668,9 +5671,7 @@ bool paint_part(int id, int part, int x0, int y0, int x1, int y1, std::vector<ui
   unsigned char *data = plutovg_surface_get_data(page->surface);
   for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
   plutovg_canvas_save(page->main);
-  plutovg_canvas_new_path(page->main);
-  plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-  plutovg_canvas_clip(page->main);
+  clip_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
   page->reset_opacity();
   page->reset_transforms();
   const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
@@ -5697,9 +5698,7 @@ void compose_canvas(const canvas_cache &cache, plutovg_surface_t *px) {
   if (cache.draw.drawn && px) {
     const float s = page->scale;
     plutovg_canvas_save(page->main);
-    plutovg_canvas_new_path(page->main);
-    plutovg_canvas_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, (cache.y1 - cache.y0) / s);
-    plutovg_canvas_clip(page->main);
+    clip_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, (cache.y1 - cache.y0) / s);
     page->split_draw = cache.draw;
     page->replay_canvas(px);
     plutovg_canvas_restore(page->main);
@@ -5828,9 +5827,7 @@ bool plan_canvas(canvas_cache &cache, plutovg_surface_t *px) {
   const auto draw = [&](plutovg_surface_t *pixels) {
     for (int y = cache.y0; y < cache.y1; y++) std::memset(data + (size_t)y * stride + (size_t)cache.x0 * 4, 0, (size_t)w * 4);
     plutovg_canvas_save(page->main);
-    plutovg_canvas_new_path(page->main);
-    plutovg_canvas_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, h / s);
-    plutovg_canvas_clip(page->main);
+    clip_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, h / s);
     page->split_draw = cache.draw;
     page->replay_canvas(pixels);
     plutovg_canvas_restore(page->main);
@@ -5950,9 +5947,7 @@ int repaint_canvases(const int *canvases, int count) {
     else {
       for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
       plutovg_canvas_save(page->main);
-      plutovg_canvas_new_path(page->main);
-      plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-      plutovg_canvas_clip(page->main);
+      clip_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
       page->reset_opacity();
       page->reset_transforms();
       const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));

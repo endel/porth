@@ -237,6 +237,8 @@ pub fn build(b: *std.Build) void {
         .files = &.{"plutovg-ft-raster.c"},
         .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
+    // porth's shortcuts into plutovg's canvas state use its private header, included above (plutovg-*.h names, so nothing collides)
+    mod.addCSourceFile(.{ .file = b.path("platform/porth_vg.c"), .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" } });
 
     // WebAssembly: runtime/wasm.js calls wasmz's C API. Its package exports the interpreter's module but not the
     // C API's, so the module graph of its build.zig is repeated here, against the pinned commit.
