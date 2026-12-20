@@ -191,10 +191,14 @@ pub fn build(b: *std.Build) void {
     const platform_flags = std.mem.concat(b.allocator, []const u8, &.{ &.{ "-O2", "-ffunction-sections", "-fdata-sections" }, hidden }) catch @panic("OOM");
     mod.addCSourceFiles(.{
         .root = b.path("platform"),
-        .files = &.{ "porth_gl.c", "porth_glq.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c", "porth_workers.c" },
+        .files = &.{ "porth_gl.c", "porth_gl_stage.c", "porth_glq.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c", "porth_workers.c" },
         .flags = platform_flags,
     });
     if (os == .macos) mod.addCSourceFile(.{ .file = b.path("platform/porth_new.c"), .flags = platform_flags });
+    // images stb_image cannot read (WebP, AVIF), through the system's decoders
+    if (os == .macos or os == .ios) {
+        for ([_][]const u8{ "ImageIO", "CoreGraphics", "CoreFoundation" }) |framework| mod.linkFramework(framework, .{});
+    }
     // the name is which directory the program's saved data goes in
     mod.addCSourceFile(.{
         .file = b.path("platform/porth.c"),

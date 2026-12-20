@@ -25,6 +25,14 @@ void porth_gpu_configure(WGPUDevice device, int format, double usage, int w, int
 void porth_gpu_unconfigure(void);
 /** The texture this frame draws into, acquired on first use and handed to the window by porth_present. */
 WGPUTexture porth_gpu_current_texture(void);
+/** A premultiplied canvas is composited over argb (0xAARRGGBB), the page's background behind it. */
+void porth_gpu_backdrop(int premultiplied, uint32_t argb);
+/** A canvas in a box of the page (fractions of the window): texture, its own, drawn there as the frame is presented,
+ * over the page's background. NULL: the canvas draws into the window's surface. */
+/** A canvas that is not the window's read back into 2d canvas `canvas`, a frame late: the reads landed so far. */
+unsigned porth_gpu_mirror(WGPUDevice device, WGPUTexture texture, int canvas, int w, int h, int format, int opaque);
+void porth_gpu_mirror_drop(int canvas);
+void porth_gpu_compose(WGPUDevice device, int format, WGPUTexture texture, double x, double y, double w, double h, int premultiplied);
 /** Counts presented frames: a texture from porth_gpu_current_texture is gone once this moves. */
 unsigned porth_gpu_frame(void);
 /** Milliseconds porth_gpu_current_texture has spent waiting for the display, in all. */

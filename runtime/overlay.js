@@ -38,15 +38,18 @@ const pageCanvases = new Set();
 const canvasImage = canvas => {
   const context = canvas._context;
   const window = canvas._surface === true;
-  if (!window && (!context || canvas._contextType !== '2d' || !context._id)) return '';
+  // one with nothing to show (no context yet, or another API's) still takes its place, as in a browser
+  // (a WebGPU canvas not the window's is read back into one: runtime/webgpu.js)
+  const drawn = window || (context && (canvas._contextType === '2d' || context._mirror === true) && context._id);
   const id = number(canvas);
-  if (!window) pageCanvases.add(canvas);
+  if (drawn && !window) pageCanvases.add(canvas);
   const style = canvas._style.cssText;
   // its pixel size is its natural size, given as attributes so that a stylesheet's rule sizing it wins, as for a
   // canvas in a browser (an inline size would override the rule)
   let attributes = ` width="${canvas.width}" height="${canvas.height}"`;
   for (const name of canvas.getAttributeNames()) if (name !== 'style' && name !== 'width' && name !== 'height') attributes += ` ${name}="${escapeAttribute(String(canvas.getAttribute(name)))}"`;
-  return `<canvas data-porth="${id}" src="${window ? 'porth-window' : `porth-canvas:${context._id}`}"${attributes}${style ? ` style="${escapeAttribute(style)}"` : ''}></canvas>`;
+  const src = window ? ' src="porth-window"' : drawn ? ` src="porth-canvas:${context._id}"` : '';
+  return `<canvas data-porth="${id}"${src}${attributes}${style ? ` style="${escapeAttribute(style)}"` : ''}></canvas>`;
 };
 
 // a long data: URL (a picture a script made, canvas.toDataURL's) given to porth_html.cpp once and written as
@@ -76,7 +79,10 @@ const write = node => {
     return `<style>${css}</style>`;
   }
   const id = number(node);
-  let out = `<${tag} data-porth="${id}"`;
+  // a tree a script built that HTML's parser would rearrange (a button in a button: the parser closes the first)
+  // is written with the inner tag under another name, which porth_html.cpp makes the element it is
+  const written = reparented(node, tag) ? `porth-alias-${tag}` : tag;
+  let out = `<${written} data-porth="${id}"`;
   // a field's value as it is now (a slider's as where its thumb is), and its focus, for the caret
   const field = tag === 'input';
   for (const name of node.getAttributeNames()) {
@@ -93,7 +99,29 @@ const write = node => {
   if (style !== '') out += ` style="${escapeAttribute(style)}"`;
   out += '>';
   if (voidTags.has(tag)) return out;
-  return `${out}${writeChildren(node)}</${tag}>`;
+  return `${out}${writeChildren(node)}</${written}>`;
+};
+
+// the start tags that close an open <p>, and what bounds the scope each rule looks in
+const closesP = new Set([ 'address', 'article', 'aside', 'blockquote', 'center', 'details', 'dialog', 'dir', 'div', 'dl', 'dd', 'dt',
+  'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'hr', 'li', 'main', 'menu',
+  'nav', 'ol', 'p', 'pre', 'section', 'summary', 'table', 'ul' ]);
+const scopeEnds = new Set([ 'html', 'table', 'td', 'th', 'caption', 'marquee', 'object', 'template', 'svg', 'math' ]);
+const headings = new Set([ 'h1', 'h2', 'h3', 'h4', 'h5', 'h6' ]);
+/** Whether HTML's parser, reading this element's start tag where it is, would close an ancestor or drop the tag. */
+const reparented = (node, tag) => {
+  const parent = node.parentNode;
+  if (parent === null || parent.nodeType !== 1) return false;
+  if (headings.has(tag)) return headings.has(parent.localName);
+  const p = closesP.has(tag), same = tag === 'button' || tag === 'a' || tag === 'form' || tag === 'li';
+  if (!p && !same) return false;
+  for (let x = parent; x !== null && x.nodeType === 1; x = x.parentNode) {
+    const name = x.localName;
+    if (same && name === tag) return true;
+    if (p && name === 'p') return true;
+    if (scopeEnds.has(name) || (p && name === 'button') || (tag === 'li' && (name === 'ul' || name === 'ol' || name === 'menu'))) return false;
+  }
+  return false;
 };
 
 const writeChildren = node => {

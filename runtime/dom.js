@@ -1198,8 +1198,8 @@ export class HTMLCanvasElement extends HTMLElement {
     return context;
   }
   // the window's canvas fills it; others report their buffer size in css pixels
-  _cssWidth() { return this._surface ? globalThis.innerWidth : this.width / devicePixelRatio; }
-  _cssHeight() { return this._surface ? globalThis.innerHeight : this.height / devicePixelRatio; }
+  _cssWidth() { return this._surface ? globalThis.innerWidth : this.width / globalThis.devicePixelRatio; }
+  _cssHeight() { return this._surface ? globalThis.innerHeight : this.height / globalThis.devicePixelRatio; }
   // what a texture upload or drawImage reads: a 2d canvas's drawing, as straight rgba
   get _pixels() { return this._contextType === '2d' ? this._context._readPixels() : null; }
   // a 2d canvas's drawing as a PNG (the type asked for is not looked at): a data: URL an <img> can show, or a Blob
@@ -1388,7 +1388,10 @@ class Document extends DOMNode {
     this.fullscreenElement = null;
     this.fullscreenEnabled = true;
     this._focused = true;
+    // the classic script running, set by a page's markup as it runs each one where it stands
+    this.currentScript = null;
   }
+  get scripts() { return this.getElementsByTagName('script'); }
   hasFocus() { return this._focused; }
   exitFullscreen() {
     setFullscreen(false);
@@ -1442,6 +1445,9 @@ globalThis.outerHeight = initialSize[1];
 // opens a window does not wait for
 let pixelRatio;
 Object.defineProperty(globalThis, 'devicePixelRatio', { get() { return pixelRatio ?? (pixelRatio = screenScale()); }, set(v) { pixelRatio = v; }, configurable: true, enumerable: true });
+// the window's scale changed: set here, not by `globalThis.devicePixelRatio =` elsewhere, which porffor makes a
+// variable of its own that bare reads of devicePixelRatio would see in place of this getter
+export const setPixelRatio = scale => { pixelRatio = scale; };
 globalThis.screen = { width: initialSize[0], height: initialSize[1], availWidth: initialSize[0], availHeight: initialSize[1] };
 // PORTH_URL=http://localhost:2567/?name=x stands in for the address bar: pages read their server and options from it
 const pageUrl = /^([a-z]+:)\/\/([^/:?#]*)(?::(\d+))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(process.env.PORTH_URL ?? '');
@@ -1453,6 +1459,16 @@ globalThis.location = pageUrl ? {
 globalThis.addEventListener = (type, listener, options) => windowTarget.addEventListener(type, listener, options);
 globalThis.removeEventListener = (type, listener) => windowTarget.removeEventListener(type, listener);
 globalThis.dispatchEvent = event => windowTarget.dispatchEvent(event);
+// the page's scripts have all run once the first task does: then DOMContentLoaded and the window's load, as a browser
+// fires them (pages start from `window.onload = init`)
+document.readyState = 'loading';
+setTimeout(() => {
+  document.readyState = 'interactive';
+  document.dispatchEvent(new DOMEvent('DOMContentLoaded', { bubbles: true }));
+  document.readyState = 'complete';
+  document.dispatchEvent(new DOMEvent('readystatechange'));
+  windowTarget.dispatchEvent(new DOMEvent('load'));
+}, 0);
 // the element's own style, nothing inherited or laid out. What cssText declares is read too, with the four-sided
 // shorthands spelled out and env(safe-area-inset-*) resolved: how a page measures the notch
 const sides = [ 'Top', 'Right', 'Bottom', 'Left' ];

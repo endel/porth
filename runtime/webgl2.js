@@ -1,5 +1,5 @@
 // WebGL2RenderingContext on GLES 3.0: the generated 1:1 calls plus everything WebGL shapes differently
-import './native.js';
+import { canvasSize } from './native.js';
 import { stats } from './stats.js';
 import { constants as C, methods as webglMethods } from './webgl2-api.js';
 import { WebGL2Generated } from './webgl2-generated.js';
@@ -137,14 +137,46 @@ const bindingParams = {
   [C.SAMPLER_BINDING]: 'sampler',
 };
 
-// WebGL extensions the page can ask for, kept when the driver has the GLES one
+// WebGL extensions the page can ask for, kept when the driver has every GLES one it needs (`gles`, else GL_<name>):
+// those Chrome offers on ANGLE that are constants and shader text alone
+const range = (prefix, names, first) => Object.fromEntries(names.map((n, i) => [ `${prefix}${n}`, first + i ]));
+const astcSizes = [ '4x4', '5x4', '5x5', '6x5', '6x6', '8x5', '8x6', '8x8', '10x5', '10x6', '10x8', '10x10', '12x10', '12x12' ];
 const extensions = {
   EXT_color_buffer_float: {},
   EXT_color_buffer_half_float: {},
   OES_texture_float_linear: {},
   EXT_float_blend: {},
   EXT_texture_filter_anisotropic: { TEXTURE_MAX_ANISOTROPY_EXT: 0x84FE, MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84FF },
+  KHR_parallel_shader_compile: { COMPLETION_STATUS_KHR: 0x91B1 },
+  EXT_texture_norm16: { R16_EXT: 0x822A, RG16_EXT: 0x822C, RGB16_EXT: 0x8054, RGBA16_EXT: 0x805B, R16_SNORM_EXT: 0x8F98, RG16_SNORM_EXT: 0x8F99, RGB16_SNORM_EXT: 0x8F9A, RGBA16_SNORM_EXT: 0x8F9B },
+  EXT_texture_compression_bptc: { COMPRESSED_RGBA_BPTC_UNORM_EXT: 0x8E8C, COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT: 0x8E8D, COMPRESSED_RGB_BPTC_SIGNED_FLOAT_EXT: 0x8E8E, COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT: 0x8E8F },
+  EXT_texture_compression_rgtc: { COMPRESSED_RED_RGTC1_EXT: 0x8DBB, COMPRESSED_SIGNED_RED_RGTC1_EXT: 0x8DBC, COMPRESSED_RED_GREEN_RGTC2_EXT: 0x8DBD, COMPRESSED_SIGNED_RED_GREEN_RGTC2_EXT: 0x8DBE },
+  WEBGL_compressed_texture_s3tc: { gles: [ 'GL_EXT_texture_compression_dxt1', 'GL_ANGLE_texture_compression_dxt3', 'GL_ANGLE_texture_compression_dxt5' ],
+    COMPRESSED_RGB_S3TC_DXT1_EXT: 0x83F0, COMPRESSED_RGBA_S3TC_DXT1_EXT: 0x83F1, COMPRESSED_RGBA_S3TC_DXT3_EXT: 0x83F2, COMPRESSED_RGBA_S3TC_DXT5_EXT: 0x83F3 },
+  WEBGL_compressed_texture_s3tc_srgb: { gles: [ 'GL_EXT_texture_compression_s3tc_srgb' ],
+    COMPRESSED_SRGB_S3TC_DXT1_EXT: 0x8C4C, COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT: 0x8C4D, COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT: 0x8C4E, COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT: 0x8C4F },
+  WEBGL_compressed_texture_etc: { gles: [ 'GL_OES_compressed_ETC2_RGB8_texture' ],
+    ...range('COMPRESSED_', [ 'R11_EAC', 'SIGNED_R11_EAC', 'RG11_EAC', 'SIGNED_RG11_EAC', 'RGB8_ETC2', 'SRGB8_ETC2', 'RGB8_PUNCHTHROUGH_ALPHA1_ETC2', 'SRGB8_PUNCHTHROUGH_ALPHA1_ETC2', 'RGBA8_ETC2_EAC', 'SRGB8_ALPHA8_ETC2_EAC' ], 0x9270) },
+  WEBGL_compressed_texture_etc1: { gles: [ 'GL_OES_compressed_ETC1_RGB8_texture' ], COMPRESSED_RGB_ETC1_WEBGL: 0x8D64 },
+  WEBGL_compressed_texture_astc: { gles: [ 'GL_KHR_texture_compression_astc_ldr' ], getSupportedProfiles: () => [ 'ldr' ],
+    ...range('COMPRESSED_RGBA_ASTC_', astcSizes.map(x => `${x}_KHR`), 0x93B0), ...range('COMPRESSED_SRGB8_ALPHA8_ASTC_', astcSizes.map(x => `${x}_KHR`), 0x93D0) },
+  WEBGL_clip_cull_distance: { gles: [ 'GL_ANGLE_clip_cull_distance' ], MAX_CLIP_DISTANCES_WEBGL: 0x0D32, MAX_CULL_DISTANCES_WEBGL: 0x82F9,
+    MAX_COMBINED_CLIP_AND_CULL_DISTANCES_WEBGL: 0x82FA, ...range('CLIP_DISTANCE', [ 0, 1, 2, 3, 4, 5, 6, 7 ].map(i => `${i}_WEBGL`), 0x3000) },
+  EXT_depth_clamp: { DEPTH_CLAMP_EXT: 0x864F },
+  EXT_render_snorm: {},
+  EXT_conservative_depth: {},
+  NV_shader_noperspective_interpolation: {},
+  OES_sample_variables: {},
+  OES_shader_multisample_interpolation: { MIN_FRAGMENT_INTERPOLATION_OFFSET_OES: 0x8E5B, MAX_FRAGMENT_INTERPOLATION_OFFSET_OES: 0x8E5C, FRAGMENT_INTERPOLATION_OFFSET_BITS_OES: 0x8E5D },
+  WEBGL_blend_func_extended: { gles: [ 'GL_EXT_blend_func_extended' ], SRC1_COLOR_WEBGL: 0x88F9, SRC1_ALPHA_WEBGL: 0x8589,
+    ONE_MINUS_SRC1_COLOR_WEBGL: 0x88FA, ONE_MINUS_SRC1_ALPHA_WEBGL: 0x88FB, MAX_DUAL_SOURCE_DRAW_BUFFERS_WEBGL: 0x88FC },
+  WEBGL_stencil_texturing: { gles: [ 'GL_ANGLE_stencil_texturing' ], DEPTH_STENCIL_TEXTURE_MODE_WEBGL: 0x90EA, STENCIL_INDEX_WEBGL: 0x1901 },
+  WEBGL_render_shared_exponent: { gles: [ 'GL_QCOM_render_shared_exponent' ] },
+  WEBGL_debug_renderer_info: { gles: [], UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246 },
+  WEBGL_lose_context: { gles: [], loseContext() {}, restoreContext() {} },
 };
+// what the page sees: the constants and functions, without the GLES names
+const extensionObjects = Object.fromEntries(Object.entries(extensions).map(([ name, { gles, ...rest } ]) => [ name, rest ]));
 
 export class WebGL2RenderingContext extends WebGL2Generated {
   constructor(canvas, attributes) {
@@ -158,6 +190,11 @@ export class WebGL2RenderingContext extends WebGL2Generated {
     this._flipY = false;
     this._premultiplyAlpha = false;
     this._unpackAlignment = 4;
+  }
+  // the window's buffer resized as its size is set, as a browser's is: a page that draws once, before its first frame,
+  // draws at that size
+  _resized() {
+    if (this.canvas._surface === true) canvasSize(this.canvas.width, this.canvas.height);
   }
 
   get drawingBufferWidth() { return this.canvas.width; }
@@ -188,11 +225,12 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   getSupportedExtensions() {
     if (!this._extensions) {
       const driver = ` ${this._getString(0x1F03)} `; // GL_EXTENSIONS
-      this._extensions = Object.keys(extensions).filter(x => driver.includes(` GL_${x} `));
+      this._extensions = Object.keys(extensions).filter(x => (extensions[x].gles ?? [ `GL_${x}` ]).every(g => driver.includes(` ${g} `)));
+      if (driver.includes(' GL_KHR_texture_compression_astc_hdr ')) extensionObjects.WEBGL_compressed_texture_astc.getSupportedProfiles = () => [ 'ldr', 'hdr' ];
     }
-    return this._extensions;
+    return [ ...this._extensions ];
   }
-  getExtension(name) { return this.getSupportedExtensions().includes(name) ? extensions[name] : null; }
+  getExtension(name) { return this.getSupportedExtensions().includes(name) ? extensionObjects[name] : null; }
   makeXRCompatible() { return Promise.resolve(); }
 
   // shaders and programs
@@ -238,7 +276,7 @@ export class WebGL2RenderingContext extends WebGL2Generated {
     const h = program._h;
     let out = 0;
     Porffor.c`{ GLint v = 0; glGetProgramiv((GLuint)NUM(h), (GLenum)NUM(pname), &v); out = v; }`;
-    return pname === C.LINK_STATUS || pname === C.VALIDATE_STATUS || pname === C.DELETE_STATUS ? out !== 0 : out;
+    return pname === C.LINK_STATUS || pname === C.VALIDATE_STATUS || pname === C.DELETE_STATUS || pname === 0x91B1 ? out !== 0 : out;
   }
   getProgramInfoLog(program) {
     const h = program._h;
@@ -721,6 +759,8 @@ export class WebGL2RenderingContext extends WebGL2Generated {
     if (pname === C.VERSION) return 'WebGL 2.0 (porth, OpenGL ES 3.0)';
     if (pname === C.SHADING_LANGUAGE_VERSION) return 'WebGL GLSL ES 3.00 (porth)';
     if (pname === C.VENDOR) return 'porth';
+    // WEBGL_debug_renderer_info's unmasked vendor and renderer: the driver's own
+    if (pname === 0x9245 || pname === 0x9246) return this.getSupportedExtensions().includes('WEBGL_debug_renderer_info') ? this._getString(pname === 0x9245 ? C.VENDOR : C.RENDERER) : null;
     if (pname === C.UNPACK_FLIP_Y_WEBGL) return this._flipY;
     if (pname === C.UNPACK_PREMULTIPLY_ALPHA_WEBGL) return this._premultiplyAlpha;
     if (pname === C.UNPACK_COLORSPACE_CONVERSION_WEBGL) return C.BROWSER_DEFAULT_WEBGL;

@@ -255,6 +255,8 @@ extern porth_gl_api porth_gl;
 
 // resolves every entry with the context's loader; returns how many are missing
 int porth_gl_load(void *(*get)(const char *name));
+// texture uploads staged through buffers porth keeps, on ANGLE's Metal backend (porth_gl_stage.c)
+void porth_gl_stage_uploads(void);
 
 #define glActiveTexture porth_gl.ActiveTexture
 #define glAttachShader porth_gl.AttachShader

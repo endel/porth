@@ -1,4 +1,4 @@
-// Written by scripts/gen-gpu-queue.js: do not edit. 46 queued, 27 by hand, 25 waited for.
+// Written by scripts/gen-gpu-queue.js: do not edit. 46 queued, 27 by hand, 28 waited for.
 #ifndef PORTH_GPUQ_STUBS_H
 #define PORTH_GPUQ_STUBS_H
 #include <string.h>
@@ -6,6 +6,8 @@
 #include "porth_gpuq.h"
 
 static inline const char * gq_porth_gpu_adapter_text(int which) { porth_gpuq_drain(); return porth_gpu_adapter_text(which); }
+
+static inline void gq_porth_gpu_backdrop(int premultiplied, uint32_t argb) { porth_gpuq_drain(); porth_gpu_backdrop(premultiplied, argb); }
 
 typedef struct { WGPUDevice device; const double *s; void *proxy; } gq_group_t;
 static void gq_group_run(void *p) { gq_group_t *a = p; porth_gpuq_fill(a->proxy, porth_gpu_bind_group(a->device, a->s)); }
@@ -23,6 +25,8 @@ static inline WGPUBindGroup gq_porth_gpu_bind_group(WGPUDevice device, const dou
 static inline WGPUBindGroupLayout gq_porth_gpu_bind_group_layout(WGPUDevice device, const double * s) { porth_gpuq_drain(); return porth_gpu_bind_group_layout(device, s); }
 
 static inline WGPURenderBundleEncoder gq_porth_gpu_bundle_encoder(WGPUDevice device, const double * s) { porth_gpuq_drain(); return porth_gpu_bundle_encoder(device, s); }
+
+static inline void gq_porth_gpu_compose(WGPUDevice device, int format, WGPUTexture texture, double x, double y, double w, double h, int premultiplied) { porth_gpuq_drain(); porth_gpu_compose(device, format, (WGPUTexture)porth_gpuq_real((void *)texture), x, y, w, h, premultiplied); }
 
 static inline WGPUComputePipeline gq_porth_gpu_compute_pipeline(WGPUDevice device, const double * s) { porth_gpuq_drain(); return porth_gpu_compute_pipeline(device, s); }
 
@@ -60,6 +64,8 @@ static inline void gq_porth_gpu_map(WGPUBuffer buffer, double mode, double offse
   a->buffer = buffer; a->mode = mode; a->offset = offset; a->size = size; a->id = id;
   porth_gpuq_commit();
 }
+
+static inline unsigned gq_porth_gpu_mirror(WGPUDevice device, WGPUTexture texture, int canvas, int w, int h, int format, int opaque) { porth_gpuq_drain(); return porth_gpu_mirror(device, (WGPUTexture)porth_gpuq_real((void *)texture), canvas, w, h, format, opaque); }
 
 static inline int gq_porth_gpu_open(const char * title, double w, double h) { porth_gpuq_drain(); return porth_gpu_open(title, w, h); }
 
@@ -693,9 +699,11 @@ static inline void gq_wgpuTextureViewRelease(WGPUTextureView textureView) {
 }
 
 #define porth_gpu_adapter_text gq_porth_gpu_adapter_text
+#define porth_gpu_backdrop gq_porth_gpu_backdrop
 #define porth_gpu_bind_group gq_porth_gpu_bind_group
 #define porth_gpu_bind_group_layout gq_porth_gpu_bind_group_layout
 #define porth_gpu_bundle_encoder gq_porth_gpu_bundle_encoder
+#define porth_gpu_compose gq_porth_gpu_compose
 #define porth_gpu_compute_pipeline gq_porth_gpu_compute_pipeline
 #define porth_gpu_configure gq_porth_gpu_configure
 #define porth_gpu_copy_image gq_porth_gpu_copy_image
@@ -711,6 +719,7 @@ static inline void gq_wgpuTextureViewRelease(WGPUTextureView textureView) {
 #define porth_gpu_init gq_porth_gpu_init
 #define porth_gpu_limits gq_porth_gpu_limits
 #define porth_gpu_map gq_porth_gpu_map
+#define porth_gpu_mirror gq_porth_gpu_mirror
 #define porth_gpu_open gq_porth_gpu_open
 #define porth_gpu_pipeline_layout gq_porth_gpu_pipeline_layout
 #define porth_gpu_poll gq_porth_gpu_poll
