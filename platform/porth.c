@@ -1392,10 +1392,53 @@ const char *porth_encoded_png_url(void) {
 int porth_image_width(void) { return image_w; }
 int porth_image_height(void) { return image_h; }
 
+#ifdef __APPLE__
+#include <ImageIO/ImageIO.h>
+#include <CoreGraphics/CoreGraphics.h>
+// what stb_image cannot read (WebP, AVIF, HEIC), as the system decodes it: straight-alpha RGBA in sRGB, malloc'd
+static unsigned char *decode_system(const uint8_t *bytes, size_t size, int *w, int *h) {
+  CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, bytes, (CFIndex)size, kCFAllocatorNull);
+  CGImageSourceRef source = data ? CGImageSourceCreateWithData(data, NULL) : NULL;
+  CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+  unsigned char *px = NULL;
+  if (image) {
+    const size_t iw = CGImageGetWidth(image), ih = CGImageGetHeight(image);
+    px = iw > 0 && ih > 0 && iw < 65536 && ih < 65536 ? calloc(iw * ih, 4) : NULL;
+    CGColorSpaceRef srgb = px ? CGColorSpaceCreateWithName(kCGColorSpaceSRGB) : NULL;
+    CGContextRef context = srgb ? CGBitmapContextCreate(px, iw, ih, 8, iw * 4, srgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
+    if (context) {
+      CGContextSetBlendMode(context, kCGBlendModeCopy);
+      CGContextDrawImage(context, CGRectMake(0, 0, (CGFloat)iw, (CGFloat)ih), image);
+      CGContextRelease(context);
+      // CoreGraphics draws premultiplied only
+      for (size_t i = 0; i < iw * ih * 4; i += 4) {
+        const unsigned a = px[i + 3];
+        if (a != 0 && a != 255) for (int c = 0; c < 3; c++) {
+          const unsigned v = (px[i + c] * 255u + a / 2) / a;
+          px[i + c] = (unsigned char)(v > 255 ? 255 : v);
+        }
+      }
+      *w = (int)iw, *h = (int)ih;
+    } else {
+      free(px);
+      px = NULL;
+    }
+    if (srgb) CGColorSpaceRelease(srgb);
+    CGImageRelease(image);
+  }
+  if (source) CFRelease(source);
+  if (data) CFRelease(data);
+  return px;
+}
+#endif
+
 int porth_decode_memory(const uint8_t *bytes, size_t size) {
   stbi_image_free(image_px);
   int channels = 0;
   image_px = stbi_load_from_memory(bytes, (int)size, &image_w, &image_h, &channels, 4);
+#ifdef __APPLE__
+  if (!image_px) image_px = decode_system(bytes, size, &image_w, &image_h);
+#endif
   // an SVG (<img src="logo.svg">): drawn at its own size by nanosvg, in platform/porth_html.cpp
   if (!image_px) {
     unsigned char *rgba = NULL;

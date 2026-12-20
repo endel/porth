@@ -1393,7 +1393,7 @@ const bundleIos = lib => {
   fs.rmSync(app, { recursive: true, force: true });
   fs.mkdirSync(path.join(app, 'Frameworks'), { recursive: true });
   xcrun('--sdk', 'iphoneos', 'clang++', ...arch, path.join(lib, `lib${name}.a`), adaObject, ...htmlObjects,
-    '-F', frameworks, '-framework', 'SDL3', '-framework', 'OpenGLES', '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'QuartzCore',
+    '-F', frameworks, '-framework', 'SDL3', '-framework', 'OpenGLES', '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'QuartzCore', '-framework', 'ImageIO', '-framework', 'CoreGraphics',
     '-Wl,-dead_strip', '-Wl,-rpath,@executable_path/Frameworks', '-Wl,-stack_size,0x1000000', '-o', path.join(app, name));
   fs.cpSync(path.join(frameworks, 'SDL3.framework'), path.join(app, 'Frameworks/SDL3.framework'), { recursive: true });
   for (const extra of [ 'Headers', 'CMake', 'INSTALL.md', 'README.md' ]) fs.rmSync(path.join(app, 'Frameworks/SDL3.framework', extra), { recursive: true, force: true });
