@@ -59,6 +59,9 @@ WGPURenderPipeline porth_gpu_render_pipeline(WGPUDevice device, const double *s)
 WGPUComputePipeline porth_gpu_compute_pipeline(WGPUDevice device, const double *s);
 WGPUTexture porth_gpu_texture(WGPUDevice device, const double *s);
 WGPURenderPassEncoder porth_gpu_render_pass(WGPUCommandEncoder encoder, const double *s);
+/** How many numbers a render pass descriptor is (to copy it), and the frame's texture as a proxy (porth_gpuq.h). */
+size_t porth_gpu_render_pass_length(const double *s);
+WGPUTexture porth_gpu_current_texture_queued(void);
 WGPURenderBundleEncoder porth_gpu_bundle_encoder(WGPUDevice device, const double *s);
 
 /**
