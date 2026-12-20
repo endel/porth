@@ -10,6 +10,11 @@
 #include <litehtml/el_text.h>
 #include <litehtml/el_svg.h>
 #include <litehtml/el_div.h>
+#include <litehtml/el_anchor.h>
+#include <litehtml/el_button.h>
+#include <litehtml/el_form.h>
+#include <litehtml/el_para.h>
+#include <litehtml/el_table.h>
 #include <plutovg.h>
 #include <SDL3/SDL_timer.h>
 #ifdef __APPLE__
@@ -196,6 +201,23 @@ std::string conditions_met(float width) {
   }
   return out;
 }
+
+// an element written as porth-alias-<tag> (runtime/overlay.js: where HTML's parser would close or drop it), named
+// <tag> again as litehtml names it after making it
+const char alias_prefix[] = "porth-alias-";
+template <typename Base>
+struct aliased : Base {
+  using Base::Base;
+  void set_tagName(const char *tag) override {
+    Base::set_tagName(strncmp(tag, alias_prefix, sizeof alias_prefix - 1) == 0 ? tag + sizeof alias_prefix - 1 : tag);
+  }
+};
+
+template <typename Base>
+struct query_tag;
+
+// the class litehtml (or porth) makes for the tag, keeping its name
+litehtml::element::ptr aliased_element(const char *tag, const std::shared_ptr<litehtml::document> &doc);
 
 template <typename Base>
 struct query_tag : Base {
@@ -2053,6 +2075,8 @@ class container : public litehtml::document_container {
 
   // a canvas in the page is an image of its pixels (src="porth-canvas:N") that keeps its tag, so rules for canvas apply
   litehtml::element::ptr create_element(const char *tag, const litehtml::string_map &attributes, const std::shared_ptr<litehtml::document> &doc) override {
+    // runtime/overlay.js's porth-alias-<tag>: an element HTML's parser would have moved out of where the script put it
+    if (tag && strncmp(tag, alias_prefix, sizeof alias_prefix - 1) == 0) return aliased_element(tag + sizeof alias_prefix - 1, doc);
     if (tag && strcmp(tag, "canvas") == 0) return std::make_shared<litehtml::el_image>(doc);
     if (tag && strcmp(tag, "input") == 0) {
       const auto type = attributes.find("type"), at = attributes.find("data-porth-at");
@@ -2091,6 +2115,19 @@ class container : public litehtml::document_container {
     culture = "US";
   }
 };
+
+litehtml::element::ptr aliased_element(const char *tag, const std::shared_ptr<litehtml::document> &doc) {
+  const std::string t = tag;
+  if (t == "button") return std::make_shared<aliased<litehtml::el_button>>(doc);
+  if (t == "a") return std::make_shared<aliased<litehtml::el_anchor>>(doc);
+  if (t == "p") return std::make_shared<aliased<litehtml::el_para>>(doc);
+  if (t == "table") return std::make_shared<aliased<litehtml::el_table>>(doc);
+  if (t == "form") return std::make_shared<aliased<query_tag<litehtml::html_tag>>>(doc);
+  if (t == "div") return std::make_shared<aliased<query_tag<litehtml::el_div>>>(doc);
+  static const char *const plain[] = { "section", "main", "aside", "article", "nav", "header", "footer", "ul", "ol", "li" };
+  for (const char *name : plain) if (t == name) return std::make_shared<aliased<query_tag<litehtml::html_tag>>>(doc);
+  return std::make_shared<aliased<litehtml::html_tag>>(doc);
+}
 
 container *page = nullptr;
 litehtml::document::ptr doc;
@@ -2304,8 +2341,9 @@ size_t block_end(const std::string &text, size_t open) {
   return std::string::npos;
 }
 
-// a block's rules, each selector held to what is under a container that meets the condition
-std::string gate_rules(const std::string &block, const std::string &gate) {
+// a block's rules, each selector held to what is under a container that meets the condition. scoped: under the root
+// of an @scope instead, which a selector names as :scope
+std::string gate_rules(const std::string &block, const std::string &gate, bool scoped = false) {
   std::string out;
   size_t at = 0;
   for (;;) {
@@ -2316,7 +2354,7 @@ std::string gate_rules(const std::string &block, const std::string &gate) {
     at = close + 1;
     if (!prelude.empty() && prelude[0] == '@') {
       const bool rules = prelude.rfind("@media", 0) == 0 || prelude.rfind("@supports", 0) == 0 || prelude.rfind("@layer", 0) == 0;
-      out += prelude + "{" + (rules ? gate_rules(body, gate) : body) + "}";
+      out += prelude + "{" + (rules ? gate_rules(body, gate, scoped) : body) + "}";
       continue;
     }
     int depth = 0;
@@ -2331,6 +2369,14 @@ std::string gate_rules(const std::string &block, const std::string &gate) {
       start = i + 1;
       if (one.empty()) continue;
       if (!selectors.empty()) selectors += ',';
+      if (scoped) {
+        // :scope is the scope's root; any other selector is under it
+        std::string named = one;
+        bool rooted = false;
+        for (size_t k; (k = named.find(":scope")) != std::string::npos; rooted = true) named.replace(k, 6, gate);
+        selectors += rooted ? named : gate + " " + one;
+        continue;
+      }
       // under the root's own part of the selector, where it has one
       size_t root = 0;
       if (one.rfind(":root", 0) == 0 || one.rfind("html", 0) == 0) {
@@ -2384,6 +2430,30 @@ std::string container_queries(const std::string &text) {
     out.append(text, at, found - at);
     const size_t number = container_condition_of(text.substr(found + 10, open - found - 10));
     out += gate_rules(text.substr(open + 1, close - open - 1), std::string("[") + container_attr + "~=\"" + std::to_string(number) + "\"]");
+    at = close + 1;
+  }
+  out.append(text, at, std::string::npos);
+  return out;
+}
+
+// @scope (.root) { … }, which litehtml does not know: its rules held to what is in the root (the limit, `to (…)`, not
+// kept to)
+std::string scope_rules(const std::string &text) {
+  if (text.find("@scope") == std::string::npos) return text;
+  std::string out;
+  size_t at = 0;
+  for (;;) {
+    const size_t found = text.find("@scope", at);
+    const size_t open = found == std::string::npos ? found : text.find('{', found);
+    const size_t close = open == std::string::npos ? open : block_end(text, open);
+    if (close == std::string::npos) break;
+    out.append(text, at, found - at);
+    // the root's selector, in the prelude's first parentheses; with none, the rules apply as written
+    const std::string prelude = text.substr(found + 6, open - found - 6);
+    const size_t p0 = prelude.find('('), p1 = p0 == std::string::npos ? p0 : prelude.find(')', p0);
+    const std::string root = p1 == std::string::npos ? "" : trim(prelude.substr(p0 + 1, p1 - p0 - 1));
+    const std::string body = text.substr(open + 1, close - open - 1);
+    out += root.empty() ? body : gate_rules(body, root, true);
     at = close + 1;
   }
   out.append(text, at, std::string::npos);
@@ -2509,7 +2579,7 @@ std::string rename_properties(const std::string &css) {
 std::string rename_in_page(const std::string &html) {
   bool any = false;
   for (const char *name : renamed) any = any || html.find(name) != std::string::npos;
-  any = any || html.find("@property") != std::string::npos || html.find("@container") != std::string::npos || html.find("-webkit-box") != std::string::npos || html.find("place-") != std::string::npos || html.find("env(") != std::string::npos || html.find("isolation") != std::string::npos || html.find("-slider-") != std::string::npos || html.find("background-clip") != std::string::npos;
+  any = any || html.find("@property") != std::string::npos || html.find("@container") != std::string::npos || html.find("@scope") != std::string::npos || html.find("-webkit-box") != std::string::npos || html.find("place-") != std::string::npos || html.find("env(") != std::string::npos || html.find("isolation") != std::string::npos || html.find("-slider-") != std::string::npos || html.find("background-clip") != std::string::npos;
   if (!any) return html;
   std::string out;
   out.reserve(html.size() + 256);
@@ -2529,7 +2599,7 @@ std::string rename_in_page(const std::string &html) {
       if (close == std::string::npos) break;
     }
     out.append(html, at, open - at);
-    out += rename_properties(text_clips(slider_parts(isolate_contexts(container_queries(registered_properties(old_boxes(resolve_env(html.substr(open, close - open)))))))));
+    out += rename_properties(text_clips(slider_parts(isolate_contexts(scope_rules(container_queries(registered_properties(old_boxes(resolve_env(html.substr(open, close - open))))))))));
     at = close;
   }
   out.append(html, at, std::string::npos);
@@ -2541,7 +2611,7 @@ std::string rename_in_page(const std::string &html) {
 std::string prepare_css(const std::string &text) {
   register_font_faces(text);
   register_keyframes(text);
-  return rename_properties(text_clips(slider_parts(isolate_contexts(container_queries(registered_properties(old_boxes(resolve_env(text))))))));
+  return rename_properties(text_clips(slider_parts(isolate_contexts(scope_rules(container_queries(registered_properties(old_boxes(resolve_env(text)))))))));
 }
 std::string prepare_page(const std::string &html) {
   if (html.find("@font-face") != std::string::npos) register_font_faces(html);
@@ -4549,7 +4619,11 @@ std::string svg_value(const litehtml::element::ptr &el, int k) {
   auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
   if (!tag) return "";
   litehtml::css_token_vector tokens;
-  return tag->get_custom_property(keys[k], tokens) ? trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true))) : "";
+  if (!tag->get_custom_property(keys[k], tokens)) return "";
+  std::string value = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
+  // litehtml writes a comma with a space before it (rgb(0 , 0 , 255)), which nanosvg's colours do not parse
+  for (size_t at; (at = value.find(" ,")) != std::string::npos;) value.erase(at, 1);
+  return value;
 }
 
 std::string hex_color(const litehtml::web_color &c) {

@@ -79,7 +79,10 @@ const write = node => {
     return `<style>${css}</style>`;
   }
   const id = number(node);
-  let out = `<${tag} data-porth="${id}"`;
+  // a tree a script built that HTML's parser would rearrange (a button in a button: the parser closes the first)
+  // is written with the inner tag under another name, which porth_html.cpp makes the element it is
+  const written = reparented(node, tag) ? `porth-alias-${tag}` : tag;
+  let out = `<${written} data-porth="${id}"`;
   // a field's value as it is now (a slider's as where its thumb is), and its focus, for the caret
   const field = tag === 'input';
   for (const name of node.getAttributeNames()) {
@@ -96,7 +99,29 @@ const write = node => {
   if (style !== '') out += ` style="${escapeAttribute(style)}"`;
   out += '>';
   if (voidTags.has(tag)) return out;
-  return `${out}${writeChildren(node)}</${tag}>`;
+  return `${out}${writeChildren(node)}</${written}>`;
+};
+
+// the start tags that close an open <p>, and what bounds the scope each rule looks in
+const closesP = new Set([ 'address', 'article', 'aside', 'blockquote', 'center', 'details', 'dialog', 'dir', 'div', 'dl', 'dd', 'dt',
+  'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'hr', 'li', 'main', 'menu',
+  'nav', 'ol', 'p', 'pre', 'section', 'summary', 'table', 'ul' ]);
+const scopeEnds = new Set([ 'html', 'table', 'td', 'th', 'caption', 'marquee', 'object', 'template', 'svg', 'math' ]);
+const headings = new Set([ 'h1', 'h2', 'h3', 'h4', 'h5', 'h6' ]);
+/** Whether HTML's parser, reading this element's start tag where it is, would close an ancestor or drop the tag. */
+const reparented = (node, tag) => {
+  const parent = node.parentNode;
+  if (parent === null || parent.nodeType !== 1) return false;
+  if (headings.has(tag)) return headings.has(parent.localName);
+  const p = closesP.has(tag), same = tag === 'button' || tag === 'a' || tag === 'form' || tag === 'li';
+  if (!p && !same) return false;
+  for (let x = parent; x !== null && x.nodeType === 1; x = x.parentNode) {
+    const name = x.localName;
+    if (same && name === tag) return true;
+    if (p && name === 'p') return true;
+    if (scopeEnds.has(name) || (p && name === 'button') || (tag === 'li' && (name === 'ul' || name === 'ol' || name === 'menu'))) return false;
+  }
+  return false;
 };
 
 const writeChildren = node => {
