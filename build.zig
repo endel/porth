@@ -117,7 +117,13 @@ pub fn build(b: *std.Build) void {
     // its counts merged with the first's (llvm-profdata merge first.profdata second.profraw) for the final build
     if (pgo_gen) |runtime| {
         c_flags.appendSlice(b.allocator, &.{ if (pgo_use != null) "-fcs-profile-generate" else "-fprofile-generate", "-mllvm", "-enable-name-compression=false" }) catch @panic("OOM");
-        mod.addObjectFile(.{ .cwd_relative = runtime });
+        // "zig": the runtime from platform/profile, compiled here (the other platforms' files are empty off their own)
+        // Without InstrProfilingVersionVar.c: linked as an object, not from an archive, its weak version would win over
+        // the units' own and the profile lose its IR-level flag, which -fprofile-use then misreads
+        if (std.mem.eql(u8, runtime, "zig")) {
+            mod.addIncludePath(b.path("platform/profile"));
+            mod.addCSourceFiles(.{ .root = b.path("platform/profile"), .files = &.{ "InstrProfiling.c", "InstrProfilingBuffer.c", "InstrProfilingFile.c", "InstrProfilingInternal.c", "InstrProfilingMerge.c", "InstrProfilingMergeFile.c", "InstrProfilingNameVar.c", "InstrProfilingPlatformDarwin.c", "InstrProfilingPlatformLinux.c", "InstrProfilingPlatformWindows.c", "InstrProfilingUtil.c", "InstrProfilingValue.c", "InstrProfilingWriter.c", "WindowsMMap.c", "porth_profile_runtime.c" }, .flags = &.{ "-O2", "-fno-sanitize=all", "-DCOMPILER_RT_HAS_ATOMICS=1", "-DCOMPILER_RT_HAS_FCNTL_LCK=1", "-DCOMPILER_RT_HAS_UNAME=1", "-Wno-everything" } });
+        } else mod.addObjectFile(.{ .cwd_relative = runtime });
     }
     if (pgo_use) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-use={s}", .{file}), "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date" }) catch @panic("OOM");
     // With counts LLVM knows which blocks of a function never run: moved out into functions of their own
