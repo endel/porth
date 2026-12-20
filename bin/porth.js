@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { buildSync, transformSync } from 'esbuild';
 import { fetchStylesheet } from './remote-sheets.js';
+import { classicScript } from './classic.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cache = path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache'), 'porth');
@@ -128,9 +129,11 @@ const readPage = file => {
   for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
     const src = attribute(m[1], 'src'), type = attribute(m[1], 'type');
     if (type && !/module|javascript|text\/babel/i.test(type)) continue;
+    // a classic script runs as the parser reaches it, a module (or a deferred script) once the page is parsed
+    const classic = !type || /javascript|ecmascript/i.test(type), deferred = !classic || /\b(defer|async)\b/i.test(m[1]);
     if (src) {
-      if (!/^[a-z]+:/i.test(src) && fs.existsSync(local(src))) scripts.push({ file: local(src) });
-    } else if (m[2].trim() !== '') scripts.push({ inline: m[2] });
+      if (!/^[a-z]+:/i.test(src) && fs.existsSync(local(src))) scripts.push({ file: local(src), classic, deferred });
+    } else if (m[2].trim() !== '') scripts.push({ inline: m[2], classic, deferred: !classic });
   }
   const head = /<head\b[^>]*>([\s\S]*?)<\/head\s*>/i.exec(html)?.[1] ?? '';
   const sheets = [];
@@ -302,9 +305,16 @@ const prepare = () => {
     fs.mkdirSync(work, { recursive: true });
     fs.writeFileSync(prelude, code);
     start = `import ${JSON.stringify(prelude)};\n`;
-    page.scripts.forEach((script, i) => {
+    // the parser's scripts in order, then the deferred ones and the modules
+    const ordered = [ ...page.scripts.filter(x => !x.deferred), ...page.scripts.filter(x => x.deferred) ];
+    ordered.forEach((script, i) => {
       let file = script.file;
-      if (!file) {
+      // a classic script as a module that keeps its globals the window's
+      const classic = script.classic ? classicScript(script.inline ?? fs.readFileSync(file, 'utf8')) : undefined;
+      if (classic !== undefined) {
+        file = path.join(work, `classic-script-${i}.js`);
+        fs.writeFileSync(file, classic);
+      } else if (!file) {
         file = path.join(work, `page-script-${i}.js`);
         fs.writeFileSync(file, script.inline);
       }

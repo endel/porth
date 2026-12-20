@@ -52,7 +52,17 @@ const save = name => {
 // --- a page's markup, as the script that would rebuild it: porth has no html entry yet
 
 const voidTags = new Set([ 'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr' ]);
-const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ' };
+const entities = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: '\u00a0', copy: '©', reg: '®', trade: '™', deg: '°', middot: '·', bull: '•', hellip: '…',
+  ndash: '–', mdash: '—', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', times: '×', divide: '÷', minus: '−', plusmn: '±',
+  sdot: '⋅', part: '∂', infin: '∞', le: '≤', ge: '≥', ne: '≠', asymp: '≈', radic: '√', sum: '∑', prod: '∏', int: '∫', larr: '←', rarr: '→', uarr: '↑',
+  darr: '↓', harr: '↔', micro: 'µ', sup2: '²', sup3: '³', frac12: '½', frac14: '¼', frac34: '¾',
+};
+// the Greek letters: &alpha; … &omega;, &Alpha; … &Omega;
+'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigmaf sigma tau upsilon phi chi psi omega'.split(' ').forEach((x, i) => {
+  entities[x] = String.fromCodePoint(0x3b1 + i);
+  if (x !== 'sigmaf') entities[x[0].toUpperCase() + x.slice(1)] = String.fromCodePoint(0x391 + i);
+});
 const decode = text => text.replace(/&(#x?[0-9a-f]+|\w+);/gi, (all, x) => x[0] === '#' ? String.fromCodePoint(x[1].toLowerCase() === 'x' ? parseInt(x.slice(2), 16) : Number(x.slice(1))) : entities[x] ?? all);
 
 const parseHtml = html => {
@@ -99,7 +109,7 @@ const textOf = node => node.text ?? node.children.map(textOf).join('');
 /** The page's module script, and a script that rebuilds what its markup provides. */
 const readPage = name => {
   const tree = parseHtml(fs.readFileSync(path.join(pages, `${name}.html`), 'utf8'));
-  const body = find(tree, 'body') ?? tree, modules = [], external = [], lines = [];
+  const body = find(tree, 'body') ?? tree, modules = [], external = [], lines = [], imports = {};
   let nextId = 0;
   const build = (node, parent) => {
     if (node.text !== undefined) {
@@ -109,31 +119,58 @@ const readPage = name => {
     if (node.tag === 'script') {
       const type = node.attributes.type ?? '';
       if (node.attributes.src) external.push(node.attributes.src);
-      if (type === 'importmap') return;
+      if (type === 'importmap') {
+        try { Object.assign(imports, JSON.parse(textOf(node)).imports ?? {}); } catch {}
+        return;
+      }
       if (type === 'module' && !node.attributes.src) {
         modules.push(textOf(node));
         return;
       }
-      // classic inline scripts are skipped too; shader and data scripts stay, pages read their text
-      if (type === '' || type === 'text/javascript') return;
+      // a classic inline script runs where it stands, as the parser reaches it: it finds itself as the last of
+      // document.scripts. Top level in page.js, so the page's classic scripts share their declarations
+      if (type === '' || type === 'text/javascript') {
+        if (node.attributes.src || parent === 'document.head') return;
+        const id = `e${nextId++}`;
+        lines.push(`const ${id} = document.createElement("script");`, `${parent}.appendChild(${id});`, `document.currentScript = ${id};`);
+        lines.push(textOf(node), `document.currentScript = null;`);
+        return;
+      }
     }
+    // in the document before its children, as parsed: a script inside sees its ancestors there
     const id = `e${nextId++}`;
     lines.push(`const ${id} = document.createElement(${JSON.stringify(node.tag)});`);
     for (const key in node.attributes) lines.push(`${id}.setAttribute(${JSON.stringify(key)}, ${JSON.stringify(node.attributes[key])});`);
-    for (const child of node.children) build(child, id);
     lines.push(`${parent}.appendChild(${id});`);
+    for (const child of node.children) build(child, id);
   };
   // shader and data scripts kept outside <body> (in <head>, or between the two) are read by id all the same
+  // and the page's styles: <style> in the head and linked sheets (main.css), which size containers the script measures
   const strays = node => {
     if (node === body) return;
     if (node.tag === 'script' && node.attributes.id) build(node, 'document.head');
+    if (node.tag === 'style') build(node, 'document.head');
+    if (node.tag === 'link' && /\bstylesheet\b/i.test(node.attributes.rel ?? '') && node.attributes.href && !/^[a-z]+:/i.test(node.attributes.href)) {
+      const sheet = path.join(pages, node.attributes.href);
+      if (fs.existsSync(sheet)) {
+        const id = `e${nextId++}`;
+        lines.push(`const ${id} = document.createElement("style");`, `${id}.textContent = ${JSON.stringify(fs.readFileSync(sheet, 'utf8'))};`, `document.head.appendChild(${id});`);
+      }
+    }
     for (const child of node.children ?? []) strays(child);
   };
   strays(tree);
   for (const child of body.children) build(child, 'document.body');
   const title = find(tree, 'title');
+  // the page's import map, for its own script: `three` is three.webgpu.js on most WebGPU pages
+  const builds = { 'three.module.js': 'three', 'three.webgpu.js': 'three/webgpu', 'three.tsl.js': 'three/tsl' };
+  let script = modules.join('\n');
+  for (const [ key, value ] of Object.entries(imports)) {
+    const to = builds[path.basename(String(value))];
+    if (!key.endsWith('/') && to && to !== key) script = script.replace(new RegExp(`(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)(["'])${key.replace(/[/.]/g, '\\$&')}\\2`, 'g'), `$1$2${to}$2`);
+  }
   return {
-    script: modules.join('\n'),
+    script,
     page: `// what ${name}.html provides before its module script runs\ndocument.title = ${JSON.stringify(title ? textOf(title).trim() : name)};\n${lines.join('\n')}\n`,
     external,
   };
@@ -247,7 +284,7 @@ const tryExample = async name => {
   fs.writeFileSync(log, `${built.output}\n--- run: exit ${ran.status} signal ${ran.signal}${ran.timedOut ? ' (timed out)' : ''}\n${ran.output}`);
   if (!options.keep) fs.rmSync(exe, { force: true });
 
-  const errors = ran.output.split('\n').filter(x => /Uncaught|Error|error|THREE\.\w+:|not supported|is not a function|undefined/.test(x) && !/^porth: (GET|frame|window|opening|heap)/.test(x) && !/WebGPU is not available, running under WebGL2/.test(x));
+  const errors = ran.output.split('\n').filter(x => /Uncaught|Error|error|THREE\.\w+:|not supported|is not a function|undefined/.test(x) && !/^porth: (GET|frame|window|opening|heap|new Function|worker from code)/.test(x) && !/WebGPU is not available, running under WebGL2/.test(x));
   if (errors.length > 0) result.errors = [ ...new Set(errors.map(x => x.trim().slice(0, 240))) ].slice(0, 8);
   if (fs.existsSync(ppm)) {
     result.frame = convertFrame(ppm, png);

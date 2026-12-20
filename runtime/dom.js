@@ -1388,7 +1388,10 @@ class Document extends DOMNode {
     this.fullscreenElement = null;
     this.fullscreenEnabled = true;
     this._focused = true;
+    // the classic script running, set by a page's markup as it runs each one where it stands
+    this.currentScript = null;
   }
+  get scripts() { return this.getElementsByTagName('script'); }
   hasFocus() { return this._focused; }
   exitFullscreen() {
     setFullscreen(false);
