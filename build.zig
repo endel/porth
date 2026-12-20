@@ -219,9 +219,16 @@ pub fn build(b: *std.Build) void {
     mod.addCSourceFiles(.{
         .root = plutovg.path("source"),
         .files = &.{
-            "plutovg-blend.c",  "plutovg-canvas.c", "plutovg-font.c", "plutovg-ft-math.c",   "plutovg-ft-raster.c", "plutovg-ft-stroker.c",
+            "plutovg-blend.c",  "plutovg-canvas.c", "plutovg-font.c", "plutovg-ft-math.c",   "plutovg-ft-stroker.c",
             "plutovg-matrix.c", "plutovg-paint.c",  "plutovg-path.c", "plutovg-rasterize.c", "plutovg-surface.c",
         },
+        .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+    });
+    // plutovg's rasterizer, kept here for its cell pool (platform/plutovg/plutovg-ft-raster.c)
+    mod.addIncludePath(plutovg.path("source"));
+    mod.addCSourceFiles(.{
+        .root = b.path("platform/plutovg"),
+        .files = &.{"plutovg-ft-raster.c"},
         .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
 
