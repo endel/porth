@@ -14,6 +14,8 @@ import {
 
 Porffor.c`
 #include "porth_gpu.h"
+// Dawn through stubs that queue for its thread when PORTH_GPU_THREAD runs one (scripts/gen-gpu-queue.js)
+#include "porth_gpuq_stubs.h"
 
 #define PG_H(x) ((void *)(uintptr_t)NUM(x))
 #define PG_OUT(x) ((f64)(uintptr_t)(x))

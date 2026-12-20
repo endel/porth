@@ -1,4 +1,5 @@
 #include "porth_gpu.h"
+#include "porth_gpuq.h"
 #include "porth.h"
 #include "porth_window.h"
 #include <math.h>
@@ -31,10 +32,13 @@ static int validating(void) {
 // --- events
 
 typedef struct { double id, status; char *message; } gpu_event;
-static gpu_event *events;
-static int event_count, event_capacity;
+static gpu_event *events, *taken;
+static int event_count, event_capacity, taken_count, taken_capacity;
+// Dawn's callbacks push events on the thread that runs it (porth_gpuq.c); the page's thread takes them as a batch
+static SDL_SpinLock event_lock;
 
 static void push_event(double id, double status, WGPUStringView message) {
+  SDL_LockSpinlock(&event_lock);
   if (event_count == event_capacity) {
     event_capacity = event_capacity ? event_capacity * 2 : 16;
     events = realloc(events, sizeof(*events) * (size_t)event_capacity);
@@ -49,18 +53,36 @@ static void push_event(double id, double status, WGPUStringView message) {
     memcpy(e->message, message.data, n);
     e->message[n] = 0;
   }
+  SDL_UnlockSpinlock(&event_lock);
 }
 
-int porth_gpu_poll(void) {
-  if (instance) wgpuInstanceProcessEvents(instance);
-  return event_count;
+static void process_run(void *unused) {
+  (void)unused;
+  wgpuInstanceProcessEvents(instance);
 }
-double porth_gpu_event_id(int i) { return events[i].id; }
-double porth_gpu_event_status(int i) { return events[i].status; }
-const char *porth_gpu_event_message(int i) { return events[i].message ? events[i].message : ""; }
-void porth_gpu_events_clear(void) {
-  for (int i = 0; i < event_count; i++) free(events[i].message);
+int porth_gpu_poll(void) {
+  // the thread runs the callbacks that are due: what they push is taken at the next poll
+  if (porth_gpuq_on) {
+    porth_gpuq_reserve(0, 0, process_run, NULL);
+    porth_gpuq_commit();
+  } else if (instance) wgpuInstanceProcessEvents(instance);
+  SDL_LockSpinlock(&event_lock);
+  if (taken_count + event_count > taken_capacity) {
+    taken_capacity = (taken_count + event_count) * 2;
+    taken = realloc(taken, sizeof(*taken) * (size_t)taken_capacity);
+  }
+  memcpy(taken + taken_count, events, sizeof(*events) * (size_t)event_count);
+  taken_count += event_count;
   event_count = 0;
+  SDL_UnlockSpinlock(&event_lock);
+  return taken_count;
+}
+double porth_gpu_event_id(int i) { return taken[i].id; }
+double porth_gpu_event_status(int i) { return taken[i].status; }
+const char *porth_gpu_event_message(int i) { return taken[i].message ? taken[i].message : ""; }
+void porth_gpu_events_clear(void) {
+  for (int i = 0; i < taken_count; i++) free(taken[i].message);
+  taken_count = 0;
 }
 
 static void on_map(WGPUMapAsyncStatus status, WGPUStringView message, void *id, void *unused) {
@@ -243,6 +265,7 @@ static void over_release(void) {
 }
 
 static void gpu_overlay(const unsigned char *page, int stride, int w, int h, int x, int y, int dw, int dh) {
+  porth_gpuq_drain();
   over.on = page != NULL;
   if (!page || !config.device) return;
   if (over.device != config.device) {
@@ -336,7 +359,7 @@ static void over_draw(void) {
   wgpuTextureViewRelease(view);
 }
 
-static void gpu_present(void) {
+static void gpu_present_now(void) {
   if (current) {
     over_draw();
     over.drawn = 0;
@@ -350,7 +373,25 @@ static void gpu_present(void) {
   wgpuInstanceProcessEvents(instance);
 }
 
+// the page's thread's count of presents while the thread runs: a frame's texture is new once it moves
+static unsigned queued_frame;
+static void present_run(void *unused) {
+  (void)unused;
+  gpu_present_now();
+}
+static void gpu_present(void) {
+  if (!porth_gpuq_on) {
+    gpu_present_now();
+    return;
+  }
+  porth_gpuq_reserve(0, 0, present_run, NULL);
+  porth_gpuq_commit();
+  queued_frame++;
+  porth_gpuq_pace();
+}
+
 static void gpu_vsync(int on) {
+  porth_gpuq_drain();
   const WGPUPresentMode mode = on ? WGPUPresentMode_Fifo : WGPUPresentMode_Immediate;
   if (config.presentMode == mode) return;
   config.presentMode = mode;
@@ -365,6 +406,7 @@ static void on_dump_map(WGPUMapAsyncStatus status, WGPUStringView message, void 
 
 // the frame being drawn, or the last one shown: copied out through a buffer
 static void gpu_dump(const char *path) {
+  porth_gpuq_drain();
   if (current) over_draw();
   const WGPUTexture source = current ? current : kept;
   const WGPUTextureFormat f = config.format;
@@ -471,6 +513,7 @@ void porth_gpu_configure(WGPUDevice device, int format, double usage, int w, int
     wgpuTextureRelease(current);
     current = NULL;
     frame++;
+    queued_frame++;
   }
   if (format_count > 8) format_count = 8;
   for (int i = 0; i < format_count; i++) view_formats[i] = (WGPUTextureFormat)formats[i];
@@ -494,6 +537,7 @@ void porth_gpu_unconfigure(void) {
     wgpuTextureRelease(current);
     current = NULL;
     frame++;
+    queued_frame++;
   }
   wgpuSurfaceUnconfigure(surface);
   config.device = NULL;
@@ -516,8 +560,28 @@ WGPUTexture porth_gpu_current_texture(void) {
   return current = got.texture;
 }
 
-unsigned porth_gpu_frame(void) { return frame; }
-double porth_gpu_waited(void) { return waited; }
+// while the thread runs: the frame's texture is a proxy the thread fills when it gets to it. A few proxies taken in
+// turn, never given back: the page may hold last frame's after it was presented, as it may Dawn's own
+static void *frame_proxies[4];
+static unsigned frame_proxy_turn, proxy_frame;
+static void *frame_proxy;
+static void acquire_run(void *p) { porth_gpuq_fill(*(void **)p, porth_gpu_current_texture()); }
+WGPUTexture porth_gpu_current_texture_queued(void) {
+  if (!surface || !config.device) return NULL;
+  if (frame_proxy && proxy_frame == queued_frame) return frame_proxy;
+  void **slot = &frame_proxies[frame_proxy_turn++ & 3];
+  if (!*slot) *slot = porth_gpuq_proxy();
+  void **a = porth_gpuq_reserve(sizeof *a, 0, acquire_run, NULL);
+  *a = *slot;
+  porth_gpuq_commit();
+  frame_proxy = *slot;
+  proxy_frame = queued_frame;
+  return frame_proxy;
+}
+
+unsigned porth_gpu_frame(void) { return porth_gpuq_on ? queued_frame : frame; }
+// the thread waits for the display, not the page's thread, whose script time this is taken from
+double porth_gpu_waited(void) { return porth_gpuq_on ? 0 : waited; }
 
 // --- descriptors
 
@@ -552,7 +616,7 @@ static void temp_free(void) {
 #define NUM(s) (*(s)++)
 #define U32(s) ((uint32_t)NUM(s))
 #define U64(s) ((uint64_t)NUM(s))
-#define PTR(s) ((void *)(uintptr_t)NUM(s))
+#define PTR(s) porth_gpuq_real((void *)(uintptr_t)NUM(s))
 // -1 where the page left a count or index out
 #define U32_OR(s, undefined) (*(s) < 0 ? ((s)++, (uint32_t)(undefined)) : U32(s))
 
@@ -771,6 +835,18 @@ WGPUTexture porth_gpu_texture(WGPUDevice device, const double *s) {
 // depth stencil: present, then view, depth load and store ops, depth clear (NaN unset), depth read only, stencil
 //   load and store ops, stencil clear, stencil read only
 // occlusion query set, then timestamps: present, query set, beginning index, end index (-1 none)
+// how many numbers the descriptor below is, to copy it into a queued command
+size_t porth_gpu_render_pass_length(const double *s) {
+  const double *at = s;
+  size_t colors = (size_t)*at++;
+  if (colors > 8) colors = 8;
+  at += 9 * colors;
+  if (*at++ != 0) at += 9;
+  at++;
+  if (*at++ != 0) at += 3;
+  return (size_t)(at - s);
+}
+
 WGPURenderPassEncoder porth_gpu_render_pass(WGPUCommandEncoder encoder, const double *s) {
   WGPURenderPassColorAttachment colors[8];
   WGPURenderPassDescriptor d = { 0 };

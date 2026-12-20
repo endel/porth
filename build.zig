@@ -289,6 +289,10 @@ pub fn build(b: *std.Build) void {
             .file = b.path("platform/porth_gpu.c"),
             .flags = if (release) &.{ "-O2", "-ffunction-sections", "-fdata-sections", "-DPORTH_GPU_FAST" } else &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
         });
+        mod.addCSourceFile(.{
+            .file = b.path("platform/porth_gpuq.c"),
+            .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+        });
         mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ dir, "lib/libwebgpu_dawn.a" }) });
         if (os == .macos) {
             for ([_][]const u8{ "Metal", "QuartzCore", "IOSurface", "IOKit", "Foundation", "Cocoa" }) |framework| mod.linkFramework(framework, .{});
