@@ -1,13 +1,14 @@
 # litehtml fixes to send upstream
 
-porth builds six changed copies of litehtml files (`platform/litehtml/`), holding seven fixes. Each fixes a layout or
-painting bug that is still on litehtml's master (`8cf3cbb41b6e`, 2026-12-07). This folder holds each
-fix as a patch against that commit, a minimal reproduction, and a render test page in the form
-[litehtml-tests](https://github.com/litehtml/litehtml-tests) uses.
+porth pins litehtml at `a044cde4fc7f` (2026-12-09) and builds two changed copies of its files in
+`platform/litehtml/`: `render_grid.cpp` (subgrid rows) and `render_flex.cpp` (column max-height). Six
+other fixes porth used to carry were merged upstream in litehtml#559 and #564 and their copies are gone.
+This folder holds the two unmerged fixes as patches with render test pages, the reproductions, and the
+record of what was sent.
 
 ## The issues
 
-Each row is one pull request. "Upstream" is what master gives for the reproduction in `repro.cpp`;
+"Upstream" is what litehtml `8cf3cbb41b6e` gave for the reproduction in `repro.cpp`;
 "Browser" is Chrome's value for the same markup, and what the patch gives.
 
 | Patch | Bug | Upstream | Browser |
@@ -18,6 +19,7 @@ Each row is one pull request. "Upstream" is what master gives for the reproducti
 | `grid-item-min-height` | An auto-height grid item with a definite `min-height` gives its auto row all its content as the minimum, so a grid of definite height overflows. | 500 in a 180px grid | 180 |
 | `subgrid-row-content` | A row subgrid's items do not size the parent's auto rows; a tall item overflows its row. | row 30 | row 80 |
 | `gradient-stop-positions` | A colour stop placed at `0` after the first (`red 0 50%, blue 0 100%`) is treated as unplaced, and unplaced stops are spread by the sum of their neighbours' offsets instead of the difference. | `0 .5 0 1`; `.2 .53 .87 .8` | `0 .5 .5 1`; `.2 .4 .6 .8` |
+| `flex-column-max-height` | An auto-height column flex container with a `max-height` wraps into a second column without `flex-wrap`, never shrinks its items to the max-height, and grows `flex: 1` items to it when they hold less. Found in lil-gui's panel. | scroller left 100, height 300; grown item 250 | left 0, height 80; item 30 |
 | `atomic-line-strut` | In standards mode a line holding only an inline-block or image lacks the block's strut, so the gap under it is missing. | height 50 | 54 (50 + descent) |
 
 Each patch, applied alone, fixes its own reproduction and none of the others. litehtml's local test
@@ -49,12 +51,15 @@ its padding, in `render_item.cpp`) changed 5 tests, among them `overflow-axes.ht
 
 ## Files
 
-- `patches/<name>.patch`: the change against litehtml `8cf3cbb41b6e`, apply with `patch -p1`.
-- `repro.cpp`: all seven reproductions as headless layout checks, using litehtml's own
+- `patches/subgrid-row-content.patch`: the unmerged change, against litehtml `8cf3cbb41b6e` (it applies
+  to `a044cde4fc7f` too), apply with `patch -p1`.
+- `patches/flex-column-max-height.patch`: against litehtml `a26bfb09` (it applies to `a044cde4fc7f` too).
+- `repro.cpp`: all eight reproductions as headless layout checks, using litehtml's own
   `tests/grid_test_container.h`. Prints PASS/FAIL per value.
-- `render/<name>.htm` and `.htm.cfg`: a render test page per issue for litehtml-tests.
-- `render/<name>.htm.png`: its golden image, rendered in the Docker image with only that issue's patch
-  applied. Each differs from what unpatched master renders.
+- `render/grid-subgrid-row-content.htm`, `render/flex-column-max-height.htm` and their `.htm.cfg`: the
+  render test pages for the unmerged issues, for litehtml-tests.
+- `render/grid-subgrid-row-content.htm.png`: its golden image, rendered in the Docker image with only
+  that patch applied. It differs from what unpatched master renders.
 
 Running the reproductions against a litehtml checkout:
 
@@ -83,14 +88,18 @@ with #3, #498):
 
 ## Sent upstream
 
-Opened 2026-12-07:
+- [litehtml#559](https://github.com/litehtml/litehtml/pull/559), merged 2026-12-08: `flex-column-min-height`,
+  `flex-column-percent-width`, `overflow-flex-used-width`, `grid-item-min-height` and
+  `gradient-stop-positions`, with their render tests in
+  [litehtml-tests#8](https://github.com/litehtml/litehtml-tests/pull/8). Their patches and pages are no
+  longer kept here.
+- [litehtml#564](https://github.com/litehtml/litehtml/pull/564), merged 2026-12-08: `atomic-line-strut`,
+  asked for by the maintainer in [#560](https://github.com/litehtml/litehtml/issues/560). He regenerated
+  the goldens and fixed the atomic box baselines the strut exposed (`a044cde4`).
+- [litehtml#571](https://github.com/litehtml/litehtml/pull/571), opened 2026-12-10: `flex-column-max-height`,
+  with its render test in [litehtml-tests#9](https://github.com/litehtml/litehtml-tests/pull/9). The suite
+  (8482 tests at `1fa49235`) passes with it; no golden changes.
+- `subgrid-row-content` is held back.
 
-- [litehtml#559](https://github.com/litehtml/litehtml/pull/559): the five fixes that change no existing
-  test, one commit each, with their render tests in
-  [litehtml-tests#8](https://github.com/litehtml/litehtml-tests/pull/8).
-- [litehtml#560](https://github.com/litehtml/litehtml/issues/560): the strut, as an issue with Chrome's
-  measurements.
-- `subgrid-row-content` is held back until those are settled.
-
-When a patch is merged and porth's litehtml pin moves past it, delete the matching file in
-`platform/litehtml/` and its lines in `build.zig` and `bin/porth.js`.
+When a patch is merged and porth's pin moves past it, delete its file in `platform/litehtml/` and its
+lines in `build.zig` and `bin/porth.js`.

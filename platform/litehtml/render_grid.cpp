@@ -1,7 +1,6 @@
-// porth: litehtml's src/render_grid.cpp (commit 8cf3cbb41b6e, the version build.zig.zon names), built in its place with
-// two changes, marked below: what a subgrid's rows hold sizes its parent's rows (they were sized by the heights the
-// subgrid's items were stretched to, the rows' own before any was measured: an item taller than the rest overflowed);
-// and an item with a min-height of its own gives a row that as its least, not all it holds.
+// porth: litehtml's src/render_grid.cpp (commit a044cde4fc7f, the version build.zig.zon names), built in its place with
+// one change, marked below: what a subgrid's rows hold sizes its parent's rows (they were sized by the heights the
+// subgrid's items were stretched to, the rows' own before any was measured: an item taller than the rest overflowed).
 // Take the upstream file again when litehtml is updated, and make the change there.
 
 #include "render_grid.h"
@@ -114,13 +113,13 @@ namespace litehtml
                 int     growable = 0;
                 for(int index = first; index < last; ++index)
                 {
-                    auto& track     = tracks[static_cast<size_t>(index)];
-                    current        += track.size;
-                    bool capped = track.definition.min.type == grid_breadth_type::automatic &&
-                                  (track.definition.max.type == grid_breadth_type::length ||
-                                   (max_intrinsic && track.definition.max.type == grid_breadth_type::fit_content)) &&
-                                  (!track.definition.max.length.has_percentage() || definite) &&
-                                  track.size >= breadth_length(track.definition.max, available, definite);
+                    auto& track  = tracks[static_cast<size_t>(index)];
+                    current     += track.size;
+                    bool capped  = track.definition.min.type == grid_breadth_type::automatic &&
+                                   (track.definition.max.type == grid_breadth_type::length ||
+                                    (max_intrinsic && track.definition.max.type == grid_breadth_type::fit_content)) &&
+                                   (!track.definition.max.length.has_percentage() || definite) &&
+                                   track.size >= breadth_length(track.definition.max, available, definite);
                     if(eligible(track.definition) && !capped)
                     {
                         ++growable;
@@ -133,8 +132,8 @@ namespace litehtml
                 auto addition = (contribution - current) / growable;
                 for(int index = first; index < last; ++index)
                 {
-                    auto& track     = tracks[static_cast<size_t>(index)];
-                    auto  type      = track.definition.min.type;
+                    auto& track = tracks[static_cast<size_t>(index)];
+                    auto  type  = track.definition.min.type;
                     if(!eligible(track.definition))
                     {
                         continue;
@@ -538,6 +537,7 @@ namespace litehtml
     {
         m_positioned_columns.reset();
         m_positioned_rows.reset();
+        m_first_baseline.reset();
         std::vector<std::shared_ptr<render_item>> children;
         std::vector<grid_item_placement>          placements;
         for(const auto& child : m_children)
@@ -825,12 +825,10 @@ namespace litehtml
                     return;
                 }
             }
-            const auto contribution = std::max(item->height(), automatic_minimum);
+            const auto  contribution = std::max(item->height(), automatic_minimum);
             const auto& item_css     = item->css();
-            // porth: an item with a min-height of its own (min-height: 0) and no height contributes that as its minimum,
-            // as a scrollable one does its padding and borders: what it holds counts only for the track's most
-            // (upstream gave the track all of it, so a grid of a definite height overflowed where its item should
-            // have been as tall as the grid and scrolled)
+            // An auto-height item with a definite min-height contributes that as its minimum; its content only
+            // counts towards the track's max-content size.
             const auto& min_height  = item_css.get_min_height();
             const bool  own_minimum = !min_height.is_auto_or_none() && !min_height.has_percentage() &&
                                      !min_height.is_intrinsic_sizing() && item_css.get_height().is_auto_or_none() &&
@@ -842,8 +840,8 @@ namespace litehtml
                 add_contribution(rows, first, last, std::min(least, contribution), row_gap, height, definite_height);
                 add_contribution(rows, first, last, contribution, row_gap, height, definite_height, false, false, true);
             } else if(is_scrollable_overflow(item_css.get_overflow_y()) && item_css.get_height().is_auto_or_none() &&
-               item_css.get_min_height().is_auto_or_none() &&
-               !is_one_of(item_css.get_display(), display_table, display_inline_table))
+                      item_css.get_min_height().is_auto_or_none() &&
+                      !is_one_of(item_css.get_display(), display_table, display_inline_table))
             {
                 // The automatic minimum does not include scrollable content, but intrinsic tracks still see it.
                 add_contribution(rows, first, last, item->content_offset_height(), row_gap, height, definite_height);
@@ -881,6 +879,17 @@ namespace litehtml
         auto align = css().get_flex_align_content();
         if(!subgrid_rows)
         {
+            if(stretch_rows && !definite_height)
+            {
+                // An auto height with a definite min-height is sized by its content: the min-height is a
+                // minimum, not the available space for intrinsic track sizing. Scroll containers have a
+                // zero automatic minimum, so their base size can stay below the growth limit and the
+                // content row would collapse when the min-height is used as the available space.
+                for(auto& track : rows)
+                {
+                    track.size = std::max(track.size, track.target);
+                }
+            }
             finish_tracks(rows, stretch_height, row_gap, stretch_rows,
                           is_one_of(align, flex_align_content_normal, flex_align_content_stretch));
         }
@@ -968,7 +977,7 @@ namespace litehtml
             context.height.type = containing_block_context::cbc_value_type_absolute;
             const bool child_subgrid_columns = children[index]->is_subgrid(true);
             const bool child_subgrid_rows    = children[index]->is_subgrid(false);
-            auto       horizontal         = children[index]->css().get_grid_justify_self();
+            auto       horizontal            = children[index]->css().get_grid_justify_self();
             if(horizontal == flex_align_items_auto)
             {
                 horizontal = css().get_grid_justify_items();
@@ -1004,8 +1013,7 @@ namespace litehtml
                 context.size_mode          |= containing_block_context::size_mode_exact_width;
             }
             const bool auto_width = children[index]->css().get_width().is_auto_or_none();
-            const bool is_table =
-                is_one_of(children[index]->css().get_display(), display_table, display_inline_table);
+            const bool is_table = is_one_of(children[index]->css().get_display(), display_table, display_inline_table);
             if(!stretch_width && auto_width && !children[index]->src_el()->is_replaced())
             {
                 auto natural                = std::min(area_width, children[index]->get_intrinsic_max_size().width);
@@ -1018,10 +1026,10 @@ namespace litehtml
                       !children[index]->src_el()->is_replaced())
             {
                 // Tables and buttons shrink to fit an auto width, so stretch them explicitly.
-                context.width.value        = std::max(0_px, area_width - children[index]->content_offset_width() +
+                context.width.value         = std::max(0_px, area_width - children[index]->content_offset_width() +
                                                                  children[index]->box_sizing_width());
-                context.render_width.value = context.width.value;
-                context.size_mode         |= containing_block_context::size_mode_exact_width;
+                context.render_width.value  = context.width.value;
+                context.size_mode          |= containing_block_context::size_mode_exact_width;
             }
             // porth: in a subgrid's rows an item is no shorter than what it holds. Its height is what the parent sizes
             // those rows by, and the rows it is stretched to here are the parent's as they were before that
@@ -1096,6 +1104,32 @@ namespace litehtml
         m_pos.width = width;
         m_pos.height =
             definite_height ? track_extent(rows, 0, static_cast<int>(rows.size()), row_gap) : intrinsic_height;
+
+        // The container baseline is the baseline of the first grid item of the first row.
+        size_t first_baseline_item = children.size();
+        for(size_t index = 0; index < children.size(); ++index)
+        {
+            if(areas[index].row_start - bounds.row_start != 0)
+            {
+                continue;
+            }
+            if(first_baseline_item == children.size() ||
+               areas[index].column_start < areas[first_baseline_item].column_start)
+            {
+                first_baseline_item = index;
+            }
+        }
+        if(first_baseline_item < children.size())
+        {
+            m_first_baseline = content_offset_top() + children[first_baseline_item]->top() +
+                               children[first_baseline_item]->get_first_baseline();
+        }
         return std::max(width, track_extent(columns, 0, static_cast<int>(columns.size()), column_gap));
     }
 } // namespace litehtml
+
+litehtml::pixel_t litehtml::render_item_grid::get_last_baseline()
+{
+    ensure_layout();
+    return m_first_baseline ? *m_first_baseline : height();
+}

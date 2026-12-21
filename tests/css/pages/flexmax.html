@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+/* a column flex container with a max-height and no height: one column whatever it holds (lil-gui's panel), its items
+   shrinking to that max-height when they hold more, and only as tall as its items when they hold less */
+body{margin:0;font:14px sans-serif;background:#222;color:#eee}
+.panel{position:fixed;top:0;max-height:100%;width:200px;display:flex;flex-direction:column;background:#345}
+.head{height:40px;background:#111}
+.rows{overflow-x:hidden;overflow-y:auto}
+.row{height:90px;margin:10px;background:#68a}
+.grow{flex:1;height:30px;background:#a86}
+</style></head><body>
+<div class="panel" id="over" style="left:20px"><div class="head" id="oh"></div><div class="rows" id="or"><div class="row" id="o1"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
+<div class="panel" id="under" style="left:260px"><div class="head" id="uh"></div><div class="rows" id="ur"><div class="row" id="u1"></div><div class="row"></div></div><div class="grow" id="ug"></div></div>
+<div class="panel" id="rigid" style="left:500px"><div class="head" id="rh" style="flex-shrink:0"></div><div class="rows" id="rr"><div class="row" id="r1"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
+</body></html>
