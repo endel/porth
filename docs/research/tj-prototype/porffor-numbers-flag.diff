@@ -1,0 +1,102 @@
+--- /private/tmp/claude-501/s/983276296533/scratchpad/render.js.pre-nums	2026-12-09 15:18:11
++++ compiler/render.js	2026-12-09 15:18:11
+@@ -5858,8 +5858,11 @@
+ #define PORF_ARR_ENT(a) (*(u32*)(MEM + (a) + 4))
+ #define PORF_ARR_CAP(a) (*(i32*)(MEM + (a) + 8))
+ static inline u32 porf_min_u32(u32 a, u32 b) { return a < b ? a : b; }
+-// cached underlying object (props beyond the elements), see __Porffor_object_underlyingPtr
++// cached underlying object (props beyond the elements), see __Porffor_object_underlyingPtr; its low bit (pointers are
++// 8-aligned) marks every entry below the length a number. Typed code sets it after a scan; a store of anything else,
++// a hole, or a length past the entries clears it
+ #define PORF_ARR_UNDERLYING(a) (*(u32*)(MEM + (a) + 12))
++#define PORF_ARR_NOT_NUMS(a) (PORF_ARR_UNDERLYING(a) &= ~1u)
+ 
+ ${st}u32 porf_arr_new(i32 len, i32 cap) {
+   if (cap < len) cap = len;
+@@ -5912,6 +5915,7 @@
+ 
+ // i below the length and the capacity, checked by the caller
+ ${sti}__attribute__((always_inline)) void porf_arr_set_in(u32 a, u32 i, jsval v) {
++  if (v.type != ${TYPES.number}) PORF_ARR_NOT_NUMS(a);
+   const u32 ent = PORF_ARR_ENT(a);
+   *(jsbits*)(MEM + ent + ((u64)i << 3)) = porf_arr_pack(v);
+   if (porf_gc_type_can_reference(v.type)) {
+@@ -5922,6 +5926,7 @@
+ 
+ ${sti}__attribute__((always_inline)) void porf_arr_set(u32 a, u32 i, jsval v) {
+   const i32 len = PORF_ARR_LEN(a);
++  if (v.type != ${TYPES.number} || i > (u32)len) PORF_ARR_NOT_NUMS(a);
+   if (i >= (u32)PORF_ARR_CAP(a)) porf_arr_grow(a, (i32)i + 1);
+   if (i >= (u32)len) PORF_ARR_LEN(a) = (i32)i + 1;
+   const u32 ent = PORF_ARR_ENT(a);
+@@ -5994,11 +5999,13 @@
+ ` : ''}
+ ${st}void porf_arr_delete(u32 a, u32 i) {
+   if (i >= (u32)PORF_ARR_LEN(a) || i >= (u32)PORF_ARR_CAP(a)) return;
++  PORF_ARR_NOT_NUMS(a);
+   *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) = 0;
+ }
+ 
+ ${st}void porf_arr_set_len(u32 a, u32 new_len) {
+   const u32 old_len = (u32)PORF_ARR_LEN(a);
++  if (new_len > old_len) PORF_ARR_NOT_NUMS(a);
+   if (new_len < old_len) {
+     const u32 cap = (u32)PORF_ARR_CAP(a);
+     const u32 clear = old_len < cap ? old_len : cap;
+@@ -6009,6 +6016,7 @@
+ 
+ ${st}jsval porf_arr_push(u32 a, jsval v) {
+   const i32 len = PORF_ARR_LEN(a);
++  if (v.type != ${TYPES.number}) PORF_ARR_NOT_NUMS(a);
+   const u32 ent = porf_arr_grow(a, len + 1);
+   *(jsbits*)(MEM + ent + ((u64)len << 3)) = porf_arr_pack(v);
+   PORF_ARR_LEN(a) = len + 1;
+--- /private/tmp/claude-501/s/983276296533/scratchpad/array.ts.pre-nums	2026-12-09 15:18:11
++++ compiler/builtins/array.ts	2026-12-09 15:18:11
+@@ -910,6 +910,7 @@
+         const entries: i32 = __Porffor_array_ensure(arr, newLen);
+         Porffor.IR.copy(entries + argCount * 8, entries, arrLen * 8);
+         Porffor.IR.copy(entries, __Porffor_array_ensure(items, 0), argCount * 8);
++        Porffor.IR.storeI32(arr, 12, Porffor.IR.loadI32(arr, 12) & -2); // not numbers only
+         Porffor.IR.gcBarrier(arr, Porffor.TYPES.array);
+       }
+ 
+@@ -1081,7 +1082,10 @@
+     }
+ 
+     if (itemCount != dc) Porffor.IR.copy(entries + (s + itemCount) * 8, entries + (s + dc) * 8, tailLen * 8);
+-    if (itemCount > 0) Porffor.IR.copy(entries + s * 8, __Porffor_array_ensure(items, 0), itemCount * 8);
++    if (itemCount > 0) {
++      Porffor.IR.copy(entries + s * 8, __Porffor_array_ensure(items, 0), itemCount * 8);
++      Porffor.IR.storeI32(arr, 12, Porffor.IR.loadI32(arr, 12) & -2); // not numbers only
++    }
+     Porffor.IR.gcBarrier(arr, Porffor.TYPES.array);
+ 
+     __Porffor_array_setLength(arr, newLen);
+--- /private/tmp/claude-501/s/983276296533/scratchpad/_internal_object.ts.pre-nums	2026-12-09 15:18:11
++++ compiler/builtins/_internal_object.ts	2026-12-09 15:18:11
+@@ -878,7 +878,7 @@
+ 
+ export const __Porffor_object_underlyingPtr = (_obj: any): i32 => {
+   // arrays cache their underlying object in header slot 12
+-  if (Porffor.type(_obj) == Porffor.TYPES.array) return Porffor.IR.loadI32(_obj, 12);
++  if (Porffor.type(_obj) == Porffor.TYPES.array) return Porffor.IR.loadI32(_obj, 12) & -8; // low bit: numbers only
+   if (underlyingStore == 0) return 0;
+   if (Porffor.IR.loadI32(underlyingStore, 0) == 0) return 0;
+   // no value of this type was ever given one (a Map has none unless a property was set on one): `map.get(k)` asks
+@@ -2257,6 +2257,7 @@
+       let arr: i32 = Porffor.IR.ptr(_obj);
+       const needed: i32 = index + 1;
+       const entries: i32 = __Porffor_array_ensure(arr, needed);
++      Porffor.IR.storeI32(arr, 12, Porffor.IR.loadI32(arr, 12) & -2); // not numbers only
+       if (needed > Porffor.IR.loadI32(arr, 0)) Porffor.IR.storeI32(arr, 0, needed);
+ 
+       const entry: i32 = entries + index * 8;
+@@ -2522,6 +2523,7 @@
+       let arr: i32 = Porffor.IR.ptr(_obj);
+       const needed: i32 = index + 1;
+       const entries: i32 = __Porffor_array_ensure(arr, needed);
++      Porffor.IR.storeI32(arr, 12, Porffor.IR.loadI32(arr, 12) & -2); // not numbers only
+       if (needed > Porffor.IR.loadI32(arr, 0)) Porffor.IR.storeI32(arr, 0, needed);
+ 
+       const entry: i32 = entries + index * 8;

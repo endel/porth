@@ -1,0 +1,263 @@
+--- vendor/porffor/compiler/render.js	2026-12-09 15:54:35
++++ /private/tmp/claude-501/s/983276296533/scratchpad/porffor-tj/compiler/render.js	2026-12-10 23:13:53
+@@ -156,6 +156,10 @@
+ const jvConstBits = (typeId, payload) =>
+   JV_PATTERN | (BigInt(typeId & 0xFF) << 43n) | BigInt(payload >>> 0);
+ const JV_ZERO_BITS = jvConstBits(TYPES.number, 0);
++// PORF_HOLE_NAN: a hole is a boxed undefined of its own (payload 1), so +0 is stored as its bits: a numbers-only
++// array's entries are plain doubles
++const HOLE_NAN = !!process.env.PORF_HOLE_NAN;
++const JV_HOLE = jvConstBits(TYPES.undefined, 1);
+ 
+ // lz4 block format, chained-hash lazy matching (~lz4hc ratio, ~25% smaller than greedy).
+ // used by --compress-data to shrink the static data image in the binary
+@@ -956,18 +960,18 @@
+           if (fbProfile || fbIn) {
+             const key = fbKey(), t = fbIn?.get(key);
+             // seen only numbers: a number or the boxed zero, else leave
+-            if (t === TYPES.number) return [bound + `__builtin_expect(${b} - 1u < JV_PATTERN - 1u, 1) ? porf_box_num(porf_bits_to_f64(${b})) : (${b} == JV_ZERO_BITS || ${typeArm()}, porf_box_num(0.0)))`, P_POSTFIX];
++            if (t === TYPES.number) return [bound + (HOLE_NAN ? `(__builtin_expect(${b} < JV_PATTERN, 1) || ${typeArm()}), porf_box_num(porf_bits_to_f64(${b})))` : `__builtin_expect(${HOLE_NAN ? `${b} < JV_PATTERN` : `${b} - 1u < JV_PATTERN - 1u`}, 1) ? porf_box_num(porf_bits_to_f64(${b})) : (${b} == JV_ZERO_BITS || ${typeArm()}, porf_box_num(0.0)))`), P_POSTFIX];
+             // seen only one boxed type: its tag, else leave
+             if (t != null && t >= 0 && t !== TYPES.bigint) return [bound + `((${b} & (JV_PATTERN | (0xFFull << 43))) == (JV_PATTERN | ((u64)${t} << 43)) || ${typeArm()}, porf_box((f64)(u32)${b}, ${t})))`, P_POSTFIX];
+             if (fbProfile) return [`porf_fb_note_jv(({ static u16 s_; &s_; }), "${key}", ${bound}`
+-              + `__builtin_expect(${b} - 1u < JV_PATTERN - 1u, 1) ? porf_box_num(porf_bits_to_f64(${b})) `
+-              + `: ((${b} == 0 || (${b} & (1ull << 42))) && ${deoptArm()}, (jsval){(f64)(u32)${b}, (i32)((${b} >> 43) & 0xFF)})))`, P_POSTFIX];
++              + `__builtin_expect(${HOLE_NAN ? `${b} < JV_PATTERN` : `${b} - 1u < JV_PATTERN - 1u`}, 1) ? porf_box_num(porf_bits_to_f64(${b})) `
++              + `: ((${b} == JV_HOLE_BITS || (${b} & (1ull << 42))) && ${deoptArm()}, (jsval){(f64)(u32)${b}, (i32)((${b} >> 43) & 0xFF)})))`, P_POSTFIX];
+           }
+           // a number (neither a hole, 0, nor a boxed value) in one compare; the rest only on the boxed path
+           // the length may pass the capacity (a longer length set): the bound is the smaller, one compare a read
+           return [`(__builtin_expect((u32)(${i}) < porf_min_u32((u32)PORF_ARR_LEN(${a}), (u32)PORF_ARR_CAP(${a})) && !porf_spec_stress(), 1) || ${deoptArm()}, `
+-            + `__builtin_expect(${b} - 1u < JV_PATTERN - 1u, 1) ? porf_box_num(porf_bits_to_f64(${b})) `
+-            + `: ((${b} == 0 || (${b} & (1ull << 42))) && ${deoptArm()}, (jsval){(f64)(u32)${b}, (i32)((${b} >> 43) & 0xFF)}))`, P_POSTFIX];
++            + `__builtin_expect(${HOLE_NAN ? `${b} < JV_PATTERN` : `${b} - 1u < JV_PATTERN - 1u`}, 1) ? porf_box_num(porf_bits_to_f64(${b})) `
++            + `: ((${b} == JV_HOLE_BITS || (${b} & (1ull << 42))) && ${deoptArm()}, (jsval){(f64)(u32)${b}, (i32)((${b} >> 43) & 0xFF)}))`, P_POSTFIX];
+         }
+         return [`porf_arr_get(${rx(node[N_A], P_COMMA)}, ${rx(node[N_B], P_COMMA)})`, P_POSTFIX];
+       }
+@@ -1914,16 +1918,20 @@
+   const tjFns = new Set((process.env.PORF_TJ_FNS ?? '').split(',').filter(Boolean));
+   // a function's name as porffor has it (`name#module` in a module), or its bare name where that is unique
+   const tjBase = f => String(f.name).split('#')[0];
+-  const tjWanted = f => tjFns.has(String(f.name)) || (tjFns.has(tjBase(f)) && !String(f.name).includes('#'));
++  // a method by its name and where it starts (`addHit@31594`): methods share names, and `this` is its first argument
++  const tjMethod = f => f.start != null && tjFns.has(`${tjBase(f)}@${f.start}`);
++  const tjWanted = f => tjMethod(f) || tjFns.has(String(f.name)) || (tjFns.has(tjBase(f)) && !String(f.name).includes('#'));
+   const tjIncluded = new Set();
+   const tjEntry = f => {
+     if (!process.env.PORF_TJ || !tjWanted(f)) return;
+     // #newtarget and #this are porffor's, not the source's
+-    const args = f.params.filter(p => !String(p.name).startsWith('#')).map(p => p.type === T.jsval ? sanitize(p.name) : p.type === T.f64 ? `porf_box_num(${sanitize(p.name)})` : null);
++    const m = tjMethod(f);
++    if (m && !f.params.some(p => p.name === '#this')) return;
++    const args = f.params.filter(p => (m && p.name === '#this') || !String(p.name).startsWith('#')).map(p => p.type === T.jsval ? sanitize(p.name) : p.type === T.f64 ? `porf_box_num(${sanitize(p.name)})` : null);
+     if (args.includes(null)) return;
+     const back = f.retType === T.none ? 'return;' : f.retType === T.jsval ? 'return tj_r_;' : f.retType === T.f64 ? 'return tj_r_.val;' : null;
+     if (back == null) return;
+-    emit(`  { jsval tj_r_; if (tj_${tjBase(f).replace(/\W/g, '_')}(${args.join(', ')}${args.length ? ', ' : ''}&tj_r_)) { ${back} } }\n`);
++    emit(`  { jsval tj_r_; if (tj_${(m ? `${tjBase(f)}@${f.start}` : tjBase(f)).replace(/\W/g, '_')}(${args.join(', ')}${args.length ? ', ' : ''}&tj_r_)) { ${back} } }\n`);
+   };
+   const tjInclude = f => {
+     if (!process.env.PORF_TJ || !tjWanted(f) || tjIncluded.has(cur)) return;
+@@ -2014,14 +2022,14 @@
+           const it = items[j];
+           const dst = off + 16 + j * 8;
+           if (it.num !== undefined) {
+-            if (it.num === 0 && 1 / it.num === Infinity) writeU64(dst, JV_ZERO_BITS);
++            if (it.num === 0 && 1 / it.num === Infinity && !HOLE_NAN) writeU64(dst, JV_ZERO_BITS);
+               else writeBytes(dst, ieee754_binary64(it.num));
+           } else if (it.str !== undefined) {
+             writeU64(dst, jvConstBits(it.jvType ?? TYPES.bytestring, dataOffsets[it.str]));
+           } else if (it.arr !== undefined) {
+             writeU64(dst, jvConstBits(TYPES.array, dataOffsets[it.arr]));
+           } else if (it.hole) {
+-            writeU64(dst, 0n);
++            writeU64(dst, HOLE_NAN ? JV_HOLE : 0n);
+           } else {
+             writeU64(dst, jvConstBits(it.jvType, it.payload));
+           }
+@@ -2171,7 +2179,7 @@
+       // (an i32 global holding a block of the heap is a root only when named here: DataView's reinterpret scratch was
+       // not, so the first full collection freed it, another object took its slot, and each float conversion wrote 8
+       // bytes over that object: in birds a WebTransport prototype's method, scanned later as a function with garbage)
+-      else if (g.type === T.ptr || (g.type === T.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|icMega|keyIcMega|icBound|icAbsent|newRecent|__Porffor_regex_cache|__Porffor_dataview_reinterpretTemp)$/.test(g.name))) {
++      else if (g.type === T.ptr || (g.type === T.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|shapeKinds|shapeObjs|icMega|keyIcMega|icBound|icAbsent|newRecent|__Porffor_regex_cache|__Porffor_dataview_reinterpretTemp)$/.test(g.name))) {
+         if (/underlyingStore$/.test(g.name)) {
+           const buckets = sanitize(g.name.replace(/underlyingStore$/, 'underlyingBuckets'));
+           const bucketsCap = sanitize(g.name.replace(/underlyingStore$/, 'underlyingBucketsCap'));
+@@ -2446,7 +2454,7 @@
+ 	  if (cap < 4) cap = 4;
+ 	  const u32 a = porf_alloc(16 + ((u32)cap << 3), type);
+ 	  PORF_ARR_LEN(a) = len; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = cap; PORF_ARR_UNDERLYING(a) = 0;
+-	  memset(MEM + PORF_ARR_ENT(a), 0, (size_t)cap << 3);
++	  PORF_HOLE_FILL(MEM + PORF_ARR_ENT(a), (size_t)cap);
+ 	  return a;
+ 	}
+ 
+@@ -2620,9 +2628,9 @@
+   const i32 argc = PORF_ARR_LEN(a);
+   jsbits* argv = (jsbits*)(MEM + PORF_ARR_ENT(a));
+   for (i32 i = 0; i < argc; i++) {
+-    if (argv[i] == 0) {
++    if (argv[i] == JV_HOLE_BITS) {
+       jsbits* dense = argc > 0 ? (jsbits*)malloc((size_t)argc * sizeof(jsbits)) : NULL;
+-      for (i32 j = 0; j < argc; j++) dense[j] = argv[j] == 0 ? JV_UNDEFINED_BITS : argv[j];
++      for (i32 j = 0; j < argc; j++) dense[j] = argv[j] == JV_HOLE_BITS ? JV_UNDEFINED_BITS : argv[j];
+       const jsval out = porf_call_dynamic(fn, thisv, newtv, argc, dense);
+       free(dense);
+       return out;
+@@ -2646,7 +2654,7 @@
+   // PORF_TJ_NAMES=<file>: what a typed tier's C needs to name porffor's: globals and functions as written in C
+   if (process.env.PORF_TJ_NAMES) {
+     const out = { globals: globals.map(g => ({ name: g.name, c: sanitize(g.name), type: CT[g.type] })),
+-      funcs: funcs.filter(f => f && !f.internal).map(f => ({ name: f.name, unit: unitOf(f), sym: fnSym(f), params: f.params.map(p => CT[p.type]), pnames: f.params.map(p => p.name), ret: CT[f.retType] })) };
++      funcs: funcs.filter(f => f && !f.internal).map(f => ({ name: f.name, unit: unitOf(f), sym: fnSym(f), params: f.params.map(p => CT[p.type]), pnames: f.params.map(p => p.name), ret: CT[f.retType], start: f.start })) };
+     globalThis.process.getBuiltinModule('node:fs').writeFileSync(process.env.PORF_TJ_NAMES, JSON.stringify(out));
+   }
+   const unitText = (u, parts) => {
+@@ -3070,7 +3078,9 @@
+   (void)madvise(got, PORF_ARENA_RESERVE, MADV_NOHUGEPAGE);
+ #endif
+   porf_heap_base = (porf_static_end + PORF_GC_SPAGE_MASK) & ~PORF_GC_SPAGE_MASK;
+-  porf_heap_top = porf_heap_base;
++${process.env.PORF_HEAP_HIGH ? `  // the heap from 2^30: below 2^31 a heap address as a double has one exponent, so its bits decode in one shift
++  if (PORF_ARENA_RESERVE > 0x80000000ull && porf_heap_base < 0x40000000u) porf_heap_base = 0x40000000u;
++` : ''}  porf_heap_top = porf_heap_base;
+   porf_gc_alias_init();
+   porf_heap_committed = PORF_CAN_DECOMMIT ? 0ull : (u64)PORF_ARENA_RESERVE;
+   porf_commit(porf_heap_base + 65536u);
+@@ -3132,7 +3142,7 @@
+ }
+ 
+ static inline void porf_gc_set_kind(i32 body, u32 kind) {
+-  if (porf_heap_base == 0 || body <= 0) return;
++  if (porf_heap_base == 0 || body == 0) return;
+   const u32 pg = (u32)body >> PORF_GC_SPAGE_SHIFT;
+   const u8 k = porf_gc_page_kind[pg];
+   if (k == PORF_GC_PK_SMALL) {
+@@ -3609,7 +3619,7 @@
+ }
+ 
+ static int porf_gc_mark_body(i32 body) {
+-  if (body <= 0) return 0;
++  if (body == 0) return 0;
+   const u32 g = porf_gc_gran(body);
+   if (porf_gc_bit(PORF_GC_B_ALLOC, g) == 0u) return 0;
+   if (porf_gc_minor_mode) {
+@@ -3622,7 +3632,7 @@
+ }
+ 
+ static void porf_gc_mark_raw(i32 body) {
+-  if (body <= 0) return;
++  if (body == 0) return;
+   const u32 g = porf_gc_gran(body);
+   if (porf_gc_bit(PORF_GC_B_ALLOC, g) == 0u) return;
+   if (porf_gc_minor_mode && porf_gc_bit(PORF_GC_B_YOUNG, g) == 0u) return;
+@@ -5378,7 +5388,9 @@
+ #define JV_TYPE_MASK 0x07F8000000000000ull
+ #define JV_UNDEFINED_BITS (JV_PATTERN | ((u64)${TYPES.undefined} << 43))
+ #define JV_UNDEFINED ((jsval){0.0, ${TYPES.undefined}})
+-#define JV_ZERO_BITS (JV_PATTERN | ((u64)${TYPES.number} << 43))
++#define JV_ZERO_BITS (JV_PATTERN | ((u64)${TYPES.number} << 43))${process.env.PORF_HEAP_HIGH ? '\n#define PORF_HEAP_HIGH 1' : ''}
++#define JV_HOLE_BITS ${HOLE_NAN ? `(JV_PATTERN | ((u64)${TYPES.undefined} << 43) | 1ull)` : '0ull'}
++#define PORF_HOLE_FILL(p, n) do { ${HOLE_NAN ? 'jsbits *_hp = (jsbits*)(p); for (size_t _hi = 0, _hn = (n); _hi < _hn; _hi++) _hp[_hi] = JV_HOLE_BITS;' : 'memset((p), 0, (size_t)(n) << 3);'} } while (0)${HOLE_NAN ? '\n#define PORF_HOLE_NAN 1' : ''}
+ 
+ #define PORF_PROMISE_RESULT 0
+ #define PORF_PROMISE_FULFILL_HEAD 8
+@@ -5430,7 +5442,7 @@
+ }
+ ${sti}jsbits porf_arr_pack(jsval v) {
+   const jsbits b = porf_pack(v);
+-  return b == 0 ? JV_ZERO_BITS : b;
++${HOLE_NAN ? `  return v.type == ${TYPES.undefined} ? JV_UNDEFINED_BITS : b;` : '  return b == 0 ? JV_ZERO_BITS : b;'}
+ }
+ ${st}PORF_NOINLINE jsval porf_unpack_bigint(jsbits b) {
+   return (jsval){(f64)(u32)b + 2251799813685248.0, ${TYPES.bigint}};
+@@ -5858,28 +5870,31 @@
+ #define PORF_ARR_ENT(a) (*(u32*)(MEM + (a) + 4))
+ #define PORF_ARR_CAP(a) (*(i32*)(MEM + (a) + 8))
+ static inline u32 porf_min_u32(u32 a, u32 b) { return a < b ? a : b; }
+-// cached underlying object (props beyond the elements), see __Porffor_object_underlyingPtr
++// cached underlying object (props beyond the elements), see __Porffor_object_underlyingPtr; its low bit (pointers are
++// 8-aligned) marks every entry below the length a number. Typed code sets it after a scan; a store of anything else,
++// a hole, or a length past the entries clears it
+ #define PORF_ARR_UNDERLYING(a) (*(u32*)(MEM + (a) + 12))
++#define PORF_ARR_NOT_NUMS(a) (PORF_ARR_UNDERLYING(a) &= ~1u)
+ 
+ ${st}u32 porf_arr_new(i32 len, i32 cap) {
+   if (cap < len) cap = len;
+   if (cap < 4) cap = 4;
+   const u32 a = porf_alloc(16 + ((u32)cap << 3), ${TYPES.array});
+   PORF_ARR_LEN(a) = len; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = cap; PORF_ARR_UNDERLYING(a) = 0;
+-  memset(MEM + PORF_ARR_ENT(a), 0, (size_t)cap << 3);
++  PORF_HOLE_FILL(MEM + PORF_ARR_ENT(a), (size_t)cap);
+   return a;
+ }
+ 
+ // length can exceed capacity (a.length = n doesn't grow): slots past cap are holes
+ ${sti}int porf_arr_has_own(u32 a, u32 i) {
+   if (i >= (u32)PORF_ARR_LEN(a) || i >= (u32)PORF_ARR_CAP(a)) return 0;
+-  return *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) != 0;
++  return *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) != JV_HOLE_BITS;
+ }
+ 
+ ${sti}__attribute__((always_inline)) jsval porf_arr_get(u32 a, u32 i) {
+   if (i >= (u32)PORF_ARR_LEN(a) || i >= (u32)PORF_ARR_CAP(a)) return JV_UNDEFINED;
+   const jsbits b = *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3));
+-  if (b == 0) return JV_UNDEFINED;
++  if (b == JV_HOLE_BITS) return JV_UNDEFINED;
+   return porf_unpack(b);
+ }
+ 
+@@ -5903,7 +5918,7 @@
+   while (cap < need) cap += cap >> 1 > 4 ? cap >> 1 : 4;
+   const u32 ent = porf_alloc((u32)cap << 3, 0);
+   memcpy(MEM + ent, MEM + PORF_ARR_ENT(a), (size_t)copy << 3);
+-  memset(MEM + ent + ((u64)copy << 3), 0, ((size_t)cap - (size_t)copy) << 3);
++  PORF_HOLE_FILL(MEM + ent + ((u64)copy << 3), (size_t)cap - (size_t)copy);
+   porf_gc_entries_moved(PORF_ARR_ENT(a) != a + 16u ? PORF_ARR_ENT(a) : 0u, ent);
+   PORF_ARR_ENT(a) = ent; PORF_ARR_CAP(a) = cap;
+   porf_gc_barrier(a, ${TYPES.array});
+@@ -5912,6 +5927,7 @@
+ 
+ // i below the length and the capacity, checked by the caller
+ ${sti}__attribute__((always_inline)) void porf_arr_set_in(u32 a, u32 i, jsval v) {
++  if (v.type != ${TYPES.number}) PORF_ARR_NOT_NUMS(a);
+   const u32 ent = PORF_ARR_ENT(a);
+   *(jsbits*)(MEM + ent + ((u64)i << 3)) = porf_arr_pack(v);
+   if (porf_gc_type_can_reference(v.type)) {
+@@ -5922,6 +5938,7 @@
+ 
+ ${sti}__attribute__((always_inline)) void porf_arr_set(u32 a, u32 i, jsval v) {
+   const i32 len = PORF_ARR_LEN(a);
++  if (v.type != ${TYPES.number} || i > (u32)len) PORF_ARR_NOT_NUMS(a);
+   if (i >= (u32)PORF_ARR_CAP(a)) porf_arr_grow(a, (i32)i + 1);
+   if (i >= (u32)len) PORF_ARR_LEN(a) = (i32)i + 1;
+   const u32 ent = PORF_ARR_ENT(a);
+@@ -5994,21 +6011,24 @@
+ ` : ''}
+ ${st}void porf_arr_delete(u32 a, u32 i) {
+   if (i >= (u32)PORF_ARR_LEN(a) || i >= (u32)PORF_ARR_CAP(a)) return;
+-  *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) = 0;
++  PORF_ARR_NOT_NUMS(a);
++  *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) = JV_HOLE_BITS;
+ }
+ 
+ ${st}void porf_arr_set_len(u32 a, u32 new_len) {
+   const u32 old_len = (u32)PORF_ARR_LEN(a);
++  if (new_len > old_len) PORF_ARR_NOT_NUMS(a);
+   if (new_len < old_len) {
+     const u32 cap = (u32)PORF_ARR_CAP(a);
+     const u32 clear = old_len < cap ? old_len : cap;
+-    if (new_len < clear) memset(MEM + PORF_ARR_ENT(a) + ((u64)new_len << 3), 0, ((size_t)clear - new_len) << 3);
++    if (new_len < clear) PORF_HOLE_FILL(MEM + PORF_ARR_ENT(a) + ((u64)new_len << 3), (size_t)clear - new_len);
+   }
+   PORF_ARR_LEN(a) = (i32)new_len;
+ }
+ 
+ ${st}jsval porf_arr_push(u32 a, jsval v) {
+   const i32 len = PORF_ARR_LEN(a);
++  if (v.type != ${TYPES.number}) PORF_ARR_NOT_NUMS(a);
+   const u32 ent = porf_arr_grow(a, len + 1);
+   *(jsbits*)(MEM + ent + ((u64)len << 3)) = porf_arr_pack(v);
+   PORF_ARR_LEN(a) = len + 1;
