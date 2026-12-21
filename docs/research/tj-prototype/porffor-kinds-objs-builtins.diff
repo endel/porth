@@ -1,0 +1,222 @@
+--- /Users/endel/Projects/porth/vendor/porffor/compiler/builtins/_internal_object.ts	2026-12-09 15:54:35
++++ porffor-tj/compiler/builtins/_internal_object.ts	2026-12-10 09:59:22
+@@ -297,6 +297,120 @@
+ //  hash (i32, 4), key (u32, 4), flags (u8, 1), key type (u8, 1)
+ let shapeTable: i32 = 0;
+ let shapeCount: i32 = 0;
++
++// field kinds: per shape two u64s of the slots (to 63) that have held anything but a number, and anything but an
++// array, in an object of that shape: a shape with a slot's bit clear answers for every object of it
++let shapeKinds: i32 = 0;
++let shapeKindsCap: i32 = 0;
++
++export const __Porffor_object_kindsAt = (shape: i32): i32 => {
++  if (shape >= shapeKindsCap) {
++    let cap: i32 = shapeKindsCap * 2;
++    if (cap < 1024) cap = 1024;
++    while (cap <= shape) cap *= 2;
++    const next: i32 = Porffor.malloc(cap * 16);
++    Porffor.IR.fill(next, 0, cap * 16);
++    if (shapeKindsCap > 0) Porffor.IR.copy(next, shapeKinds, shapeKindsCap * 16);
++    shapeKinds = next;
++    shapeKindsCap = cap;
++  }
++  return shapeKinds + shape * 16;
++};
++
++export const __Porffor_object_kindsOr = (shape: i32, at: i32, lo: i32, hi: i32): void => {
++  if (shape < 4) return;
++  if (Porffor.fastAnd(lo == 0, hi == 0)) return;
++  const p: i32 = __Porffor_object_kindsAt(shape) + at;
++  const olo: i32 = Porffor.IR.loadI32(p, 0), ohi: i32 = Porffor.IR.loadI32(p, 4);
++  if (Porffor.fastAnd((olo | lo) == olo, (ohi | hi) == ohi)) return;
++  Porffor.IR.storeI32(p, 0, olo | lo);
++  Porffor.IR.storeI32(p, 4, ohi | hi);
++};
++
++export const __Porffor_object_kindsMark = (shape: i32, i: i32, type: i32): void => {
++  if (i >= 63) return;
++  let lo: i32 = 0, hi: i32 = 0;
++  if (i < 32) lo = 1 << i;
++    else hi = 1 << (i - 32);
++  if (type != Porffor.TYPES.number) __Porffor_object_kindsOr(shape, 0, lo, hi);
++  if (type != Porffor.TYPES.array) __Porffor_object_kindsOr(shape, 8, lo, hi);
++};
++
++// a shape taken from another keeps every slot the other's objects brought
++export const __Porffor_object_kindsInherit = (from: i32, to: i32): void => {
++  if (Porffor.fastOr(from < 4, from >= shapeKindsCap)) return;
++  const p: i32 = shapeKinds + from * 16;
++  __Porffor_object_kindsOr(to, 0, Porffor.IR.loadI32(p, 0), Porffor.IR.loadI32(p, 4));
++  __Porffor_object_kindsOr(to, 8, Porffor.IR.loadI32(p, 8), Porffor.IR.loadI32(p, 12));
++};
++
++// field shapes: per shape, for each slot to 62, the shape of the objects stored there (u16: 0 none yet, 0xffff more
++// than one), and at slot 63 whether an object of the shape ever left it for another (then the shape answers for
++// nothing it held). 128 bytes a shape
++let shapeObjs: i32 = 0;
++let shapeObjsCap: i32 = 0;
++
++export const __Porffor_object_objsAt = (shape: i32): i32 => {
++  if (shape >= shapeObjsCap) {
++    let cap: i32 = shapeObjsCap * 2;
++    if (cap < 1024) cap = 1024;
++    while (cap <= shape) cap *= 2;
++    const next: i32 = Porffor.malloc(cap * 128);
++    Porffor.IR.fill(next, 0, cap * 128);
++    if (shapeObjsCap > 0) Porffor.IR.copy(next, shapeObjs, shapeObjsCap * 128);
++    shapeObjs = next;
++    shapeObjsCap = cap;
++  }
++  return shapeObjs + shape * 128;
++};
++
++export const __Porffor_object_objsNote = (shape: i32, i: i32, value: any): void => {
++  if (Porffor.fastOr(shape < 4, i >= 63)) return;
++  if (Porffor.type(value) != Porffor.TYPES.object) return;
++  const vp: i32 = Porffor.IR.ptr(value);
++  if (vp == 0) return;
++  let vs: i32 = Porffor.IR.loadU16(vp, 6);
++  if (vs == 0) vs = 0xffff;
++  const p: i32 = __Porffor_object_objsAt(shape) + i * 2;
++  const old: i32 = Porffor.IR.loadU16(p, 0);
++  if (old == vs) return;
++  if (old == 0) Porffor.IR.storeU16(p, 0, vs);
++    else Porffor.IR.storeU16(p, 0, 0xffff);
++};
++
++export const __Porffor_object_objsLeft = (shape: i32): void => {
++  if (shape < 4) return;
++  Porffor.IR.storeU16(__Porffor_object_objsAt(shape), 126, 1);
++};
++
++// a shape taken from another: what the other's slots held, merged in
++export const __Porffor_object_objsInherit = (from: i32, to: i32): void => {
++  if (Porffor.fastOr(from < 4, to < 4, from >= shapeObjsCap)) return;
++  let n: i32 = Porffor.IR.loadU16(shapeTable + from * 24, 6);
++  if (n > 63) n = 63;
++  const f: i32 = shapeObjs + from * 128;
++  for (let i: i32 = 0; i < n; i++) {
++    const a: i32 = Porffor.IR.loadU16(f + i * 2, 0);
++    if (a == 0) continue;
++    const t: i32 = __Porffor_object_objsAt(to) + i * 2;
++    const b: i32 = Porffor.IR.loadU16(t, 0);
++    if (b == 0) Porffor.IR.storeU16(t, 0, a);
++      else if (b != a) Porffor.IR.storeU16(t, 0, 0xffff);
++  }
++};
++
++// an object given a shape with its values already in place (a literal, a new prototype)
++export const __Porffor_object_kindsScan = (obj: any): void => {
++  const shape: i32 = Porffor.IR.loadU16(obj, 6);
++  if (shape < 4) return;
++  const values: i32 = Porffor.IR.loadI32(obj, 12);
++  let size: i32 = Porffor.IR.loadU16(obj, 0);
++  if (size > 63) size = 63;
++  for (let i: i32 = 0; i < size; i++) {
++    __Porffor_object_kindsMark(shape, i, Porffor.IR.loadU8(__Porffor_object_typeAt(values, i), 0));
++    __Porffor_object_objsNote(shape, i, Porffor.as(Porffor.IR.loadF64(__Porffor_object_valueAt(values, i), 0), Porffor.IR.loadU8(__Porffor_object_typeAt(values, i), 0)));
++  }
++};
+ // number of roots given to prototypes without a constructor
+ let plainProtoRoots: i32 = 0;
+ let shapeCap: i32 = 0;
+@@ -461,6 +575,7 @@
+   const shape: i32 = Porffor.IR.loadU16(obj, 6);
+   if (shape == 0) return;
+   __Porffor_object_icInvalidate(obj);
++  __Porffor_object_objsLeft(shape);
+ 
+   const size: i32 = Porffor.IR.loadU16(obj, 0);
+   const desc: i32 = __Porffor_object_shapeDescriptors(shape);
+@@ -616,6 +731,8 @@
+     const values: i32 = Porffor.IR.loadI32(obj, 12);
+     Porffor.IR.storeF64(__Porffor_object_valueAt(values, i), 0, value);
+     Porffor.IR.storeU8(__Porffor_object_typeAt(values, i), 0, Porffor.type(value));
++    __Porffor_object_kindsMark(Porffor.IR.loadU16(obj, 6), i, Porffor.type(value));
++    __Porffor_object_objsNote(Porffor.IR.loadU16(obj, 6), i, value);
+   }
+   Porffor.IR.gcBarrierValue(obj, Porffor.TYPES.object, value);
+ };
+@@ -672,6 +789,9 @@
+       Porffor.IR.storeU8(__Porffor_object_typeAt(values, size), 0, 0);
+       Porffor.IR.storeU16(obj, 0, size + 1);
+       Porffor.IR.storeU16(obj, 6, next);
++      __Porffor_object_kindsInherit(shape, next);
++      __Porffor_object_objsLeft(shape);
++      __Porffor_object_objsInherit(shape, next);
+       return size;
+     }
+     __Porffor_object_dictionary(obj);
+@@ -709,6 +829,7 @@
+   if (shape != 0) {
+     Porffor.IR.storeI32(slot, 0, shape);
+     Porffor.IR.storeU16(obj, 6, shape);
++    __Porffor_object_kindsScan(obj);
+     return;
+   }
+ 
+@@ -878,7 +999,7 @@
+ 
+ export const __Porffor_object_underlyingPtr = (_obj: any): i32 => {
+   // arrays cache their underlying object in header slot 12
+-  if (Porffor.type(_obj) == Porffor.TYPES.array) return Porffor.IR.loadI32(_obj, 12);
++  if (Porffor.type(_obj) == Porffor.TYPES.array) return Porffor.IR.loadI32(_obj, 12) & -8; // low bit: numbers only
+   if (underlyingStore == 0) return 0;
+   if (Porffor.IR.loadI32(underlyingStore, 0) == 0) return 0;
+   // no value of this type was ever given one (a Map has none unless a property was set on one): `map.get(k)` asks
+@@ -1261,7 +1382,7 @@
+         shape = __Porffor_object_shapeTransition(shape, Porffor.as(Porffor.IR.loadI32(d, 4), Porffor.IR.loadU8(d, 9)), Porffor.IR.loadI32(d, 0), Porffor.IR.loadU8(d, 8));
+       }
+       if (shape == 0) __Porffor_object_dictionary(obj);
+-        else Porffor.IR.storeU16(obj, 6, shape);
++        else { __Porffor_object_objsLeft(old); Porffor.IR.storeU16(obj, 6, shape); __Porffor_object_kindsScan(obj); }
+     }
+     Porffor.IR.storeI32(obj, 8, proto);
+     Porffor.IR.storeU8(obj, 5, Porffor.type(proto));
+@@ -1355,7 +1476,7 @@
+   const ptr: i32 = __Porffor_object_slotPtr(obj, i);
+   Porffor.IR.storeI32(ptr, 0, get);
+   Porffor.IR.storeI32(ptr, 4, set);
+-  if (Porffor.IR.loadU16(obj, 6) != 0) Porffor.IR.storeU8(__Porffor_object_typeAt(Porffor.IR.loadI32(obj, 12), i), 0, __Porffor_object_accessorType());
++  if (Porffor.IR.loadU16(obj, 6) != 0) { Porffor.IR.storeU8(__Porffor_object_typeAt(Porffor.IR.loadI32(obj, 12), i), 0, __Porffor_object_accessorType()); __Porffor_object_kindsMark(Porffor.IR.loadU16(obj, 6), i, __Porffor_object_accessorType()); }
+   __Porffor_object_markSetKey(__Porffor_object_slotHash(obj, i));
+ };
+ 
+@@ -2257,6 +2378,7 @@
+       let arr: i32 = Porffor.IR.ptr(_obj);
+       const needed: i32 = index + 1;
+       const entries: i32 = __Porffor_array_ensure(arr, needed);
++      Porffor.IR.storeI32(arr, 12, Porffor.IR.loadI32(arr, 12) & -2); // not numbers only
+       if (needed > Porffor.IR.loadI32(arr, 0)) Porffor.IR.storeI32(arr, 0, needed);
+ 
+       const entry: i32 = entries + index * 8;
+@@ -2522,6 +2644,7 @@
+       let arr: i32 = Porffor.IR.ptr(_obj);
+       const needed: i32 = index + 1;
+       const entries: i32 = __Porffor_array_ensure(arr, needed);
++      Porffor.IR.storeI32(arr, 12, Porffor.IR.loadI32(arr, 12) & -2); // not numbers only
+       if (needed > Porffor.IR.loadI32(arr, 0)) Porffor.IR.storeI32(arr, 0, needed);
+ 
+       const entry: i32 = entries + index * 8;
+@@ -2816,6 +2939,8 @@
+           if (__Porffor_object_icFastMissed(slot)) __Porffor_object_icFastOwn(slot, shape, i, 0);
+           Porffor.IR.storeF64(__Porffor_object_valueAt(values, i), 0, value);
+           Porffor.IR.storeU8(__Porffor_object_typeAt(values, i), 0, Porffor.type(value));
++          __Porffor_object_kindsMark(shape, i, Porffor.type(value));
++          __Porffor_object_objsNote(shape, i, value);
+           Porffor.IR.gcBarrierValue(_obj, Porffor.TYPES.object, value);
+           return value;
+         }
+@@ -2832,6 +2957,11 @@
+             Porffor.IR.storeU8(__Porffor_object_typeAt(values, size), 0, Porffor.type(value));
+             Porffor.IR.storeU16(_obj, 0, size + 1);
+             Porffor.IR.storeU16(_obj, 6, Porffor.IR.loadI32(p, 4));
++            __Porffor_object_kindsInherit(shape, Porffor.IR.loadI32(p, 4));
++            __Porffor_object_kindsMark(Porffor.IR.loadI32(p, 4), size, Porffor.type(value));
++            __Porffor_object_objsLeft(shape);
++            __Porffor_object_objsInherit(shape, Porffor.IR.loadI32(p, 4));
++            __Porffor_object_objsNote(Porffor.IR.loadI32(p, 4), size, value);
+             Porffor.IR.gcBarrierValue(_obj, Porffor.TYPES.object, value);
+             return value;
+           }

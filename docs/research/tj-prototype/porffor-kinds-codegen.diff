@@ -1,0 +1,24 @@
+--- /Users/endel/Projects/porth/vendor/porffor/compiler/codegen.js	2026-12-08 18:02:38
++++ porffor-tj/compiler/codegen.js	2026-12-10 09:59:16
+@@ -5320,7 +5320,7 @@
+     emitIf(scope, Bin('==', T.u32, Load('u32', site, 0), Const(T.u32, 0)),
+       () => exprStmt(scope, builtinCall(scope, '__Porffor_object_literalShape', [ obj, site,
+         generate(scope, { type: 'ArrayExpression', elements: [ ...keys ].map(k => ({ type: 'Literal', value: k })) }) ])),
+-      () => stmt(scope, Store('u16', JvPtr(obj), 6, Load('u32', site, 0))));
++      () => { stmt(scope, Store('u16', JvPtr(obj), 6, Load('u32', site, 0))); if (process.env.PORF_KINDS) exprStmt(scope, builtinCall(scope, '__Porffor_object_kindsScan', [ obj ])); });
+   };
+   // end the inline run
+   const settle = () => {
+@@ -5633,7 +5633,11 @@
+   const { slot, fast } = site;
+   if (!inline) return builtinCall(scope, '__Porffor_object_set_ic', [ obj, JvPtr(key), value, slot, Const(T.i32, scope.strict ? 1 : 0) ]);
+   const o = reuse(scope, coerceValue(obj, T.jsval)), s = slot, v = reuse(scope, coerceValue(value, T.jsval));
+-  const [ valuePtr, typePtr, hit ] = icHit(scope, o, fast);
++  const [ valuePtr, typePtr, hit0 ] = icHit(scope, o, fast);
++  // PORF_KINDS: a store that changes a slot's type goes the builtin's way, which marks the shape's field kinds
++  // PORF_OBJS: and every store of an object, which records the shape the slot holds
++  const hit = process.env.PORF_KINDS ? Bin('&&', T.i32, hit0, Bin('&&', T.i32, Bin('==', T.i32, Load('u8', typePtr, 0), JvType(v)),
++    process.env.PORF_OBJS ? Bin('!=', T.i32, JvType(v), Const(T.i32, TYPES.object)) : Const(T.i32, 1))) : hit0;
+   icCount(scope, s, 1, hit, null, key);
+   emitIf(scope, hit, () => {
+     stmt(scope, Store('f64', valuePtr, 0, JvNum(v)));

@@ -1,0 +1,4 @@
+<!DOCTYPE html>
+<script type="importmap">{"imports":{"crashcat":"./node_modules/crashcat/dist/index.js","mathcat":"./node_modules/mathcat/dist/index.js"}}</script>
+<script>const q = new URLSearchParams(location.search); globalThis.process = { env: { WARM: q.get('warm') ?? undefined, FRAMES: q.get('frames') ?? undefined } };</script>
+<script type="module" src="./cc.js"></script>
