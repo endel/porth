@@ -3,7 +3,7 @@
 // accessor, generated below with a literal name (scripts/gen-style.js) so that porffor's inline caches hit; a write
 // that changes a value marks the element for the overlay (runtime/dom-changes.js). A property with no accessor is a
 // plain field: the page reads it back, but it is not drawn (PORTH_DOM_CHECK=1 names those set on the page's elements).
-import { touch, STYLE } from './dom-changes.js';
+import { touch, STYLE, transitionWatch } from './dom-changes.js';
 
 // a page's few names, each worked out once
 const fields = new Map(), names = new Map();
@@ -55,7 +55,10 @@ export class CSSStyleDeclaration {
     this._text = null;
     this._source = null;
     const owner = this._owner;
-    if (owner !== null) touch(owner, STYLE, name);
+    if (owner === null) return;
+    touch(owner, STYLE, name);
+    // (one never laid out has no style to move from, so no transition)
+    if (transitionWatch.on && owner._porthId !== undefined) transitionWatch.changed.push(owner, name);
   }
   _set(field, value) {
     if ((this._v[field] ?? '') === value) return;

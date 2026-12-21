@@ -8,6 +8,7 @@
 #include <litehtml/render_item.h>
 #include <litehtml/el_image.h>
 #include <litehtml/el_text.h>
+#include <litehtml/el_input.h>
 #include <litehtml/el_svg.h>
 #include <litehtml/el_div.h>
 #include <litehtml/el_anchor.h>
@@ -37,6 +38,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <optional>
 #include <vector>
 
 #include "porth_svg.h"
@@ -2637,6 +2639,9 @@ const std::string page_master_css = std::string(litehtml::master_css) + "\n* { "
   "button, input[type=\"button\"], input[type=\"submit\"], input[type=\"reset\"] { padding: 2px 7px; border-radius: 2px; background-color: #efefef; }\n"
   "input, input[type=\"text\"], input[type=\"password\"], input[type=\"search\"], input[type=\"number\"] { padding: 2px 3px; border-radius: 2px; width: 12.675em; }\n"
   "input[type=\"checkbox\"], input[type=\"radio\"] { margin: 3px 3px 3px 4px; }\n"
+  // a select shows its option's label as text (runtime/overlay.js), and Chrome's arrow after it
+  "select { padding: 0 4px; white-space: pre; }\n"
+  "select::after { content: \"\"; display: inline-block; margin-left: 8px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor; vertical-align: middle; }\n"
   // a slider: Chrome's size and colours
   "input[type=\"range\"] { display: inline-flex; align-items: center; width: 129px; height: 16px; margin: 2px; padding: 0; border: 0; background: none; cursor: default; }\n"
   "porth-track, porth-thumb, porth-space { display: block; box-sizing: border-box; }\n"
@@ -2682,6 +2687,8 @@ struct transform_box {
   bool painted = false;
   // made for a transition or an animation of its transforms, not for a transform of its own
   bool moving = false;
+  // moved only by the scroll of the element it is in (collect_box): find_hit leaves the scroll to litehtml
+  bool scroll_only = false;
 };
 std::vector<transform_box> transform_boxes;
 std::unordered_map<const litehtml::element *, int> transform_index;
@@ -3458,16 +3465,23 @@ void collect_box(const litehtml::element::ptr &el) {
       if (lines > 0 && line > 0) el->css().set_max_height(litehtml::css_length((float)lines * line, litehtml::css_units_px));
     }
     std::string value = compose_transform(transform_parts(tag.get()));
+    const bool own = !value.empty();
     // in a scrolled element: moved with what it holds (but for what is placed against an element further out)
     const auto parent = scrolls.empty() ? nullptr : el->parent();
     const char *number = parent ? parent->get_attr("data-porth") : nullptr;
     const auto scrolled = number ? scrolls.find(std::atoi(number)) : scrolls.end();
     const auto place = css.get_position();
+    bool moved = false;
     if (scrolled != scrolls.end() && place != litehtml::element_position_fixed &&
-        (place != litehtml::element_position_absolute || parent->css().get_position() != litehtml::element_position_static))
+        (place != litehtml::element_position_absolute || parent->css().get_position() != litehtml::element_position_static)) {
       value = "translate(" + std::to_string(-scrolled->second.x) + "px, " + std::to_string(-scrolled->second.y) + "px) " + value;
-    set_marker(el, value.empty() && clip_path(tag.get()).empty() && !one_sided(tag.get()) && filter_tone(tag.get()).plain &&
-      filter_shadows(tag.get(), css.get_font_size()).empty() ? -1 : add_transform_box(el, tag.get(), value));
+      moved = true;
+    }
+    const bool plain = clip_path(tag.get()).empty() && !one_sided(tag.get()) && filter_tone(tag.get()).plain &&
+      filter_shadows(tag.get(), css.get_font_size()).empty();
+    const int box = value.empty() && plain ? -1 : add_transform_box(el, tag.get(), value);
+    if (box >= 0) transform_boxes[box].scroll_only = moved && !own && plain;
+    set_marker(el, box);
   }
 }
 void collect_boxes(const litehtml::element::ptr &el) {
@@ -5249,6 +5263,77 @@ uint32_t porth_html_backdrop(void) {
   return 0xffffffffu;
 }
 
+// el_text keeps its text protected: reached through a member pointer taken in a class derived from it
+struct text_access : litehtml::el_text {
+  static std::string litehtml::el_text::*text() { return &text_access::m_text; }
+};
+
+// a part that held one word and holds another (a counter, a value shown): the word set in place and measured again,
+// the render tree left as it is. Anything that would parse to more than one text, or to markup, goes the long way
+bool patch_text(const litehtml::element::ptr &el, const std::string &markup) {
+  if (markup.empty() || el->children().size() != 1) return false;
+  for (const unsigned char c : markup) {
+    if (c == '<' || c == '>' || c == '&' || c <= ' ') return false;
+  }
+  auto *text = dynamic_cast<litehtml::el_text *>(el->children().front().get());
+  if (!text || text->is_white_space() || text->is_space()) return false;
+  std::string &held = text->*text_access::text();
+  if (held == markup) return true;
+  note_change(el);
+  held = markup;
+  text->compute_styles(false);
+  return true;
+}
+
+// a part that holds one text input and is written again with only its value changed (lil-gui's .listen() rows,
+// every frame): the value set in place. Every other attribute has to match the input there already
+bool patch_value(const litehtml::element::ptr &el, const std::string &markup) {
+  if (el->children().size() != 1 || markup.compare(0, 7, "<input ") != 0 || markup.back() != '>') return false;
+  auto *input = dynamic_cast<litehtml::el_input *>(el->children().front().get());
+  if (!input || !input->is_text_control()) return false;
+  std::string value;
+  bool has_value = false;
+  size_t i = 7;
+  const size_t end = markup.size() - 1;
+  while (i < end) {
+    while (i < end && markup[i] == ' ') i++;
+    if (i >= end) break;
+    const size_t name_at = i;
+    while (i < end && markup[i] != '=' && markup[i] != ' ') i++;
+    const std::string name = markup.substr(name_at, i - name_at);
+    if (name.empty() || name.find_first_of("<>\"'/&") != std::string::npos) return false;
+    std::string val;
+    bool bare = true;
+    if (i < end && markup[i] == '=') {
+      if (i + 1 >= end || markup[i + 1] != '"') return false;
+      const size_t close = markup.find('"', i + 2);
+      if (close == std::string::npos || close >= end) return false;
+      val = markup.substr(i + 2, close - i - 2);
+      if (val.find_first_of("&<>") != std::string::npos) return false;
+      bare = false;
+      i = close + 1;
+    }
+    if (name == "value") {
+      value = val;
+      has_value = true;
+      continue;
+    }
+    const char *held = input->get_attr(name.c_str());
+    if (!held || (bare ? *held != 0 : val != held)) return false;
+  }
+  if (!has_value) return false;
+  const char *held = input->get_attr("value");
+  if (held && value == held) return true;
+  note_change(el);
+  input->set_attr("value", value.c_str());
+  litehtml::text_control_data data;
+  data.text = value;
+  data.caret = data.selection_start = data.selection_end = value.size();
+  // porth's container leaves on_change alone: no event reaches the page
+  input->update_focused(data);
+  return true;
+}
+
 int porth_html_patch(int id, const char *inner) {
   if (!doc) return 0;
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
@@ -5258,6 +5343,23 @@ int porth_html_patch(int id, const char *inner) {
   const std::string markup = prepare_page(inner);
   if (markup.find("<style") != std::string::npos || markup.find("<link") != std::string::npos) return 0;
   const litehtml::element::ptr el = found->second;
+  // PORTH_PATCH_PARSE=1 parses every part again, as before
+  static const bool parse_all = getenv("PORTH_PATCH_PARSE") != nullptr;
+  // a text input's box follows its CSS, not its value: painted again, not laid out
+  if (!parse_all && patch_value(el, markup)) {
+    last_html.clear();
+    patches++;
+    if (debug) patch_parse_ns += SDL_GetTicksNS() - t0;
+    return 1;
+  }
+  if (!parse_all && patch_text(el, markup)) {
+    changed_roots.push_back(el);
+    last_html.clear();
+    parts_changed = true;
+    patches++;
+    if (debug) patch_parse_ns += SDL_GetTicksNS() - t0;
+    return 1;
+  }
   note_change(el);
   unnumber(el);
   doc->append_children_from_string(*el, markup.c_str(), true);
@@ -5288,9 +5390,10 @@ int porth_html_style(int id, const char *text) {
   if (css == (was ? was : "")) return 1;
   // as litehtml restyles an element for :hover (element::find_styles_changes): its rules applied again from the
   // matches it keeps, its style attribute over them, and its render tree made again when a display changed
-  std::vector<std::pair<litehtml::element *, litehtml::style_display>> displays;
+  // (held, not pointed at: restyling makes ::before and ::after again, and frees the ones it had)
+  std::vector<std::pair<litehtml::element::ptr, litehtml::style_display>> displays;
   const auto save = [&](const auto &self, const litehtml::element::ptr &e) -> void {
-    displays.emplace_back(e.get(), e->css().get_display());
+    displays.emplace_back(e, e->css().get_display());
     for (const auto &child : e->children()) self(self, child);
   };
   save(save, el);
@@ -5452,6 +5555,25 @@ int porth_html_computed(int id, double *out) {
   return 1;
 }
 
+// how long a transition of the property (by its CSS name) on an element lasts, its delay with it, in seconds, or 0 when
+// none of the element's own transitions covers it: porth moves only opacity and the transforms, but a page waits for
+// transitionend whatever the property (lil-gui's folders, on height)
+double porth_html_transition(int id, const char *property) {
+  if (!doc) return 0;
+  const auto found = numbered.find(id);
+  if (found == numbered.end()) return 0;
+  // as custom properties they inherit, which transitions do not: a value as the parent's is the parent's
+  motion_values own = motion_values_at(found->second);
+  const motion_values parent = motion_values_at(found->second->parent());
+  for (int k = 0; k < motion_property_count; k++) if (own[k] == parent[k]) own[k].clear();
+  double out = 0;
+  // (the last that names it wins, as in CSS)
+  for (const auto &spec : parse_transitions(own)) {
+    if (spec.property == "all" || spec.property == property) out = spec.duration > 0 ? std::max(0.0, (double)spec.delay + spec.duration) : 0;
+  }
+  return out;
+}
+
 // the margin, in CSS pixels, that an element's and its descendants' shadows paint outside their boxes (a blur pads
 // 3 deviations, half its length each), or a huge one when one of them is a canvas in the page, whose rectangle
 // repaint_canvases keeps from the last whole paint
@@ -5491,6 +5613,11 @@ bool drawn_rect(const litehtml::element::ptr &el, plutovg_rect_t &out) {
     float x0 = box.x, y0 = box.y, x1 = box.x + box.width, y1 = box.y + box.height;
     subtree_bounds(ri, x0, y0, x1, y1);
     laid = litehtml::position(x0, y0, x1 - x0, y1 - y0);
+    // display: none leaves an empty box at the page's corner, which would stretch the damage over the whole page
+    if ((float)laid.width <= 0 && (float)laid.height <= 0 && el->css().get_box_shadows().empty()) {
+      out = { 0, 0, 0, 0 };
+      return true;
+    }
     const int outer = transform_of(el);
     if (outer >= 0) m = transform_boxes[outer].matrix;
   }
@@ -5689,7 +5816,7 @@ bool paint_changed() {
     }
   }
   float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
-  for (const auto &r : damage) ux0 = std::min(ux0, r.x), uy0 = std::min(uy0, r.y), ux1 = std::max(ux1, r.x + r.w), uy1 = std::max(uy1, r.y + r.h);
+  for (const auto &r : damage) if (r.w > 0 && r.h > 0) ux0 = std::min(ux0, r.x), uy0 = std::min(uy0, r.y), ux1 = std::max(ux1, r.x + r.w), uy1 = std::max(uy1, r.y + r.h);
   const float s = page->scale;
   const int sw = plutovg_surface_get_width(page->surface), sh = plutovg_surface_get_height(page->surface);
   const int x0 = std::max(0, (int)std::floor(ux0 * s)), y0 = std::max(0, (int)std::floor(uy0 * s));
@@ -6134,11 +6261,12 @@ static bool solid(const litehtml::element::ptr &el) {
   return !cur.empty() && cur != "auto" && cur != "default";
 }
 
-// whether an element takes the pointer: not inside an inert element or one at opacity 0, not pointer-events: none,
-// and painting there, there to be pressed, or in what the page gave pointer-events: auto
-static bool takes_pointer(const litehtml::element::ptr &el) {
+// whether an element may take the pointer at all: 0 not (inside an inert element, pointer-events: none, disabled), 2
+// wherever it is (the page gave it pointer-events: auto), 1 otherwise. At opacity 0 it still does, as in a browser:
+// lil-gui lays a transparent <select> over the box that shows its option
+static int pointer_reach(const litehtml::element::ptr &el) {
   for (auto e = el; e; e = e->parent()) {
-    if (e->get_attr("inert") || e->css().get_opacity() <= 0.001f) return false;
+    if (e->get_attr("inert")) return 0;
   }
   // pointer-events: none (renamed, and inherited as it is in CSS)
   static const litehtml::string_id pointer_key = litehtml::_id("--porth-pointer-events");
@@ -6146,13 +6274,19 @@ static bool takes_pointer(const litehtml::element::ptr &el) {
     litehtml::css_token_vector tokens;
     if (tag->get_custom_property(pointer_key, tokens)) {
       const std::string events = lower(trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true))));
-      if (events == "none") return false;
+      if (events == "none") return 0;
       // a page that says auto means it: taken there whether or not anything is painted (the gaps of a panel)
-      if (events == "auto" && !el->get_attr("disabled")) return true;
+      if (events == "auto" && !el->get_attr("disabled")) return 2;
     }
   }
-  if (el->get_attr("disabled")) return false;
-  return solid(el);
+  return el->get_attr("disabled") ? 0 : 1;
+}
+
+// whether an element takes the pointer: it may, and it paints there, is there to be pressed, or is in what the page
+// gave pointer-events: auto
+static bool takes_pointer(const litehtml::element::ptr &el) {
+  const int reach = pointer_reach(el);
+  return reach == 2 || (reach == 1 && solid(el));
 }
 
 // the topmost element at a point that takes the pointer, looking past those over it that do not (a transparent layer,
@@ -6160,20 +6294,81 @@ static bool takes_pointer(const litehtml::element::ptr &el) {
 // out. Through transforms: the elements in each transformed one first (the last in the page first, as it is over
 // those before), the point taken back through its matrix, then the rest of the page. A transformed element is taken to
 // be over whatever is not transformed
-litehtml::element::ptr find_hit(float x, float y, float &lx, float &ly) {
+// within: only what that element holds, whether or not it paints (see find_hit)
+// the scrolled elements' offsets given to litehtml for as long as it lives, which hit tests through them: the point
+// stays the window's and litehtml clips it by each scrolled box where that is, not where its content was laid out (a
+// point mapped back through the scroll was outside the box, for every row scrolled into it). Painting moves what is
+// scrolled by transform boxes (collect_box), and sees no offset
+struct litehtml_scrolled {
+  std::vector<std::pair<std::shared_ptr<litehtml::render_item>, litehtml::pixel_t>> undo_x, undo_y;
+  std::unordered_set<const litehtml::element *> taken;
+  litehtml_scrolled() {
+    for (const auto &[id, offset] : scrolls) {
+      const auto found = numbered.find(id);
+      if (found == numbered.end()) continue;
+      const auto ri = first_renderer(found->second);
+      if (!ri) continue;
+      const pixel_t dx = ri->h_scroll(pixel_t(offset.x)), dy = ri->v_scroll(pixel_t(offset.y));
+      undo_x.push_back({ ri, dx });
+      undo_y.push_back({ ri, dy });
+      // (one litehtml cannot scroll as far, an overflow: hidden one, stays with its transform boxes)
+      if (std::fabs(float(dx) - offset.x) < 0.5f && std::fabs(float(dy) - offset.y) < 0.5f) taken.insert(found->second.get());
+    }
+  }
+  ~litehtml_scrolled() {
+    for (auto &[ri, d] : undo_x) ri->h_scroll(-d);
+    for (auto &[ri, d] : undo_y) ri->v_scroll(-d);
+  }
+  litehtml_scrolled(const litehtml_scrolled &) = delete;
+  litehtml_scrolled &operator=(const litehtml_scrolled &) = delete;
+};
+
+// as transform_of, past the transform boxes that only scroll what litehtml scrolls itself
+static int moved_by(const litehtml_scrolled &scrolled, litehtml::element::ptr el) {
+  if (transform_index.empty()) return -1;
+  for (auto e = el; e; e = e->parent()) {
+    const auto it = transform_index.find(e.get());
+    if (it == transform_index.end()) continue;
+    const auto &t = transform_boxes[it->second];
+    const auto parent = e->parent();
+    if (t.scroll_only && parent && scrolled.taken.count(parent.get())) continue;
+    return it->second;
+  }
+  return -1;
+}
+
+static litehtml::element::ptr find_hit_in(const litehtml::element::ptr &within, float x, float y, float &lx, float &ly) {
   auto root = doc->root_render();
   lx = x;
   ly = y;
   if (!root) return nullptr;
+  const auto takes = [&within](const litehtml::element::ptr &el) {
+    if (!within) return takes_pointer(el);
+    for (auto e = el->parent(); e; e = e->parent()) {
+      if (e == within) return pointer_reach(el) != 0;
+    }
+    return false;
+  };
+  // which boxes litehtml scrolls is known before any is: the transform pass maps the point back through its matrix,
+  // scroll and all, so it runs with no offset given to litehtml
+  std::unordered_set<int> scroll_boxes;
+  {
+    litehtml_scrolled scrolled;
+    for (int i = 0; i < (int)transform_boxes.size(); i++) {
+      const auto &t = transform_boxes[i];
+      const auto parent = t.el ? t.el->parent() : nullptr;
+      if (t.scroll_only && parent && scrolled.taken.count(parent.get())) scroll_boxes.insert(i);
+    }
+  }
   for (int i = (int)transform_boxes.size() - 1; i >= 0; i--) {
     const auto &t = transform_boxes[i];
     plutovg_matrix_t inverse;
-    if (!t.painted || !plutovg_matrix_invert(&t.matrix, &inverse)) continue;
+    if (!t.painted || scroll_boxes.count(i) || !plutovg_matrix_invert(&t.matrix, &inverse)) continue;
     float qx, qy;
     plutovg_matrix_map(&inverse, x, y, &qx, &qy);
     const pixel_t px(qx), py(qy);
-    auto hit = root->get_element_by_point(px, py, px, py, px, py, [i](const std::shared_ptr<litehtml::render_item> &ri) {
-      return ri->src_el() && transform_of(ri->src_el()) == i && takes_pointer(ri->src_el());
+    auto hit = root->get_element_by_point(px, py, px, py, px, py, [i, &takes](const std::shared_ptr<litehtml::render_item> &ri) {
+      return ri->src_el() && transform_of(ri->src_el()) == i && takes(ri->src_el());
     });
     if (hit) {
       lx = qx;
@@ -6181,10 +6376,25 @@ litehtml::element::ptr find_hit(float x, float y, float &lx, float &ly) {
       return hit;
     }
   }
+  litehtml_scrolled scrolled;
   const pixel_t px(x), py(y);
-  return root->get_element_by_point(px, py, px, py, px, py, [](const std::shared_ptr<litehtml::render_item> &ri) {
-    return ri->src_el() && transform_of(ri->src_el()) < 0 && takes_pointer(ri->src_el());
+  return root->get_element_by_point(px, py, px, py, px, py, [&takes, &scrolled](const std::shared_ptr<litehtml::render_item> &ri) {
+    return ri->src_el() && moved_by(scrolled, ri->src_el()) < 0 && takes(ri->src_el());
   });
+}
+
+// Then the innermost box it holds at the point, painting or not, as a browser's target is: the gap between a
+// scrolling panel's rows is in the panel, and the wheel scrolls it there
+litehtml::element::ptr find_hit(float x, float y, float &lx, float &ly) {
+  auto hit = find_hit_in(nullptr, x, y, lx, ly);
+  if (!hit) return hit;
+  float ix, iy;
+  if (auto inner = find_hit_in(hit, x, y, ix, iy)) {
+    lx = ix;
+    ly = iy;
+    return inner;
+  }
+  return hit;
 }
 
 int porth_html_hit(double x, double y, int *repaint) {
@@ -6194,7 +6404,14 @@ int porth_html_hit(double x, double y, int *repaint) {
   litehtml::element::ptr hit = find_hit((float)x, (float)y, lx, ly);
   // :hover where the element is: litehtml, which knows no transforms, is told the point in its own coordinates
   const pixel_t hx(lx), hy(ly);
-  if (doc->on_mouse_over(hx, hy, hx, hy, [](const litehtml::position &) {})) {
+  bool over;
+  {
+    // a point the window's, not one mapped through a transform: litehtml finds it through the scrolled boxes itself
+    std::optional<litehtml_scrolled> scrolled;
+    if (lx == (float)x && ly == (float)y) scrolled.emplace();
+    over = doc->on_mouse_over(hx, hy, hx, hy, [](const litehtml::position &) {});
+  }
+  if (over) {
     *repaint = 1;
     restyle();
     hit = find_hit((float)x, (float)y, lx, ly);

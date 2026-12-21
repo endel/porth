@@ -15,9 +15,10 @@
 // parts written again do not make it (applied to the last frame's text), and how many parts were written for nothing.
 // PORTH_DOM_WHOLE=1 writes and lays out the whole page whenever it changed, as before the marks: a frame to compare
 // with one drawn from the parts (a page that draws the same each run, PORTH_DUMP).
-import { htmlRender, htmlPatch, htmlStyle, htmlUpdate, htmlRepaint, htmlRepaintCanvases, htmlTick, htmlBox, htmlScroll, htmlComputed, htmlData, htmlHit, htmlCursor, overlayUpdate } from './native.js';
-import { voidTags, escapeText, escapeAttribute, layout } from './dom.js';
-import { changes, STYLE, ATTRS, CONTENT, checking, recentMarks } from './dom-changes.js';
+import { htmlRender, htmlPatch, htmlStyle, htmlUpdate, htmlRepaint, htmlRepaintCanvases, htmlTick, htmlBox, htmlScroll, htmlComputed, htmlData, htmlHit, htmlCursor, htmlTransition, overlayUpdate } from './native.js';
+import { voidTags, escapeText, escapeAttribute, layout, DOMEvent } from './dom.js';
+import { changes, STYLE, ATTRS, CONTENT, checking, recentMarks, transitionWatch } from './dom-changes.js';
+import { cssName } from './style.js';
 
 const skipped = new Set([ 'script', 'template', 'noscript', 'iframe', 'video', 'audio', 'object' ]);
 
@@ -83,22 +84,30 @@ const write = node => {
   // is written with the inner tag under another name, which porth_html.cpp makes the element it is
   const written = reparented(node, tag) ? `porth-alias-${tag}` : tag;
   let out = `<${written} data-porth="${id}"`;
-  // a field's value as it is now (a slider's as where its thumb is), and its focus, for the caret
-  const field = tag === 'input';
+  // a field's value as it is now (a slider's as where its thumb is), and its focus, for the caret; a checkbox's and an
+  // option's state as it is now, not as the markup had it
+  const field = tag === 'input', option = tag === 'option';
   for (const name of node.getAttributeNames()) {
-    if (name === 'style' || name === 'data-porth' || (field && name === 'value')) continue;
+    if (name === 'style' || name === 'data-porth' || (field && (name === 'value' || name === 'checked')) || (option && name === 'selected')) continue;
     const value = node.getAttribute(name);
     if (value !== null) out += ` ${name}="${escapeAttribute(attributeValue(name, String(value)))}"`;
   }
   if (field) {
     if (node.type === 'range') out += ` data-porth-at="${node._at()}"`;
     else if (node.value !== '') out += ` value="${escapeAttribute(String(node.value))}"`;
+    if (node.checked === true) out += ' checked';
     if (node === document.activeElement) out += ' data-porth-focus';
-  }
+  } else if (option && node.selected) out += ' selected';
   const style = node._style.cssText;
   if (style !== '') out += ` style="${escapeAttribute(style)}"`;
   out += '>';
   if (voidTags.has(tag)) return out;
+  // a select shows its option's label (litehtml draws no option, and keeps no element in a select, only text)
+  if (tag === 'select' && !node._many()) {
+    const at = node.selectedIndex;
+    return `${out}${at === -1 ? '' : escapeText(node._options()[at].label)}${writeChildren(node)}</select>`;
+  }
+  if (tag === 'body' && popup.select !== null) return `${out}${writeChildren(node)}${popupMarkup()}</body>`;
   return `${out}${writeChildren(node)}</${written}>`;
 };
 
@@ -122,6 +131,69 @@ const reparented = (node, tag) => {
     if (scopeEnds.has(name) || (p && name === 'button') || (tag === 'li' && (name === 'ul' || name === 'ol' || name === 'menu'))) return false;
   }
   return false;
+};
+
+// --- a select's list, while it is open: drawn over the page as a browser draws its own, no part of the DOM. Its rows
+// are numbered as elements are, from numbers no element has, so porth_html.cpp finds them under the pointer
+
+/** select: the <select> whose list is open, or null. at: the row picked by the pointer or the arrow keys. */
+export const popup = { select: null, at: -1, rows: [], box: null };
+
+const ROW = 20;
+const popupMarkup = () => {
+  const select = popup.select, box = popup.box;
+  if (!select.isConnected || select.disabled) {
+    popup.select = null;
+    return '';
+  }
+  const options = select._options(), rows = [];
+  let body = '', group = null, headers = 0;
+  for (let i = 0; i < options.length; i++) {
+    const option = options[i], parent = option.parentNode;
+    if (parent !== select && parent !== group) {
+      group = parent;
+      headers++;
+      body += `<porth-row style="display:block;padding:0 10px;height:${ROW}px;line-height:${ROW}px;font-weight:bold;white-space:pre">${escapeText(parent.getAttribute('label') ?? '')}</porth-row>`;
+    }
+    const id = ++lastId, picked = i === popup.at, on = i === select.selectedIndex;
+    rows.push(id);
+    const colour = picked ? 'background:#0a62d6;color:#fff' : option.disabled ? 'color:#999' : '';
+    body += `<porth-row data-porth="${id}" style="display:block;position:relative;padding:0 16px 0 ${group !== null ? 32 : 22}px;height:${ROW}px;line-height:${ROW}px;white-space:pre;border-radius:4px;margin:0 4px;${colour}">${on ? `<porth-row style="display:block;position:absolute;left:${group !== null ? 19 : 9}px;top:4px;width:4px;height:9px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)"></porth-row>` : ''}${escapeText(option.label)}</porth-row>`;
+  }
+  popup.rows = rows;
+  // under the select, or over it where there is more room there
+  const height = (rows.length + headers) * ROW + 10, below = globalThis.innerHeight - box.bottom;
+  const top = below >= height || below >= box.top ? box.bottom + 2 : Math.max(0, box.top - 2 - height);
+  return `<porth-popup style="display:block;position:fixed;left:${box.left}px;top:${top}px;min-width:${Math.max(0, box.width)}px;box-sizing:border-box;padding:4px 0;font:13px Arial, sans-serif;color:#222;background:#f4f4f4;border:1px solid rgba(0,0,0,0.25);border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,0.35);z-index:2147483647;text-align:left">${body}</porth-popup>`;
+};
+
+/** Opens a select's list, its option picked: the page is written again with it. */
+export const openPopup = select => {
+  popup.box = select.getBoundingClientRect();
+  popup.select = select;
+  popup.at = select.selectedIndex;
+  writtenVersion = -1;
+};
+
+export const closePopup = () => {
+  if (popup.select === null) return;
+  popup.select = null;
+  popup.rows = [];
+  writtenVersion = -1;
+};
+
+/** The option index of the row under a point in the open list, or -1. */
+export const popupRow = (x, y) => {
+  if (!shown) return -1;
+  const hit = htmlHit(x, y);
+  return hit >= 2 ? popup.rows.indexOf(hit >> 1) : -1;
+};
+
+/** Picks a row of the open list, shown at once. */
+export const popupPick = at => {
+  if (at === popup.at) return;
+  popup.at = at;
+  writtenVersion = -1;
 };
 
 const writeChildren = node => {
@@ -375,6 +447,7 @@ export const overlayFrame = () => {
   if (laidOut) {
     scrolled = false;
     repaint = false;
+    if (transitionWatch.changed.length > 0) endTransitions();
     overlayUpdate();
     for (const listener of layout.after) listener();
     return true;
@@ -393,6 +466,31 @@ export const overlayFrame = () => {
     return true;
   }
   return false;
+};
+
+// --- transitionend: porth moves only opacity and the transforms, and every other property changes at once, but a page
+// may wait for its transition to end (lil-gui's folders do, to free their height). Each inline property changed, once
+// laid out, is told ended when its transition would end, timed from the element's transition, on the page's clock
+
+const transitionTimers = new Map();
+const endTransitions = () => {
+  const list = transitionWatch.changed;
+  for (let i = 0; i < list.length; i += 2) {
+    const node = list[i], property = cssName(list[i + 1]);
+    if (node._porthId === undefined) continue;
+    const seconds = htmlTransition(node._porthId, property);
+    if (seconds <= 0) continue;
+    let timers = transitionTimers.get(node);
+    if (timers === undefined) transitionTimers.set(node, timers = new Map());
+    // changed again before it ended: it ends when the new one does
+    if (timers.has(property)) clearTimeout(timers.get(property));
+    timers.set(property, setTimeout(() => {
+      timers.delete(property);
+      if (timers.size === 0) transitionTimers.delete(node);
+      if (node.isConnected) node.dispatchEvent(new DOMEvent('transitionend', { bubbles: true, propertyName: property, elapsedTime: seconds, pseudoElement: '' }));
+    }, seconds * 1000));
+  }
+  list.length = 0;
 };
 
 // --- PORTH_DOM_CHECK=1
@@ -539,8 +637,11 @@ layout.box = node => {
     overlayFrame();
     box = node._porthId ? htmlBox(node._porthId) : null;
   }
+  // written, laid out, and no box: display: none, or in one, measured as nothing as in a browser
+  if (box === null && shown && node._porthId !== undefined && node.isConnected) box = noBox;
   return box;
 };
+const noBox = new Float64Array(10);
 
 // an element scrolled: the page is told, and laid out again by the next frame
 let scrolled = false;

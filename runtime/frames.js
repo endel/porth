@@ -2,14 +2,14 @@
 import {
   arenaBase, threadTime, drawCount, glBackdrop, canvasBox, openWindow, openPageWindow, closePageWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus, setTextInput,
 } from './native.js';
-import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen, HTMLInputElement, focus, setPixelRatio } from './dom.js';
+import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen, HTMLInputElement, HTMLSelectElement, focus, submitForm, setPixelRatio } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
 import { pollNetwork } from './net.js';
 import { pollAudio } from './audio.js';
 import { pollGamepads } from './gamepads.js';
 import { saveStorage } from './storage.js';
 import { stats } from './stats.js';
-import { overlayFrame, overlayTarget, overlayCursor } from './overlay.js';
+import { overlayFrame, overlayTarget, overlayCursor, popup, openPopup, closePopup, popupRow, popupPick } from './overlay.js';
 import { touch, ATTRS } from './dom-changes.js';
 
 let surface = null; // the canvas drawing into the window
@@ -247,8 +247,11 @@ const buttonBit = button => button === 0 ? 1 : button === 1 ? 4 : button === 2 ?
 // and to the canvas where none takes it
 const pointerTarget = (x = pointerX, y = pointerY) => document.pointerLockElement ?? pointerCapture.target ?? overlayTarget(x, y, DOMEvent) ?? surface ?? document.body;
 
+// whether a listener cancelled the last mousedown dispatched (a select's list then stays shut)
+let pointerPrevented = false;
 const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0) => {
   const target = pointerTarget(x, y);
+  pointerPrevented = false;
   // PORTH_DEBUG names the element a button press went to
   if (button >= 0) debug(`  to <${target.localName ?? 'canvas'}${target.id ? '#' + target.id : ''}${target.className && typeof target.className === 'string' ? '.' + target.className.trim().split(/\s+/).join('.') : ''}>`);
   for (const type of types) {
@@ -257,7 +260,7 @@ const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0
       screenX: x, screenY: y, x, y, movementX, movementY, button, buttons,
       pointerId: 1, pointerType: 'mouse', isPrimary: true, pressure: buttons ? 0.5 : 0, width: 1, height: 1,
     }, mods);
-    target.dispatchEvent(new DOMEvent(type, init));
+    if (!target.dispatchEvent(new DOMEvent(type, init)) && type === 'mousedown') pointerPrevented = true;
   }
   pointerX = x;
   pointerY = y;
@@ -265,21 +268,86 @@ const dispatchPointer = (types, x, y, button, mods, movementX = 0, movementY = 0
 };
 
 // --- fields: a press focuses one (and takes focus from one pressed outside of), a slider follows the pointer while
-// it is held, and the keyboard's text is asked for while a field that takes it has focus
+// it is held, a select opens its list, and the keyboard's text is asked for while a field that takes it has focus
 
 let sliding = null;
 focus.changed = to => setTextInput(to instanceof HTMLInputElement && to._typed());
 
+const controls = new Set([ 'input', 'select', 'textarea', 'button' ]);
 const pressField = (target, x) => {
-  const active = document.activeElement;
-  if (!(target instanceof HTMLInputElement) || target.disabled) {
-    if (active instanceof HTMLInputElement) active.blur();
+  let control = target;
+  while (control !== null && !(control.nodeType === 1 && controls.has(control.localName))) control = control.parentNode;
+  if (control === null || control.disabled) {
+    const active = document.activeElement;
+    if (active !== null && controls.has(active.localName)) active.blur();
     return;
   }
-  target.focus();
-  if (target.type !== 'range') return;
+  control.focus();
+  if (control instanceof HTMLSelectElement) {
+    if (!pointerPrevented && !control._many()) openList(control);
+    return;
+  }
+  if (control.type !== 'range' || control !== target) return;
   sliding = target;
   target._slide(x);
+};
+
+// --- a select's list (runtime/overlay.js draws it): while it is open it has the pointer and the keyboard, and the page
+// hears neither, as with a browser's own. A press on the select opens it; a row released on is picked, by a click or
+// by a drag from the select; a press outside shuts it
+
+let listOpened = false;
+const openList = select => {
+  openPopup(select);
+  listOpened = true;
+};
+
+// an option the user picked: the page hears input and change when it is another than shown
+const pickOption = (select, at) => {
+  const option = select._options()[at];
+  if (!option || option.disabled) return;
+  if (at !== select.selectedIndex) {
+    select.selectedIndex = at;
+    select.dispatchEvent(new DOMEvent('input', { bubbles: true }));
+    select.dispatchEvent(new DOMEvent('change', { bubbles: true }));
+  }
+};
+
+// the next option that can be picked, by in the list
+const nextOption = (select, from, by) => {
+  const options = select._options();
+  for (let i = from + by; i >= 0 && i < options.length; i += by) if (!options[i].disabled) return i;
+  return from;
+};
+
+// a pointer event while the list is open: type 1 a press, 2 a release, 3 a move
+const listPointer = (type, x, y) => {
+  const select = popup.select, row = popupRow(x, y);
+  if (type === 3) {
+    if (row !== -1) popupPick(row);
+    return;
+  }
+  const opening = listOpened;
+  listOpened = false;
+  if (type === 1) {
+    if (row === -1) closePopup();
+    return;
+  }
+  if (row !== -1) {
+    closePopup();
+    pickOption(select, row);
+  } else if (!opening) closePopup();
+};
+
+const listKey = code => {
+  const select = popup.select;
+  if (code === 'ArrowDown' || code === 'ArrowUp') popupPick(nextOption(select, popup.at, code === 'ArrowDown' ? 1 : -1));
+  else if (code === 'Home' || code === 'End') popupPick(nextOption(select, code === 'Home' ? -1 : select._options().length, code === 'Home' ? 1 : -1));
+  else if (code === 'Enter' || code === 'NumpadEnter' || code === 'Space') {
+    const at = popup.at;
+    closePopup();
+    if (at !== -1) pickOption(select, at);
+  } else if (code === 'Escape' || code === 'Tab') closePopup();
 };
 
 const releaseField = () => {
@@ -288,7 +356,25 @@ const releaseField = () => {
   sliding = null;
 };
 
-// what a key does in the field with focus, once the page has heard the key and left it alone
+// what a key does in the control with focus, once the page has heard the key and left it alone: Space clicks a button
+// or a checkbox as it comes up, Enter clicks a button, the arrows move a select's option or open its list
+const keyControl = (control, code, down) => {
+  const name = control.localName;
+  if (name === 'select') {
+    if (!down || control.disabled || control._many()) return;
+    if (code === 'ArrowDown' || code === 'ArrowUp') pickOption(control, nextOption(control, control.selectedIndex, code === 'ArrowDown' ? 1 : -1));
+    else if (code === 'Space') openList(control);
+    return;
+  }
+  const button = name === 'button' || (name === 'input' && [ 'button', 'submit', 'reset', 'checkbox', 'radio', 'image' ].includes(control.type));
+  if (button) {
+    if ((code === 'Space' && !down) || (code === 'Enter' && down && control.type !== 'checkbox' && control.type !== 'radio')) control.click();
+    return;
+  }
+  if (down && control instanceof HTMLInputElement) keyField(control, code);
+};
+
+// what a key does in the field with focus
 const keyField = (field, code) => {
   if (field.type === 'range') {
     const by = code === 'ArrowRight' || code === 'ArrowUp' ? 1 : code === 'ArrowLeft' || code === 'ArrowDown' ? -1 : 0;
@@ -298,7 +384,7 @@ const keyField = (field, code) => {
   if (!field._typed()) return;
   if (code === 'Backspace') field._erase();
   else if (code === 'Enter' && field.localName === 'textarea') field._type('\n');
-  else if (code === 'Enter' || code === 'NumpadEnter') field.form?.dispatchEvent(new DOMEvent('submit', { bubbles: true, cancelable: true, submitter: null }));
+  else if (code === 'Enter' || code === 'NumpadEnter') submitForm(field.form, null);
 };
 
 // --- fingers: each a pointer of its own, a touch in the touch events, and for a tap the mouse events a page
@@ -325,6 +411,11 @@ const touchList = target => [ ...touches.values() ].map(t => ({
 
 const dispatchTouch = (type, id, x, y, force, mods) => {
   const down = type === 7, up = type === 8, cancel = type === 10;
+  // a select's list open: the finger lifted picks the row under it, or shuts it
+  if (popup.select !== null) {
+    if (up) listPointer(2, x, y);
+    return;
+  }
   let touch = touches.get(id);
   if (down) {
     if (touches.size === 0) primaryTouch = id;
@@ -360,6 +451,10 @@ const dispatchTouch = (type, id, x, y, force, mods) => {
   if (up && primary && !touch.moved) {
     dispatchPointerAs([ 'mousemove' ], x, y, -1, 0, mods);
     dispatchPointerAs([ 'mousedown' ], x, y, 0, 1, mods);
+    pressField(target, x);
+    // (the tap is over: the list it opened waits for the next)
+    listOpened = false;
+    releaseField();
     dispatchPointerAs([ 'mouseup', 'click' ], x, y, 0, 0, mods);
   }
 };
@@ -392,6 +487,15 @@ const dispatchInput = () => {
       continue;
     }
     if (type !== 3 && type !== 6) debug(`input ${[ '', 'button down', 'button up', '', 'key down', 'key up' ][type]} ${type < 3 ? `${button} at ${Math.round(x)},${Math.round(y)}` : eventCode(i)} (frame ${presented})`);
+    if (popup.select !== null) {
+      if (type <= 3) {
+        if (type === 1 || type === 2) buttons = type === 1 ? buttons | buttonBit(button) : buttons & ~buttonBit(button);
+        if (type === 3 || button === 0) listPointer(type, x, y);
+        pointerX = x;
+        pointerY = y;
+      } else if (type === 4) listKey(eventCode(i));
+      continue;
+    }
     if (type === 1) {
       buttons |= buttonBit(button);
       const target = dispatchPointer(button === 2 ? [ 'pointerdown', 'mousedown', 'contextmenu' ] : [ 'pointerdown', 'mousedown' ], x, y, button, mods);
@@ -424,7 +528,7 @@ const dispatchInput = () => {
       const left = target.dispatchEvent(new DOMEvent(type === 4 ? 'keydown' : 'keyup', modifiers({
         bubbles: true, cancelable: true, code, key: key || 'Unidentified', repeat: event[5] !== 0, location: 0, isComposing: false,
       }, mods)));
-      if (type === 4 && left && target instanceof HTMLInputElement) keyField(target, code);
+      if (left && target !== document.body && target.nodeType === 1) keyControl(target, code, type === 4);
     }
   }
 };
@@ -460,6 +564,7 @@ const tick = () => {
       quit();
     }
     if (status === 2) {
+      closePopup();
       syncWindowSize();
       frameInterval = displayInterval();
     }
@@ -475,8 +580,11 @@ const tick = () => {
     if (focused !== document._focused) {
       debug(focused ? 'window focused' : 'window lost focus');
       document._focused = focused;
-      // as a browser frees it when its window stops being the front one
-      if (!focused) lockPointer(null);
+      // as a browser frees it, and shuts a select's list, when its window stops being the front one
+      if (!focused) {
+        lockPointer(null);
+        closePopup();
+      }
       globalThis.dispatchEvent(new DOMEvent(focused ? 'focus' : 'blur'));
     }
     visible = alwaysRender || onScreen();

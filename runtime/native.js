@@ -313,6 +313,13 @@ export const htmlComputed = id => {
   return found === 1 ? out : null;
 };
 
+/** How long the element's transition of a CSS property lasts with its delay, in seconds: 0 when none covers it. */
+export const htmlTransition = (id, property) => {
+  let out = 0;
+  Porffor.c`{ char *p = pw_cstr(${property}); ${out} = porth_html_transition((int)NUM(${id}), p); free(p); }`;
+  return out;
+};
+
 /** Paints again only where the canvases in the page are: whether it did. */
 export const htmlRepaintCanvases = canvases => {
   let out = 0;

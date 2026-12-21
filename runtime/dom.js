@@ -1,7 +1,7 @@
 // the slice of the DOM that rendering code touches: elements, events with bubbling, document and window
 import { decodeImageBytes, encodePng, pngUrl, screenScale, setPointerLock, setFullscreen, safeArea, touchPrimary } from './native.js';
 import { readUrl, fileUrlPath } from './resources.js';
-import { touch, ATTRS, CONTENT } from './dom-changes.js';
+import { touch, ATTRS, CONTENT, transitionWatch } from './dom-changes.js';
 import { CSSStyleDeclaration } from './style.js';
 
 // --- events
@@ -35,6 +35,7 @@ export class DOMEventTarget {
     let list = this._listeners.get(type);
     if (!list) this._listeners.set(type, list = []);
     if (list.some(x => x.listener === listener)) return;
+    if (type === 'transitionend') transitionWatch.on = true;
     list.push({ listener, once: typeof options === 'object' && options !== null && !!options.once });
   }
   removeEventListener(type, listener) {
@@ -75,9 +76,17 @@ export class DOMEventTarget {
       if (this !== document && !path.includes(document) && this !== windowTarget) path.push(document);
       if (this !== windowTarget) path.push(windowTarget);
     }
+    // a click does what its element does (a checkbox toggles, a label clicks its control), unless a listener cancels it:
+    // a checkbox is toggled before the listeners hear the click, and back if they cancel it, as in a browser
+    const activated = event.type === 'click' ? activationTarget(path, event.bubbles) : null;
+    const undo = activated === null ? null : activated._preActivate();
     for (const node of path) {
       node._invoke(event, node === windowTarget ? globalThis : node);
       if (event._stopped) break;
+    }
+    if (activated !== null) {
+      if (event.defaultPrevented) activated._cancelActivation(undo);
+      else activated._activate(event, undo);
     }
     return !event.defaultPrevented;
   }
@@ -86,6 +95,16 @@ export class DOMEventTarget {
 const windowTarget = new DOMEventTarget();
 /** Whether an event of the type sent to the window would be heard: by a listener, or by an on<type> handler. */
 export const windowHears = type => typeof globalThis['on' + type] === 'function' || (windowTarget._listeners?.get(type)?.length ?? 0) > 0;
+
+// the element whose activation a click runs: its target's own, else (when it bubbles) its nearest ancestor's
+const activationTarget = (path, bubbles) => {
+  const count = bubbles ? path.length : 1;
+  for (let i = 0; i < count; i++) {
+    const node = path[i];
+    if (node._activates !== undefined && node._activates()) return node;
+  }
+  return null;
+};
 
 // --- nodes
 
@@ -915,7 +934,7 @@ export class HTMLElement extends DOMNode {
     if (name === 'id') this.id = value;
     else if (name === 'class') this.className = value;
     else if (textProperties.has(name)) this[name] = value;
-    else if (flagProperties.has(name)) this[name] = true;
+    else if (flagProperties.has(name) && this._ownsFlags !== true) this[name] = true;
     // a canvas's or an image's size
     else if ((name === 'width' || name === 'height') && typeof this[name] === 'number') this[name] = parseInt(value, 10) || 0;
   }
@@ -937,7 +956,7 @@ export class HTMLElement extends DOMNode {
     if (this._attributes.delete(name)) touch(this, ATTRS, name);
     if (name === 'id') this.id = '';
     else if (name === 'class') this.className = '';
-    else if (flagProperties.has(name)) this[name] = false;
+    else if (flagProperties.has(name) && this._ownsFlags !== true) this[name] = false;
   }
   toggleAttribute(name, force) {
     const on = force === undefined ? !this.hasAttribute(name) : !!force;
@@ -996,7 +1015,8 @@ export class HTMLElement extends DOMNode {
     for (let x = this; x; x = x.parentNode) if (matchesSelector(x, selector)) return x;
     return null;
   }
-  click() { this.dispatchEvent(new DOMEvent('click', { bubbles: true, cancelable: true })); }
+  // (a disabled control is not clicked at all)
+  click() { if (!(this.disabled && formTags.has(this.localName))) this.dispatchEvent(new DOMEvent('click', { bubbles: true, cancelable: true })); }
   checkVisibility() { return this.isConnected; }
   animate() { return { cancel() {}, finish() {}, play() {}, pause() {}, finished: Promise.resolve(), addEventListener() {} }; }
   getAnimations() { return []; }
@@ -1245,6 +1265,56 @@ export class HTMLInputElement extends HTMLElement {
   constructor(tag = 'input') {
     super(tag);
     this._value = null;
+    // checked, once a script or a click set it: the attribute until then
+    this._checked = null;
+    this.indeterminate = false;
+  }
+  /** Whether a checkbox or a radio button is checked. Drawn as the checked attribute (porth_html.cpp matches :checked by it). */
+  get checked() { return this._checked ?? this._attributes.has('checked'); }
+  set checked(on) {
+    on = !!on;
+    if (this._checked === on) return;
+    this._checked = on;
+    touch(this, ATTRS, 'checked');
+    if (on && this.type === 'radio') for (const other of radioGroup(this)) if (other !== this) other.checked = false;
+  }
+  // (the attribute is only the default: setting it leaves a checked a script or a click gave alone)
+  get _ownsFlags() { return true; }
+  get defaultChecked() { return this._attributes.has('checked'); }
+  set defaultChecked(on) { this._flag('checked', on); }
+  // a click's: a checkbox toggles, a radio button is checked (and back, when the click is cancelled), a submit button
+  // submits its form, a reset button resets it
+  _activates() { return !this.disabled && this.localName === 'input' && activatedTypes.has(this.type); }
+  _preActivate() {
+    const type = this.type;
+    if (type === 'checkbox') {
+      const was = [ this.checked, this.indeterminate ];
+      this.checked = !this.checked;
+      this.indeterminate = false;
+      return was;
+    }
+    if (type !== 'radio') return null;
+    const was = radioGroup(this).find(x => x.checked) ?? null;
+    this.checked = true;
+    return [ was ];
+  }
+  _cancelActivation(undo) {
+    if (this.type === 'checkbox') {
+      this.checked = undo[0];
+      this.indeterminate = undo[1];
+    } else if (this.type === 'radio') {
+      if (undo[0] !== null) undo[0].checked = true;
+      else this.checked = false;
+    }
+  }
+  _activate(event, undo) {
+    const type = this.type;
+    if (type === 'checkbox' || type === 'radio') {
+      if (type === 'radio' && undo[0] === this) return;
+      this.dispatchEvent(new DOMEvent('input', { bubbles: true }));
+      this.dispatchEvent(new DOMEvent('change', { bubbles: true }));
+    } else if (type === 'submit' || type === 'image') submitForm(this.form, this);
+    else if (type === 'reset') this.form?.reset?.();
   }
   // (React sets the property, not the attribute; setAttribute sets the property back, which stops at the same value)
   get type() { return this.localName === 'input' ? (this._attributes.get('type') ?? 'text').toLowerCase() : this.localName; }
@@ -1312,8 +1382,213 @@ export class HTMLInputElement extends HTMLElement {
     return this._set(min + this._at() * (max - min) + by * step);
   }
 }
+const activatedTypes = new Set([ 'checkbox', 'radio', 'submit', 'image', 'reset' ]);
+
+// the radio buttons of the same name as one, in its form or, outside any, in the page (or its own detached tree)
+const radioGroup = input => {
+  const name = input.name, form = input.form, out = [];
+  if (name === '') return [ input ];
+  let root = form ?? input;
+  if (form === null) while (root.parentNode !== null) root = root.parentNode;
+  const visit = node => {
+    for (const child of node.childNodes) {
+      if (child.nodeType !== 1) continue;
+      if (child instanceof HTMLInputElement && child.type === 'radio' && child.name === name && child.form === form) out.push(child);
+      visit(child);
+    }
+  };
+  visit(root);
+  return out.includes(input) ? out : [ ...out, input ];
+};
+
+// a form submitted by a button or by Enter in a field: the page hears submit, and nothing navigates
+export const submitForm = (form, submitter) => {
+  if (form) form.dispatchEvent(new DOMEvent('submit', { bubbles: true, cancelable: true, submitter }));
+};
+
 elementFactories.input = () => new HTMLInputElement();
 elementFactories.textarea = () => new HTMLInputElement('textarea');
+
+const formTags = new Set([ 'input', 'button', 'select', 'textarea', 'option', 'optgroup', 'fieldset' ]);
+const labelable = new Set([ 'input', 'button', 'select', 'textarea', 'meter', 'output', 'progress' ]);
+// what a press elsewhere in a label does not pass to its control: a press on the control, or on another control in it
+const interactive = new Set([ 'a', 'button', 'input', 'select', 'textarea', 'label', 'details', 'iframe', 'video', 'audio' ]);
+
+/** A <label>: a click on it, outside its control, clicks the control (a field takes the focus instead). */
+export class HTMLLabelElement extends HTMLElement {
+  constructor() { super('label'); }
+  get htmlFor() { return this._attributes.get('for') ?? ''; }
+  set htmlFor(id) { this.setAttribute('for', id); }
+  get control() {
+    const id = this._attributes.get('for');
+    if (id !== undefined) {
+      const found = document._find(document, x => x._idValue === id);
+      return found !== null && labelable.has(found.localName) && !(found.localName === 'input' && found.type === 'hidden') ? found : null;
+    }
+    const visit = node => {
+      for (const child of node.childNodes) {
+        if (child.nodeType !== 1) continue;
+        if (labelable.has(child.localName) && !(child.localName === 'input' && child.type === 'hidden')) return child;
+        const deeper = visit(child);
+        if (deeper !== null) return deeper;
+      }
+      return null;
+    };
+    return visit(this);
+  }
+  get form() { return this.control?.form ?? null; }
+  _activates() { return true; }
+  _preActivate() { return null; }
+  _cancelActivation() {}
+  _activate(event) {
+    const control = this.control;
+    if (control === null || control.disabled) return;
+    for (let x = event.target; x !== null && x !== this; x = x.parentNode) if (x === control || interactive.has(x.localName)) return;
+    if (control instanceof HTMLInputElement && control._typed()) control.focus();
+    else control.click();
+  }
+}
+elementFactories.label = () => new HTMLLabelElement();
+
+/** A <button>: in a form, a click submits it (type=submit, the default) or resets it. */
+export class HTMLButtonElement extends HTMLElement {
+  constructor() { super('button'); }
+  get type() {
+    const type = (this._attributes.get('type') ?? '').toLowerCase();
+    return type === 'button' || type === 'reset' ? type : 'submit';
+  }
+  set type(value) { if (this._attributes.get('type') !== String(value)) this.setAttribute('type', value); }
+  get value() { return this._attributes.get('value') ?? ''; }
+  set value(value) { if (this._attributes.get('value') !== String(value)) this.setAttribute('value', value); }
+  get name() { return this._attributes.get('name') ?? ''; }
+  set name(value) { if (this._attributes.get('name') !== String(value)) this.setAttribute('name', value); }
+  get form() { return this.closest('form'); }
+  _activates() { return !this.disabled; }
+  _preActivate() { return null; }
+  _cancelActivation() {}
+  _activate() {
+    if (this.type === 'submit') submitForm(this.form, this);
+    else if (this.type === 'reset') this.form?.reset?.();
+  }
+}
+elementFactories.button = () => new HTMLButtonElement();
+
+/** An <option>. selected is the attribute until a script or the user picks one; a <select> shows one at a time. */
+export class HTMLOptionElement extends HTMLElement {
+  constructor() {
+    super('option');
+    this._selected = null;
+  }
+  get _ownsFlags() { return true; }
+  get _select() {
+    const parent = this.parentNode;
+    if (parent instanceof HTMLSelectElement) return parent;
+    return parent?.localName === 'optgroup' && parent.parentNode instanceof HTMLSelectElement ? parent.parentNode : null;
+  }
+  _own() { return this._selected ?? this._attributes.has('selected'); }
+  get selected() {
+    const select = this._select;
+    return select === null || select._many() ? this._own() : select.selectedIndex === this.index;
+  }
+  set selected(on) {
+    on = !!on;
+    const select = this._select;
+    if (on && select !== null && !select._many()) for (const other of select._options()) if (other !== this && other._own()) other._mark(false);
+    this._mark(on);
+  }
+  _mark(on) {
+    if (this._selected === on) return;
+    this._selected = on;
+    touch(this, ATTRS, 'selected');
+  }
+  get defaultSelected() { return this._attributes.has('selected'); }
+  set defaultSelected(on) { this._flag('selected', on); }
+  get value() { return this._attributes.get('value') ?? this.text; }
+  set value(value) { if (this._attributes.get('value') !== String(value)) this.setAttribute('value', value); }
+  /** Its text, its white space collapsed. */
+  get text() { return this.textContent.replace(/\s+/g, ' ').trim(); }
+  set text(value) { this.textContent = value; }
+  get label() { return this._attributes.get('label') ?? this.text; }
+  set label(value) { this.setAttribute('label', value); }
+  get index() { return this._select?._options().indexOf(this) ?? 0; }
+  get form() { return this._select?.form ?? null; }
+  get disabled() { return this._attributes.has('disabled') || (this.parentNode?.localName === 'optgroup' && this.parentNode._attributes.has('disabled')); }
+  set disabled(on) { this._flag('disabled', on); }
+}
+elementFactories.option = () => new HTMLOptionElement();
+
+/** A <select> that shows one option at a time: runtime/overlay.js draws its list when it is pressed. */
+export class HTMLSelectElement extends HTMLElement {
+  constructor() { super('select'); }
+  /** Its options, those in its optgroups among them, in order. */
+  _options() {
+    const out = [];
+    for (const child of this.childNodes) {
+      if (child instanceof HTMLOptionElement) out.push(child);
+      else if (child.localName === 'optgroup') for (const inner of child.childNodes) if (inner instanceof HTMLOptionElement) out.push(inner);
+    }
+    return out;
+  }
+  // a list box, which porth does not draw as one: several options picked, or several rows shown
+  _many() { return this.multiple || (parseInt(this._attributes.get('size') ?? '', 10) || 1) > 1; }
+  get options() {
+    const list = this._options();
+    list.item = i => list[i] ?? null;
+    list.namedItem = name => list.find(x => x._idValue === name || x.getAttribute('name') === name) ?? null;
+    list.selectedIndex = this.selectedIndex;
+    return list;
+  }
+  get length() { return this._options().length; }
+  item(i) { return this._options()[i] ?? null; }
+  namedItem(name) { return this.options.namedItem(name); }
+  get selectedOptions() { return this._options().filter(x => x.selected); }
+  // one shown: the last marked selected, else the first that can be
+  get selectedIndex() {
+    const options = this._options();
+    let at = -1;
+    for (let i = 0; i < options.length; i++) {
+      if (!options[i]._own()) continue;
+      at = i;
+      if (this._many()) break;
+    }
+    if (at === -1 && !this._many()) at = options.findIndex(x => !x.disabled);
+    return at;
+  }
+  set selectedIndex(at) {
+    const options = this._options();
+    for (let i = 0; i < options.length; i++) options[i]._mark(i === at);
+  }
+  get value() {
+    const at = this.selectedIndex;
+    return at === -1 ? '' : this._options()[at].value;
+  }
+  set value(value) {
+    value = String(value);
+    let found = false;
+    for (const option of this._options()) {
+      const pick = !found && option.value === value;
+      if (pick) found = true;
+      option._mark(pick);
+    }
+  }
+  get type() { return this.multiple ? 'select-multiple' : 'select-one'; }
+  get multiple() { return this._attributes.has('multiple'); }
+  set multiple(on) { this._flag('multiple', on); }
+  get name() { return this._attributes.get('name') ?? ''; }
+  set name(value) { if (this._attributes.get('name') !== String(value)) this.setAttribute('name', value); }
+  get form() { return this.closest('form'); }
+  add(option, before) {
+    const ref = typeof before === 'number' ? this._options()[before] ?? null : before ?? null;
+    if (ref !== null && ref.parentNode !== null) ref.parentNode.insertBefore(option, ref);
+    else this.appendChild(option);
+  }
+  // remove() with no index takes the select itself away, as an element's does
+  remove(...index) {
+    if (index.length === 0) return super.remove();
+    this._options()[index[0]]?.remove();
+  }
+}
+elementFactories.select = () => new HTMLSelectElement();
 
 export class HTMLImageElement extends HTMLElement {
   constructor(width, height) {
@@ -1542,5 +1817,18 @@ globalThis.getSelection = () => selection;
 document.getSelection = globalThis.getSelection;
 globalThis.HTMLInputElement = HTMLInputElement;
 globalThis.HTMLTextAreaElement = HTMLInputElement;
+globalThis.HTMLLabelElement = HTMLLabelElement;
+globalThis.HTMLButtonElement = HTMLButtonElement;
+globalThis.HTMLSelectElement = HTMLSelectElement;
+globalThis.HTMLOptionElement = HTMLOptionElement;
+globalThis.Option = class Option extends HTMLOptionElement {
+  constructor(text = '', value, defaultSelected = false, selected = false) {
+    super();
+    if (text !== '') this.text = text;
+    if (value !== undefined) this.value = value;
+    if (defaultSelected) this.defaultSelected = true;
+    if (selected) this.selected = true;
+  }
+};
 globalThis.HTMLImageElement = HTMLImageElement;
 globalThis.Image = HTMLImageElement;
