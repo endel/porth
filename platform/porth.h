@@ -20,6 +20,13 @@ double porth_height(void);
 double porth_scale(void);
 /** devicePixelRatio of the primary display, usable before a window exists. */
 double porth_screen_scale(void);
+/** Whether the window's WebGL canvas is premultiplied with alpha: then the page's background shows through it. */
+void porth_gl_backdrop(int on);
+/** A window for a page with no canvas, drawn without a graphics API; closed (porth_page_close) for a canvas's. */
+int porth_page_open(const char *title, double w, double h);
+void porth_page_close(void);
+/** The window's canvas's CSS box as fractions of the window: its buffer is drawn there. */
+void porth_canvas_box(double x, double y, double w, double h);
 // the calling thread's CPU time in ms (win32/porth_win32.c on Windows)
 double porth_thread_time(void);
 

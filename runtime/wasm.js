@@ -68,7 +68,7 @@ static int pw_wasm_import(void *host_data, void *ctx, const wasmz_val_t *params,
 
 const lastError = () => {
   let out = '';
-  Porffor.c`out = pw_str(pw_wasm_error);`;
+  Porffor.c`${out} = pw_str(pw_wasm_error);`;
   return out;
 };
 
@@ -154,7 +154,7 @@ class Module {
     let handle = 0;
     Porffor.c`{
       wasmz_module_t *m = NULL;
-      if (!pw_wasm_failed(wasmz_module_new(pw_wasm_engine(), (const uint8_t *)PW_VIEW(bytes), (size_t)NUM(size), &m))) handle = (f64)(uintptr_t)m;
+      if (!pw_wasm_failed(wasmz_module_new(pw_wasm_engine(), (const uint8_t *)PW_VIEW(${bytes}), (size_t)NUM(${size}), &m))) ${handle} = (f64)(uintptr_t)m;
     }`;
     if (handle === 0) throw new CompileError(`WebAssembly.Module: ${lastError()}`);
     this._handle = handle;
@@ -175,13 +175,13 @@ const running = [];
 
 const argAt = slot => {
   let out = 0;
-  Porffor.c`out = pw_wasm_args[(int)NUM(slot)];`;
+  Porffor.c`${out} = pw_wasm_args[(int)NUM(${slot})];`;
   return out;
 };
 
 const dispatchImport = id => {
   let count = 0;
-  Porffor.c`count = pw_wasm_argc;`;
+  Porffor.c`${count} = pw_wasm_argc;`;
   const args = [];
   for (let i = 0; i < count; i++) args.push(argAt(i));
   const instance = running[running.length - 1];
@@ -200,7 +200,7 @@ const dispatchImport = id => {
 };
 globalThis.__porth_wasmDispatch = dispatchImport;
 const setDispatcher = fn => {
-  Porffor.c`pw_wasm_dispatcher = fn;`;
+  Porffor.c`pw_wasm_dispatcher = ${fn};`;
 };
 setDispatcher(dispatchImport);
 
@@ -213,12 +213,12 @@ const defineImportFunction = (linker, moduleName, fieldName, type, fn) => {
   const resultKind = type.results.length > 0 ? type.results[0] : 0;
   let ok = 0;
   Porffor.c`{
-    char *mod = pw_cstr(moduleName), *field = pw_cstr(fieldName);
-    const int slot = (int)NUM(id);
+    char *mod = pw_cstr(${moduleName}), *field = pw_cstr(${fieldName});
+    const int slot = (int)NUM(${id});
     if (slot < PW_WASM_MAX_IMPORTS) {
-      pw_wasm_import_result[slot] = (int)NUM(resultKind);
-      ok = !pw_wasm_failed(wasmz_linker_define_func((wasmz_linker_t *)(uintptr_t)NUM(linker), mod, field,
-        (const wasmz_val_kind_t *)PW_VIEW(params), (size_t)NUM(paramCount), (const wasmz_val_kind_t *)PW_VIEW(results), (size_t)NUM(resultCount),
+      pw_wasm_import_result[slot] = (int)NUM(${resultKind});
+      ${ok} = !pw_wasm_failed(wasmz_linker_define_func((wasmz_linker_t *)(uintptr_t)NUM(${linker}), mod, field,
+        (const wasmz_val_kind_t *)PW_VIEW(${params}), (size_t)NUM(${paramCount}), (const wasmz_val_kind_t *)PW_VIEW(${results}), (size_t)NUM(${resultCount}),
         pw_wasm_import, (void *)(intptr_t)slot));
     } else snprintf(pw_wasm_error, sizeof(pw_wasm_error), "too many imported functions");
     free(mod);
@@ -231,10 +231,10 @@ const defineImportGlobal = (linker, moduleName, fieldName, kind, value) => {
   const number = Number(value);
   let ok = 0;
   Porffor.c`{
-    char *mod = pw_cstr(moduleName), *field = pw_cstr(fieldName);
+    char *mod = pw_cstr(${moduleName}), *field = pw_cstr(${fieldName});
     wasmz_val_t v;
-    pw_wasm_set(&v, (int)NUM(kind), NUM(number));
-    ok = !pw_wasm_failed(wasmz_linker_define_global((wasmz_linker_t *)(uintptr_t)NUM(linker), mod, field, v));
+    pw_wasm_set(&v, (int)NUM(${kind}), NUM(${number}));
+    ${ok} = !pw_wasm_failed(wasmz_linker_define_global((wasmz_linker_t *)(uintptr_t)NUM(${linker}), mod, field, v));
     free(mod);
     free(field);
   }`;
@@ -257,7 +257,7 @@ class Memory {
   _size() {
     const instance = this._instance;
     let out = 0;
-    Porffor.c`out = (f64)wasmz_instance_memory_size((wasmz_instance_t *)(uintptr_t)NUM(instance));`;
+    Porffor.c`${out} = (f64)wasmz_instance_memory_size((wasmz_instance_t *)(uintptr_t)NUM(${instance}));`;
     return out;
   }
   // the module's bytes into the mirror; a memory that grew gets a new mirror, as a grown buffer is a new one
@@ -267,14 +267,14 @@ class Memory {
     const size = this._size();
     if (this._mirror.byteLength !== size) this._mirror = new ArrayBuffer(size);
     const mirror = this._mirror;
-    Porffor.c`memcpy(PW_ARRAYBUFFER(mirror), wasmz_instance_memory((wasmz_instance_t *)(uintptr_t)NUM(instance)), (size_t)NUM(size));`;
+    Porffor.c`memcpy(PW_ARRAYBUFFER(${mirror}), wasmz_instance_memory((wasmz_instance_t *)(uintptr_t)NUM(${instance})), (size_t)NUM(${size}));`;
   }
   // the mirror into the module's bytes
   _push() {
     const instance = this._instance;
     if (instance === 0) return;
     const mirror = this._mirror, size = Math.min(mirror.byteLength, this._size());
-    Porffor.c`memcpy(wasmz_instance_memory((wasmz_instance_t *)(uintptr_t)NUM(instance)), PW_ARRAYBUFFER(mirror), (size_t)NUM(size));`;
+    Porffor.c`memcpy(wasmz_instance_memory((wasmz_instance_t *)(uintptr_t)NUM(${instance})), PW_ARRAYBUFFER(${mirror}), (size_t)NUM(${size}));`;
   }
   grow(pages) {
     const instance = this._instance, before = this._mirror.byteLength / 65536;
@@ -285,7 +285,7 @@ class Memory {
       return before;
     }
     let got = -1;
-    Porffor.c`got = (f64)wasmz_instance_memory_grow((wasmz_instance_t *)(uintptr_t)NUM(instance), (uint64_t)NUM(pages));`;
+    Porffor.c`${got} = (f64)wasmz_instance_memory_grow((wasmz_instance_t *)(uintptr_t)NUM(${instance}), (uint64_t)NUM(${pages}));`;
     if (got < 0) throw new RangeError('WebAssembly.Memory.grow: could not grow');
     // what the page wrote to the old mirror stays: the new one starts as it, not as the module's copy
     const grown = new ArrayBuffer(this._size());
@@ -323,17 +323,17 @@ const exportSignature = (handle, name) => {
   const kinds = new Int32Array(64);
   let slot = -1, paramCount = 0, resultCount = 0, resultKind = 0;
   Porffor.c`{
-    char *field = pw_cstr(name);
+    char *field = pw_cstr(${name});
     uint32_t fi = 0;
     size_t pc = 0, rc = 0;
-    if (wasmz_instance_export_func_info((wasmz_instance_t *)(uintptr_t)NUM(handle), field, &fi, &pc, &rc) == 0) {
+    if (wasmz_instance_export_func_info((wasmz_instance_t *)(uintptr_t)NUM(${handle}), field, &fi, &pc, &rc) == 0) {
       wasmz_val_kind_t rk[8];
       size_t pn = 0, rn = 0;
-      wasmz_instance_func_sig((wasmz_instance_t *)(uintptr_t)NUM(handle), fi, (wasmz_val_kind_t *)PW_VIEW(kinds), 64, &pn, rk, 8, &rn);
-      slot = (f64)fi;
-      paramCount = (f64)pc;
-      resultCount = (f64)rc;
-      if (rc > 0) resultKind = (f64)rk[0];
+      wasmz_instance_func_sig((wasmz_instance_t *)(uintptr_t)NUM(${handle}), fi, (wasmz_val_kind_t *)PW_VIEW(${kinds}), 64, &pn, rk, 8, &rn);
+      ${slot} = (f64)fi;
+      ${paramCount} = (f64)pc;
+      ${resultCount} = (f64)rc;
+      if (rc > 0) ${resultKind} = (f64)rk[0];
     }
     free(field);
   }`;
@@ -344,20 +344,20 @@ const callExport = (handle, slot, kinds, given, paramCount, resultCount, resultK
   let out = 0;
   Porffor.c`{
     wasmz_val_t in[64], res[8];
-    const double *values = (const double *)PW_VIEW(given);
-    const wasmz_val_kind_t *want = (const wasmz_val_kind_t *)PW_VIEW(kinds);
-    const size_t pc = (size_t)NUM(paramCount), rc = (size_t)NUM(resultCount);
+    const double *values = (const double *)PW_VIEW(${given});
+    const wasmz_val_kind_t *want = (const wasmz_val_kind_t *)PW_VIEW(${kinds});
+    const size_t pc = (size_t)NUM(${paramCount}), rc = (size_t)NUM(${resultCount});
     for (size_t i = 0; i < pc; i++) pw_wasm_set(&in[i], (int)want[i], values[i]);
-    for (size_t i = 0; i < rc && i < 8; i++) pw_wasm_set(&res[i], (int)NUM(resultKind), 0);
-    pw_wasm_call_failed = pw_wasm_failed(wasmz_instance_call_index((wasmz_instance_t *)(uintptr_t)NUM(handle), (uint32_t)NUM(slot), in, pc, res, rc));
-    if (!pw_wasm_call_failed && rc > 0) out = pw_wasm_get(&res[0]);
+    for (size_t i = 0; i < rc && i < 8; i++) pw_wasm_set(&res[i], (int)NUM(${resultKind}), 0);
+    pw_wasm_call_failed = pw_wasm_failed(wasmz_instance_call_index((wasmz_instance_t *)(uintptr_t)NUM(${handle}), (uint32_t)NUM(${slot}), in, pc, res, rc));
+    if (!pw_wasm_call_failed && rc > 0) ${out} = pw_wasm_get(&res[0]);
   }`;
   return out;
 };
 
 const callFailed = () => {
   let out = 0;
-  Porffor.c`out = pw_wasm_call_failed;`;
+  Porffor.c`${out} = pw_wasm_call_failed;`;
   return out !== 0;
 };
 
@@ -368,7 +368,7 @@ class Instance {
       return;
     }
     let linker = 0;
-    Porffor.c`linker = (f64)(uintptr_t)wasmz_linker_new();`;
+    Porffor.c`${linker} = (f64)(uintptr_t)wasmz_linker_new();`;
     for (const entry of module._imports) {
       const value = imports?.[entry.module]?.[entry.name];
       if (entry.kind === 'function') {
@@ -385,7 +385,7 @@ class Instance {
     Porffor.c`{
       wasmz_instance_t *inst = NULL;
       pw_wasm_engine();
-      if (!pw_wasm_failed(wasmz_instance_new_with_linker(pw_wasm_store_p, (wasmz_module_t *)(uintptr_t)NUM(moduleHandle), (wasmz_linker_t *)(uintptr_t)NUM(linker), &inst))) handle = (f64)(uintptr_t)inst;
+      if (!pw_wasm_failed(wasmz_instance_new_with_linker(pw_wasm_store_p, (wasmz_module_t *)(uintptr_t)NUM(${moduleHandle}), (wasmz_linker_t *)(uintptr_t)NUM(${linker}), &inst))) ${handle} = (f64)(uintptr_t)inst;
     }`;
     if (handle === 0) throw new LinkError(`WebAssembly.Instance: ${lastError()}`);
     this._handle = handle;
@@ -408,11 +408,11 @@ class Instance {
     const handle = this._handle;
     let out = 0;
     Porffor.c`{
-      char *field = pw_cstr(name);
-      wasmz_global_t *g = wasmz_instance_export_global((wasmz_instance_t *)(uintptr_t)NUM(handle), field);
+      char *field = pw_cstr(${name});
+      wasmz_global_t *g = wasmz_instance_export_global((wasmz_instance_t *)(uintptr_t)NUM(${handle}), field);
       if (g) {
         const wasmz_val_t v = wasmz_global_get(g);
-        out = pw_wasm_get(&v);
+        ${out} = pw_wasm_get(&v);
         wasmz_global_delete(g);
       }
       free(field);
@@ -459,7 +459,7 @@ globalThis.__porth_WebAssembly = {
     // crashes in the simd build of meshoptimizer's decoder
     if (size < 256 && !process.env.PORTH_WASM_SIMD) return false;
     let ok = 0;
-    Porffor.c`ok = !pw_wasm_failed(wasmz_validate((const uint8_t *)PW_VIEW(bytes), (size_t)NUM(size)));`;
+    Porffor.c`${ok} = !pw_wasm_failed(wasmz_validate((const uint8_t *)PW_VIEW(${bytes}), (size_t)NUM(${size})));`;
     return ok !== 0;
   },
   compile(source) {

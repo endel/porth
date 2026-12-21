@@ -117,7 +117,13 @@ pub fn build(b: *std.Build) void {
     // its counts merged with the first's (llvm-profdata merge first.profdata second.profraw) for the final build
     if (pgo_gen) |runtime| {
         c_flags.appendSlice(b.allocator, &.{ if (pgo_use != null) "-fcs-profile-generate" else "-fprofile-generate", "-mllvm", "-enable-name-compression=false" }) catch @panic("OOM");
-        mod.addObjectFile(.{ .cwd_relative = runtime });
+        // "zig": the runtime from platform/profile, compiled here (the other platforms' files are empty off their own)
+        // Without InstrProfilingVersionVar.c: linked as an object, not from an archive, its weak version would win over
+        // the units' own and the profile lose its IR-level flag, which -fprofile-use then misreads
+        if (std.mem.eql(u8, runtime, "zig")) {
+            mod.addIncludePath(b.path("platform/profile"));
+            mod.addCSourceFiles(.{ .root = b.path("platform/profile"), .files = &.{ "InstrProfiling.c", "InstrProfilingBuffer.c", "InstrProfilingFile.c", "InstrProfilingInternal.c", "InstrProfilingMerge.c", "InstrProfilingMergeFile.c", "InstrProfilingNameVar.c", "InstrProfilingPlatformDarwin.c", "InstrProfilingPlatformLinux.c", "InstrProfilingPlatformWindows.c", "InstrProfilingUtil.c", "InstrProfilingValue.c", "InstrProfilingWriter.c", "WindowsMMap.c", "porth_profile_runtime.c" }, .flags = &.{ "-O2", "-fno-sanitize=all", "-DCOMPILER_RT_HAS_ATOMICS=1", "-DCOMPILER_RT_HAS_FCNTL_LCK=1", "-DCOMPILER_RT_HAS_UNAME=1", "-Wno-everything" } });
+        } else mod.addObjectFile(.{ .cwd_relative = runtime });
     }
     if (pgo_use) |file| c_flags.appendSlice(b.allocator, &.{ b.fmt("-fprofile-use={s}", .{file}), "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date" }) catch @panic("OOM");
     // With counts LLVM knows which blocks of a function never run: moved out into functions of their own
@@ -185,10 +191,14 @@ pub fn build(b: *std.Build) void {
     const platform_flags = std.mem.concat(b.allocator, []const u8, &.{ &.{ "-O2", "-ffunction-sections", "-fdata-sections" }, hidden }) catch @panic("OOM");
     mod.addCSourceFiles(.{
         .root = b.path("platform"),
-        .files = &.{ "porth_gl.c", "porth_glq.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c", "porth_workers.c" },
+        .files = &.{ "porth_gl.c", "porth_gl_stage.c", "porth_glq.c", "porth_canvas.c", "porth_mem.c", "porth_audio.c", "porth_workers.c" },
         .flags = platform_flags,
     });
     if (os == .macos) mod.addCSourceFile(.{ .file = b.path("platform/porth_new.c"), .flags = platform_flags });
+    // images stb_image cannot read (WebP, AVIF), through the system's decoders
+    if (os == .macos or os == .ios) {
+        for ([_][]const u8{ "ImageIO", "CoreGraphics", "CoreFoundation" }) |framework| mod.linkFramework(framework, .{});
+    }
     // the name is which directory the program's saved data goes in
     mod.addCSourceFile(.{
         .file = b.path("platform/porth.c"),
@@ -219,11 +229,20 @@ pub fn build(b: *std.Build) void {
     mod.addCSourceFiles(.{
         .root = plutovg.path("source"),
         .files = &.{
-            "plutovg-blend.c",  "plutovg-canvas.c", "plutovg-font.c", "plutovg-ft-math.c",   "plutovg-ft-raster.c", "plutovg-ft-stroker.c",
+            "plutovg-blend.c",  "plutovg-canvas.c", "plutovg-font.c", "plutovg-ft-math.c",   "plutovg-ft-stroker.c",
             "plutovg-matrix.c", "plutovg-paint.c",  "plutovg-path.c", "plutovg-rasterize.c", "plutovg-surface.c",
         },
         .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
+    // plutovg's rasterizer, kept here for its cell pool (platform/plutovg/plutovg-ft-raster.c)
+    mod.addIncludePath(plutovg.path("source"));
+    mod.addCSourceFiles(.{
+        .root = b.path("platform/plutovg"),
+        .files = &.{"plutovg-ft-raster.c"},
+        .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+    });
+    // porth's shortcuts into plutovg's canvas state use its private header, included above (plutovg-*.h names, so nothing collides)
+    mod.addCSourceFile(.{ .file = b.path("platform/porth_vg.c"), .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" } });
 
     // WebAssembly: runtime/wasm.js calls wasmz's C API. Its package exports the interpreter's module but not the
     // C API's, so the module graph of its build.zig is repeated here, against the pinned commit.
@@ -288,6 +307,10 @@ pub fn build(b: *std.Build) void {
         mod.addCSourceFile(.{
             .file = b.path("platform/porth_gpu.c"),
             .flags = if (release) &.{ "-O2", "-ffunction-sections", "-fdata-sections", "-DPORTH_GPU_FAST" } else &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+        });
+        mod.addCSourceFile(.{
+            .file = b.path("platform/porth_gpuq.c"),
+            .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
         });
         mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ dir, "lib/libwebgpu_dawn.a" }) });
         if (os == .macos) {

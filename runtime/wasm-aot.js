@@ -20,6 +20,9 @@ int porth_aot_start(int module, void *instance);
 int porth_aot_call(int module, int index, void *instance);
 void *porth_aot_export(int module, int index, void *instance);
 const char *porth_aot_trap_message(int trap);
+extern int porth_aot_table_result;
+uint32_t porth_aot_table_size(void *table);
+int porth_aot_table_call(int module, void *table, uint32_t index);
 void *porth_aot_memory_new(uint64_t initial, uint64_t maximum);
 uint64_t porth_aot_memory_grow(void *memory, uint64_t delta);
 
@@ -56,10 +59,10 @@ const RuntimeError = globalThis.__porth_WebAssembly?.RuntimeError ?? Error;
 
 const setHooks = (importer, referrer, allocator, freer) => {
   Porffor.c`
-    pw_aot_importer = importer;
-    pw_aot_referrer = referrer;
-    pw_aot_allocator = allocator;
-    pw_aot_freer = freer;
+    pw_aot_importer = ${importer};
+    pw_aot_referrer = ${referrer};
+    pw_aot_allocator = ${allocator};
+    pw_aot_freer = ${freer};
     porth_aot_import_hook = pw_aot_import;
     porth_aot_import_ref_hook = pw_aot_import_ref;
     porth_aot_memory_hook = pw_aot_memory;
@@ -69,37 +72,37 @@ const setHooks = (importer, referrer, allocator, freer) => {
 
 const newMemory = (initial, maximum) => {
   let made = 0;
-  Porffor.c`made = (f64)(uintptr_t)porth_aot_memory_new((uint64_t)NUM(initial), (uint64_t)NUM(maximum));`;
+  Porffor.c`${made} = (f64)(uintptr_t)porth_aot_memory_new((uint64_t)NUM(${initial}), (uint64_t)NUM(${maximum}));`;
   return made;
 };
 
 const growMemory = (pointer, pages) => {
   let old = 0;
-  Porffor.c`old = (f64)(int64_t)porth_aot_memory_grow((void *)(uintptr_t)NUM(pointer), (uint64_t)NUM(pages));`;
+  Porffor.c`${old} = (f64)(int64_t)porth_aot_memory_grow((void *)(uintptr_t)NUM(${pointer}), (uint64_t)NUM(${pages}));`;
   return old;
 };
 
 const newCell = () => {
   let made = 0;
-  Porffor.c`made = (f64)(uintptr_t)calloc(1, 8);`;
+  Porffor.c`${made} = (f64)(uintptr_t)calloc(1, 8);`;
   return made;
 };
 
 const readCell = (pointer, kind) => {
   let out = 0;
   Porffor.c`{
-    void *cell = (void *)(uintptr_t)NUM(pointer);
-    const int k = (int)NUM(kind);
-    out = k == 0 ? (f64)*(int32_t *)cell : k == 1 ? (f64)*(int64_t *)cell : k == 2 ? (f64)*(float *)cell : *(double *)cell;
+    void *cell = (void *)(uintptr_t)NUM(${pointer});
+    const int k = (int)NUM(${kind});
+    ${out} = k == 0 ? (f64)*(int32_t *)cell : k == 1 ? (f64)*(int64_t *)cell : k == 2 ? (f64)*(float *)cell : *(double *)cell;
   }`;
   return out;
 };
 
 const writeCell = (pointer, kind, value) => {
   Porffor.c`{
-    void *cell = (void *)(uintptr_t)NUM(pointer);
-    const int k = (int)NUM(kind);
-    const f64 v = NUM(value);
+    void *cell = (void *)(uintptr_t)NUM(${pointer});
+    const int k = (int)NUM(${kind});
+    const f64 v = NUM(${value});
     if (k == 0) *(int32_t *)cell = (int32_t)(int64_t)v;
       else if (k == 1) *(int64_t *)cell = (int64_t)v;
       else if (k == 2) *(float *)cell = (float)v;
@@ -109,7 +112,7 @@ const writeCell = (pointer, kind, value) => {
 
 // porth_aot_args, to the page and from it
 const takeArgs = (buffer, n) => {
-  Porffor.c`memcpy(PW_VIEW(buffer), porth_aot_args, (size_t)NUM(n) * 8);`;
+  Porffor.c`memcpy(PW_VIEW(${buffer}), porth_aot_args, (size_t)NUM(${n}) * 8);`;
 };
 
 const setThrew = () => {
@@ -117,13 +120,13 @@ const setThrew = () => {
 };
 const takeThrew = () => {
   let threw = 0;
-  Porffor.c`threw = porth_aot_threw; porth_aot_threw = 0;`;
+  Porffor.c`${threw} = porth_aot_threw; porth_aot_threw = 0;`;
   return threw;
 };
 
 const trapMessage = trap => {
   let out = '';
-  Porffor.c`out = pw_str(porth_aot_trap_message((int)NUM(trap)));`;
+  Porffor.c`${out} = pw_str(porth_aot_trap_message((int)NUM(${trap})));`;
   return out;
 };
 
@@ -132,36 +135,55 @@ const trapMessage = trap => {
 const callExport = (buffer, n, module, slot, instance) => {
   let trap = 0;
   Porffor.c`{
-    f64 *values = (f64 *)PW_VIEW(buffer);
-    memcpy(porth_aot_args, values, (size_t)NUM(n) * 8);
-    trap = porth_aot_call((int)NUM(module), (int)NUM(slot), (void *)(uintptr_t)NUM(instance));
+    f64 *values = (f64 *)PW_VIEW(${buffer});
+    memcpy(porth_aot_args, values, (size_t)NUM(${n}) * 8);
+    ${trap} = porth_aot_call((int)NUM(${module}), (int)NUM(${slot}), (void *)(uintptr_t)NUM(${instance}));
     values[0] = porth_aot_args[0];
   }`;
   return trap;
 };
 
+// a table entry called with the first n of buffer's numbers: as callExport, and whether a result came back in kind[0]
+const callTable = (buffer, n, module, table, entry, kind) => {
+  let trap = 0;
+  Porffor.c`{
+    f64 *values = (f64 *)PW_VIEW(${buffer});
+    memcpy(porth_aot_args, values, (size_t)NUM(${n}) * 8);
+    ${trap} = porth_aot_table_call((int)NUM(${module}), (void *)(uintptr_t)NUM(${table}), (uint32_t)NUM(${entry}));
+    values[0] = porth_aot_args[0];
+    ((f64 *)PW_VIEW(${kind}))[0] = (f64)porth_aot_table_result;
+  }`;
+  return trap;
+};
+
+const tableSize = table => {
+  let size = 0;
+  Porffor.c`${size} = (f64)porth_aot_table_size((void *)(uintptr_t)NUM(${table}));`;
+  return size;
+};
+
 const allocInstance = module => {
   let instance = 0;
-  Porffor.c`instance = (f64)(uintptr_t)porth_aot_alloc((int)NUM(module));`;
+  Porffor.c`${instance} = (f64)(uintptr_t)porth_aot_alloc((int)NUM(${module}));`;
   return instance;
 };
 
 const startInstance = (module, instance) => {
   let trap = 0;
-  Porffor.c`trap = porth_aot_start((int)NUM(module), (void *)(uintptr_t)NUM(instance));`;
+  Porffor.c`${trap} = porth_aot_start((int)NUM(${module}), (void *)(uintptr_t)NUM(${instance}));`;
   return trap;
 };
 
 const exportAt = (module, slot, instance) => {
   let pointer = 0;
-  Porffor.c`pointer = (f64)(uintptr_t)porth_aot_export((int)NUM(module), (int)NUM(slot), (void *)(uintptr_t)NUM(instance));`;
+  Porffor.c`${pointer} = (f64)(uintptr_t)porth_aot_export((int)NUM(${module}), (int)NUM(${slot}), (void *)(uintptr_t)NUM(${instance}));`;
   return pointer;
 };
 
 const findModule = bytes => {
   const n = bytes.byteLength;
   let found = -1;
-  Porffor.c`found = porth_aot_find((const uint8_t *)PW_VIEW(bytes), (size_t)NUM(n));`;
+  Porffor.c`${found} = porth_aot_find((const uint8_t *)PW_VIEW(${bytes}), (size_t)NUM(${n}));`;
   return found;
 };
 
@@ -259,7 +281,9 @@ const callImport = (instance, id, argc) => {
   const given = [];
   for (let i = 0; i < argc; i++) given.push(args[i]);
   try {
-    return toNumber(fn(...given));
+    const out = fn(...given);
+    // a void import's value is dropped (Emscripten's memcpy returns the heap's view)
+    return importTable[id].result === 'void' ? 0 : toNumber(out);
   } catch (err) {
     thrown = err;
     setThrew();
@@ -277,6 +301,44 @@ const trapped = trap => {
   }
   throw new RuntimeError(trapMessage(trap));
 };
+
+// a module's function table, as the page reads it (Emscripten's embind calls through it): what get gives calls the
+// entry by its type. Setting and growing it from the page are not done
+const tableKind = new Float64Array(1);
+class Table {
+  constructor(module, pointer) {
+    this._module = module;
+    this._pointer = pointer;
+    this._functions = [];
+  }
+  get length() {
+    return tableSize(this._pointer);
+  }
+  get(index) {
+    index = Number(index) >>> 0;
+    if (index >= this.length) throw new RangeError(`WebAssembly.Table.get(): invalid address ${index}`);
+    let fn = this._functions[index];
+    if (fn === undefined) {
+      const module = this._module, pointer = this._pointer;
+      fn = this._functions[index] = (...given) => {
+        // the entry's arity is the C side's: what the page leaves out is 0
+        const count = Math.max(Math.min(given.length, 63), 16);
+        for (let i = 0; i < count; i++) args[i] = toNumber(given[i]);
+        const trap = callTable(args, count, module, pointer, index, tableKind);
+        if (trap !== 0) trapped(trap);
+        if (tableKind[0] < 0) throw new RuntimeError('porth: this table entry\'s type cannot be called from the page');
+        return tableKind[0] === 1 ? args[0] : undefined;
+      };
+    }
+    return fn;
+  }
+  set() {
+    throw new RuntimeError('porth: a compiled WebAssembly module\'s table cannot be set from the page yet');
+  }
+  grow() {
+    throw new RuntimeError('porth: a compiled WebAssembly module\'s table cannot be grown from the page yet');
+  }
+}
 
 // an export as a function of the page's
 const exportFunction = (module, index, instance, spec) => {
@@ -319,8 +381,9 @@ const instantiate = (module, importObject) => {
     if (x.kind === 'function') exports[x.name] = exportFunction(module, index, instance, x);
     else if (x.kind === 'memory') exports[x.name] = memoryAt(exportAt(module, index, instance));
     else if (x.kind === 'global') exports[x.name] = new Global(null, undefined, exportAt(module, index, instance), x.type);
-    // a table the page cannot call into yet: its functions are the module's
-    else exports[x.name] = { length: 0, get: () => { throw new RuntimeError('porth: a compiled WebAssembly module\'s table cannot be called from the page yet'); } };
+    else if (x.type === 'wasm_rt_funcref_table_t') exports[x.name] = new Table(module, exportAt(module, index, instance));
+    // an externref table: not the page's yet
+    else exports[x.name] = { length: 0, get: () => { throw new RuntimeError('porth: a compiled WebAssembly module\'s externref table cannot be read from the page yet'); } };
   }
   return Object.freeze(exports);
 };

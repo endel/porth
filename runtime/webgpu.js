@@ -3,7 +3,8 @@
 // platform/porth_gpu.c reads back in the same order.
 import './native.js';
 import { DOMEvent, DOMEventTarget, contextFactories } from './dom.js';
-import { showCanvas, windowDrawsWith } from './frames.js';
+import { showCanvas, windowDrawsWith, surfaceBox, frameHooks } from './frames.js';
+import { touch, ATTRS } from './dom-changes.js';
 import { stats } from './stats.js';
 import {
   TextureFormat, TextureDimension, TextureViewDimension, TextureAspect, AddressMode, FilterMode, MipmapFilterMode,
@@ -14,6 +15,10 @@ import {
 
 Porffor.c`
 #include "porth_gpu.h"
+#include "porth_canvas.h"
+uint32_t porth_html_backdrop(void);
+// Dawn through stubs that queue for its thread when PORTH_GPU_THREAD runs one (scripts/gen-gpu-queue.js)
+#include "porth_gpuq_stubs.h"
 
 #define PG_H(x) ((void *)(uintptr_t)NUM(x))
 #define PG_OUT(x) ((f64)(uintptr_t)(x))
@@ -61,7 +66,7 @@ const w = x => {
 const str = text => {
   if (text === undefined || text === null) return w(-1);
   const slot = slots++, value = String(text);
-  Porffor.c`porth_gpu_string((int)NUM(slot), pw_cstr(value));`;
+  Porffor.c`porth_gpu_string((int)NUM(${slot}), pw_cstr(${value}));`;
   w(slot);
 };
 const begin = () => {
@@ -89,13 +94,13 @@ let nextId = 16, polling = false;
 
 const eventAt = at => {
   let id = 0, status = 0, message;
-  Porffor.c`id = porth_gpu_event_id((int)NUM(at)); status = porth_gpu_event_status((int)NUM(at)); message = pw_str(porth_gpu_event_message((int)NUM(at)));`;
+  Porffor.c`${id} = porth_gpu_event_id((int)NUM(${at})); ${status} = porth_gpu_event_status((int)NUM(${at})); ${message} = pw_str(porth_gpu_event_message((int)NUM(${at})));`;
   return [ id, status, message ];
 };
 
 const poll = () => {
   let count = 0;
-  Porffor.c`count = porth_gpu_poll();`;
+  Porffor.c`${count} = porth_gpu_poll();`;
   const got = [];
   for (let i = 0; i < count; i++) got.push(eventAt(i));
   Porffor.c`porth_gpu_events_clear();`;
@@ -124,13 +129,13 @@ const wait = settle => {
 
 // started here, finished in poll
 const mapBuffer = (h, mode, from, length, id) => {
-  Porffor.c`porth_gpu_map(PG_H(h), NUM(mode), NUM(from), NUM(length), NUM(id));`;
+  Porffor.c`porth_gpu_map(PG_H(${h}), NUM(${mode}), NUM(${from}), NUM(${length}), NUM(${id}));`;
 };
 const popErrorScope = (h, id) => {
-  Porffor.c`porth_gpu_pop_error_scope(PG_H(h), NUM(id));`;
+  Porffor.c`porth_gpu_pop_error_scope(PG_H(${h}), NUM(${id}));`;
 };
 const workDone = (h, id) => {
-  Porffor.c`porth_gpu_work_done(PG_H(h), NUM(id));`;
+  Porffor.c`porth_gpu_work_done(PG_H(${h}), NUM(${id}));`;
 };
 
 class GPUError {
@@ -194,7 +199,7 @@ class GPUBuffer {
     const h = this._h, from = offset ?? 0, length = size ?? this.size - from;
     const range = new ArrayBuffer(length);
     if (!this._fresh && length > 0) {
-      Porffor.c`{ const void *mapped = wgpuBufferGetConstMappedRange(PG_H(h), (size_t)NUM(from), (size_t)NUM(length)); if (mapped) memcpy(PW_ARRAYBUFFER(range), mapped, (size_t)NUM(length)); }`;
+      Porffor.c`{ const void *mapped = wgpuBufferGetConstMappedRange(PG_H(${h}), (size_t)NUM(${from}), (size_t)NUM(${length})); if (mapped) memcpy(PW_ARRAYBUFFER(${range}), mapped, (size_t)NUM(${length})); }`;
     }
     if (this._map === 2) this._ranges.push([ from, length, range ]);
     return range;
@@ -205,12 +210,12 @@ class GPUBuffer {
     for (const [ from, length, range ] of this._ranges) this._write(from, length, range);
     this._ranges = [];
     this._map = 0;
-    Porffor.c`wgpuBufferUnmap(PG_H(h));`;
+    Porffor.c`wgpuBufferUnmap(PG_H(${h}));`;
   }
   _write(from, length, range) {
     const h = this._h;
     if (length === 0) return;
-    Porffor.c`{ void *mapped = wgpuBufferGetMappedRange(PG_H(h), (size_t)NUM(from), (size_t)NUM(length)); if (mapped) memcpy(mapped, PW_ARRAYBUFFER(range), (size_t)NUM(length)); }`;
+    Porffor.c`{ void *mapped = wgpuBufferGetMappedRange(PG_H(${h}), (size_t)NUM(${from}), (size_t)NUM(${length})); if (mapped) memcpy(mapped, PW_ARRAYBUFFER(${range}), (size_t)NUM(${length})); }`;
   }
   destroy() {
     const h = this._h;
@@ -218,7 +223,7 @@ class GPUBuffer {
     this._h = 0;
     this._ranges = [];
     this._map = 0;
-    Porffor.c`wgpuBufferDestroy(PG_H(h)); wgpuBufferRelease(PG_H(h));`;
+    Porffor.c`wgpuBufferDestroy(PG_H(${h})); wgpuBufferRelease(PG_H(${h}));`;
   }
 }
 
@@ -254,7 +259,7 @@ class GPUTexture {
     let out = 0;
     if (d === undefined || d === null) {
       if (this._plain !== null) return this._plain;
-      Porffor.c`out = PG_OUT(wgpuTextureCreateView(PG_H(h), NULL));`;
+      Porffor.c`${out} = PG_OUT(wgpuTextureCreateView(PG_H(${h}), NULL));`;
       return this._plain = new GPUTextureView(out, this);
     }
     const format = enumOf(TextureFormat, d.format), dimension = enumOf(TextureViewDimension, d.dimension), aspect = enumOf(TextureAspect, d.aspect);
@@ -265,15 +270,15 @@ class GPUTexture {
     if (made !== undefined) return made;
     Porffor.c`{
   WGPUTextureViewDescriptor view = { 0 };
-  view.format = (WGPUTextureFormat)NUM(format);
-  view.dimension = (WGPUTextureViewDimension)NUM(dimension);
-  view.aspect = (WGPUTextureAspect)NUM(aspect);
-  view.baseMipLevel = (uint32_t)NUM(baseMip);
-  view.mipLevelCount = NUM(mips) < 0 ? WGPU_MIP_LEVEL_COUNT_UNDEFINED : (uint32_t)NUM(mips);
-  view.baseArrayLayer = (uint32_t)NUM(baseLayer);
-  view.arrayLayerCount = NUM(layers) < 0 ? WGPU_ARRAY_LAYER_COUNT_UNDEFINED : (uint32_t)NUM(layers);
-  view.usage = (WGPUTextureUsage)NUM(usage);
-  out = PG_OUT(wgpuTextureCreateView(PG_H(h), &view));
+  view.format = (WGPUTextureFormat)NUM(${format});
+  view.dimension = (WGPUTextureViewDimension)NUM(${dimension});
+  view.aspect = (WGPUTextureAspect)NUM(${aspect});
+  view.baseMipLevel = (uint32_t)NUM(${baseMip});
+  view.mipLevelCount = NUM(${mips}) < 0 ? WGPU_MIP_LEVEL_COUNT_UNDEFINED : (uint32_t)NUM(${mips});
+  view.baseArrayLayer = (uint32_t)NUM(${baseLayer});
+  view.arrayLayerCount = NUM(${layers}) < 0 ? WGPU_ARRAY_LAYER_COUNT_UNDEFINED : (uint32_t)NUM(${layers});
+  view.usage = (WGPUTextureUsage)NUM(${usage});
+  ${out} = PG_OUT(wgpuTextureCreateView(PG_H(${h}), &view));
 }`;
     const view = new GPUTextureView(out, this);
     this._views.set(key, view);
@@ -290,7 +295,7 @@ class GPUTexture {
     if (h === 0 || !this._owned) return;
     this._releaseViews();
     this._h = 0;
-    Porffor.c`wgpuTextureDestroy(PG_H(h)); wgpuTextureRelease(PG_H(h));`;
+    Porffor.c`wgpuTextureDestroy(PG_H(${h})); wgpuTextureRelease(PG_H(${h}));`;
   }
 }
 
@@ -298,7 +303,7 @@ const releaseView = view => {
   const h = view._h;
   if (h === 0) return;
   view._h = 0;
-  Porffor.c`wgpuTextureViewRelease(PG_H(h));`;
+  Porffor.c`wgpuTextureViewRelease(PG_H(${h}));`;
 };
 // an attachment or binding may name the texture itself: its default view
 const viewOf = x => x._isTexture === true ? x.createView()._h : x._h;
@@ -359,7 +364,7 @@ class GPUQuerySet {
     const h = this._h;
     if (h === 0) return;
     this._h = 0;
-    Porffor.c`wgpuQuerySetDestroy(PG_H(h)); wgpuQuerySetRelease(PG_H(h));`;
+    Porffor.c`wgpuQuerySetDestroy(PG_H(${h})); wgpuQuerySetRelease(PG_H(${h}));`;
   }
 }
 
@@ -373,7 +378,7 @@ class GPURenderPipeline {
     const h = this._h;
     if (this._layouts[at] !== undefined) return this._layouts[at];
     let out = 0;
-    Porffor.c`out = PG_OUT(wgpuRenderPipelineGetBindGroupLayout(PG_H(h), (uint32_t)NUM(at)));`;
+    Porffor.c`${out} = PG_OUT(wgpuRenderPipelineGetBindGroupLayout(PG_H(${h}), (uint32_t)NUM(${at})));`;
     return this._layouts[at] = new GPUBindGroupLayout(out);
   }
 }
@@ -388,7 +393,7 @@ class GPUComputePipeline {
     const h = this._h;
     if (this._layouts[at] !== undefined) return this._layouts[at];
     let out = 0;
-    Porffor.c`out = PG_OUT(wgpuComputePipelineGetBindGroupLayout(PG_H(h), (uint32_t)NUM(at)));`;
+    Porffor.c`${out} = PG_OUT(wgpuComputePipelineGetBindGroupLayout(PG_H(${h}), (uint32_t)NUM(${at})));`;
     return this._layouts[at] = new GPUBindGroupLayout(out);
   }
 }
@@ -409,75 +414,75 @@ class GPURenderPassEncoder {
   }
   setPipeline(pipeline) {
     const h = this._h, p = pipeline._h;
-    Porffor.c`wgpuRenderPassEncoderSetPipeline(PG_H(h), PG_H(p));`;
+    Porffor.c`wgpuRenderPassEncoderSetPipeline(PG_H(${h}), PG_H(${p}));`;
   }
   setBindGroup(at, group, offsets, start, length) {
     const h = this._h, g = group ? group._h : 0;
     if (offsets === undefined || offsets === null || offsets.length === 0) {
-      Porffor.c`wgpuRenderPassEncoderSetBindGroup(PG_H(h), (uint32_t)NUM(at), PG_H(g), 0, NULL);`;
+      Porffor.c`wgpuRenderPassEncoderSetBindGroup(PG_H(${h}), (uint32_t)NUM(${at}), PG_H(${g}), 0, NULL);`;
       return;
     }
     const view = offsetView(offsets), from = view === offsets ? start ?? 0 : 0, count = length ?? offsets.length;
-    Porffor.c`wgpuRenderPassEncoderSetBindGroup(PG_H(h), (uint32_t)NUM(at), PG_H(g), (size_t)NUM(count), (const uint32_t *)PW_VIEW(view) + (size_t)NUM(from));`;
+    Porffor.c`wgpuRenderPassEncoderSetBindGroup(PG_H(${h}), (uint32_t)NUM(${at}), PG_H(${g}), (size_t)NUM(${count}), (const uint32_t *)PW_VIEW(${view}) + (size_t)NUM(${from}));`;
   }
   setVertexBuffer(slot, buffer, offset, size) {
     const h = this._h, b = buffer ? buffer._h : 0, from = offset ?? 0, length = size ?? -1;
-    Porffor.c`wgpuRenderPassEncoderSetVertexBuffer(PG_H(h), (uint32_t)NUM(slot), PG_H(b), (uint64_t)NUM(from), PG_SIZE(length));`;
+    Porffor.c`wgpuRenderPassEncoderSetVertexBuffer(PG_H(${h}), (uint32_t)NUM(${slot}), PG_H(${b}), (uint64_t)NUM(${from}), PG_SIZE(${length}));`;
   }
   setIndexBuffer(buffer, format, offset, size) {
     const h = this._h, b = buffer._h, kind = format === 'uint32' ? UINT32 : UINT16, from = offset ?? 0, length = size ?? -1;
-    Porffor.c`wgpuRenderPassEncoderSetIndexBuffer(PG_H(h), PG_H(b), (WGPUIndexFormat)NUM(kind), (uint64_t)NUM(from), PG_SIZE(length));`;
+    Porffor.c`wgpuRenderPassEncoderSetIndexBuffer(PG_H(${h}), PG_H(${b}), (WGPUIndexFormat)NUM(${kind}), (uint64_t)NUM(${from}), PG_SIZE(${length}));`;
   }
   draw(vertexCount, instanceCount, firstVertex, firstInstance) {
     const h = this._h, instances = instanceCount ?? 1, vertex = firstVertex ?? 0, instance = firstInstance ?? 0;
-    Porffor.c`wgpuRenderPassEncoderDraw(PG_H(h), (uint32_t)NUM(vertexCount), (uint32_t)NUM(instances), (uint32_t)NUM(vertex), (uint32_t)NUM(instance));`;
+    Porffor.c`wgpuRenderPassEncoderDraw(PG_H(${h}), (uint32_t)NUM(${vertexCount}), (uint32_t)NUM(${instances}), (uint32_t)NUM(${vertex}), (uint32_t)NUM(${instance}));`;
   }
   drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
     const h = this._h, instances = instanceCount ?? 1, first = firstIndex ?? 0, base = baseVertex ?? 0, instance = firstInstance ?? 0;
-    Porffor.c`wgpuRenderPassEncoderDrawIndexed(PG_H(h), (uint32_t)NUM(indexCount), (uint32_t)NUM(instances), (uint32_t)NUM(first), (int32_t)NUM(base), (uint32_t)NUM(instance));`;
+    Porffor.c`wgpuRenderPassEncoderDrawIndexed(PG_H(${h}), (uint32_t)NUM(${indexCount}), (uint32_t)NUM(${instances}), (uint32_t)NUM(${first}), (int32_t)NUM(${base}), (uint32_t)NUM(${instance}));`;
   }
   drawIndirect(buffer, offset) {
     const h = this._h, b = buffer._h;
-    Porffor.c`wgpuRenderPassEncoderDrawIndirect(PG_H(h), PG_H(b), (uint64_t)NUM(offset));`;
+    Porffor.c`wgpuRenderPassEncoderDrawIndirect(PG_H(${h}), PG_H(${b}), (uint64_t)NUM(${offset}));`;
   }
   drawIndexedIndirect(buffer, offset) {
     const h = this._h, b = buffer._h;
-    Porffor.c`wgpuRenderPassEncoderDrawIndexedIndirect(PG_H(h), PG_H(b), (uint64_t)NUM(offset));`;
+    Porffor.c`wgpuRenderPassEncoderDrawIndexedIndirect(PG_H(${h}), PG_H(${b}), (uint64_t)NUM(${offset}));`;
   }
   setViewport(x, y, width, height, minDepth, maxDepth) {
     const h = this._h;
-    Porffor.c`wgpuRenderPassEncoderSetViewport(PG_H(h), (float)NUM(x), (float)NUM(y), (float)NUM(width), (float)NUM(height), (float)NUM(minDepth), (float)NUM(maxDepth));`;
+    Porffor.c`wgpuRenderPassEncoderSetViewport(PG_H(${h}), (float)NUM(${x}), (float)NUM(${y}), (float)NUM(${width}), (float)NUM(${height}), (float)NUM(${minDepth}), (float)NUM(${maxDepth}));`;
   }
   setScissorRect(x, y, width, height) {
     const h = this._h;
-    Porffor.c`wgpuRenderPassEncoderSetScissorRect(PG_H(h), (uint32_t)NUM(x), (uint32_t)NUM(y), (uint32_t)NUM(width), (uint32_t)NUM(height));`;
+    Porffor.c`wgpuRenderPassEncoderSetScissorRect(PG_H(${h}), (uint32_t)NUM(${x}), (uint32_t)NUM(${y}), (uint32_t)NUM(${width}), (uint32_t)NUM(${height}));`;
   }
   setBlendConstant(color) {
     const h = this._h, dict = color.r !== undefined;
     const r = dict ? color.r : color[0], g = dict ? color.g : color[1], b = dict ? color.b : color[2], a = dict ? color.a : color[3];
-    Porffor.c`{ const WGPUColor c = { NUM(r), NUM(g), NUM(b), NUM(a) }; wgpuRenderPassEncoderSetBlendConstant(PG_H(h), &c); }`;
+    Porffor.c`{ const WGPUColor c = { NUM(${r}), NUM(${g}), NUM(${b}), NUM(${a}) }; wgpuRenderPassEncoderSetBlendConstant(PG_H(${h}), &c); }`;
   }
   setStencilReference(reference) {
     const h = this._h;
-    Porffor.c`wgpuRenderPassEncoderSetStencilReference(PG_H(h), (uint32_t)NUM(reference));`;
+    Porffor.c`wgpuRenderPassEncoderSetStencilReference(PG_H(${h}), (uint32_t)NUM(${reference}));`;
   }
   beginOcclusionQuery(at) {
     const h = this._h;
-    Porffor.c`wgpuRenderPassEncoderBeginOcclusionQuery(PG_H(h), (uint32_t)NUM(at));`;
+    Porffor.c`wgpuRenderPassEncoderBeginOcclusionQuery(PG_H(${h}), (uint32_t)NUM(${at}));`;
   }
   endOcclusionQuery() {
     const h = this._h;
-    Porffor.c`wgpuRenderPassEncoderEndOcclusionQuery(PG_H(h));`;
+    Porffor.c`wgpuRenderPassEncoderEndOcclusionQuery(PG_H(${h}));`;
   }
   executeBundles(bundles) {
     const h = this._h, handles = new Float64Array(bundles.length), count = bundles.length;
     for (let i = 0; i < count; i++) handles[i] = bundles[i]._h;
     Porffor.c`{
-  const double *list = (const double *)PW_VIEW(handles);
-  const size_t n = (size_t)NUM(count);
+  const double *list = (const double *)PW_VIEW(${handles});
+  const size_t n = (size_t)NUM(${count});
   WGPURenderBundle *all = malloc(sizeof(*all) * (n ? n : 1));
   for (size_t i = 0; i < n; i++) all[i] = (WGPURenderBundle)(uintptr_t)list[i];
-  wgpuRenderPassEncoderExecuteBundles(PG_H(h), n, all);
+  wgpuRenderPassEncoderExecuteBundles(PG_H(${h}), n, all);
   free(all);
 }`;
   }
@@ -488,7 +493,7 @@ class GPURenderPassEncoder {
     const h = this._h;
     if (h === 0) return;
     this._h = 0;
-    Porffor.c`wgpuRenderPassEncoderEnd(PG_H(h)); wgpuRenderPassEncoderRelease(PG_H(h));`;
+    Porffor.c`wgpuRenderPassEncoderEnd(PG_H(${h})); wgpuRenderPassEncoderRelease(PG_H(${h}));`;
   }
 }
 
@@ -499,40 +504,40 @@ class GPURenderBundleEncoder {
   }
   setPipeline(pipeline) {
     const h = this._h, p = pipeline._h;
-    Porffor.c`wgpuRenderBundleEncoderSetPipeline(PG_H(h), PG_H(p));`;
+    Porffor.c`wgpuRenderBundleEncoderSetPipeline(PG_H(${h}), PG_H(${p}));`;
   }
   setBindGroup(at, group, offsets, start, length) {
     const h = this._h, g = group ? group._h : 0;
     if (offsets === undefined || offsets === null || offsets.length === 0) {
-      Porffor.c`wgpuRenderBundleEncoderSetBindGroup(PG_H(h), (uint32_t)NUM(at), PG_H(g), 0, NULL);`;
+      Porffor.c`wgpuRenderBundleEncoderSetBindGroup(PG_H(${h}), (uint32_t)NUM(${at}), PG_H(${g}), 0, NULL);`;
       return;
     }
     const view = offsetView(offsets), from = view === offsets ? start ?? 0 : 0, count = length ?? offsets.length;
-    Porffor.c`wgpuRenderBundleEncoderSetBindGroup(PG_H(h), (uint32_t)NUM(at), PG_H(g), (size_t)NUM(count), (const uint32_t *)PW_VIEW(view) + (size_t)NUM(from));`;
+    Porffor.c`wgpuRenderBundleEncoderSetBindGroup(PG_H(${h}), (uint32_t)NUM(${at}), PG_H(${g}), (size_t)NUM(${count}), (const uint32_t *)PW_VIEW(${view}) + (size_t)NUM(${from}));`;
   }
   setVertexBuffer(slot, buffer, offset, size) {
     const h = this._h, b = buffer ? buffer._h : 0, from = offset ?? 0, length = size ?? -1;
-    Porffor.c`wgpuRenderBundleEncoderSetVertexBuffer(PG_H(h), (uint32_t)NUM(slot), PG_H(b), (uint64_t)NUM(from), PG_SIZE(length));`;
+    Porffor.c`wgpuRenderBundleEncoderSetVertexBuffer(PG_H(${h}), (uint32_t)NUM(${slot}), PG_H(${b}), (uint64_t)NUM(${from}), PG_SIZE(${length}));`;
   }
   setIndexBuffer(buffer, format, offset, size) {
     const h = this._h, b = buffer._h, kind = format === 'uint32' ? UINT32 : UINT16, from = offset ?? 0, length = size ?? -1;
-    Porffor.c`wgpuRenderBundleEncoderSetIndexBuffer(PG_H(h), PG_H(b), (WGPUIndexFormat)NUM(kind), (uint64_t)NUM(from), PG_SIZE(length));`;
+    Porffor.c`wgpuRenderBundleEncoderSetIndexBuffer(PG_H(${h}), PG_H(${b}), (WGPUIndexFormat)NUM(${kind}), (uint64_t)NUM(${from}), PG_SIZE(${length}));`;
   }
   draw(vertexCount, instanceCount, firstVertex, firstInstance) {
     const h = this._h, instances = instanceCount ?? 1, vertex = firstVertex ?? 0, instance = firstInstance ?? 0;
-    Porffor.c`wgpuRenderBundleEncoderDraw(PG_H(h), (uint32_t)NUM(vertexCount), (uint32_t)NUM(instances), (uint32_t)NUM(vertex), (uint32_t)NUM(instance));`;
+    Porffor.c`wgpuRenderBundleEncoderDraw(PG_H(${h}), (uint32_t)NUM(${vertexCount}), (uint32_t)NUM(${instances}), (uint32_t)NUM(${vertex}), (uint32_t)NUM(${instance}));`;
   }
   drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
     const h = this._h, instances = instanceCount ?? 1, first = firstIndex ?? 0, base = baseVertex ?? 0, instance = firstInstance ?? 0;
-    Porffor.c`wgpuRenderBundleEncoderDrawIndexed(PG_H(h), (uint32_t)NUM(indexCount), (uint32_t)NUM(instances), (uint32_t)NUM(first), (int32_t)NUM(base), (uint32_t)NUM(instance));`;
+    Porffor.c`wgpuRenderBundleEncoderDrawIndexed(PG_H(${h}), (uint32_t)NUM(${indexCount}), (uint32_t)NUM(${instances}), (uint32_t)NUM(${first}), (int32_t)NUM(${base}), (uint32_t)NUM(${instance}));`;
   }
   drawIndirect(buffer, offset) {
     const h = this._h, b = buffer._h;
-    Porffor.c`wgpuRenderBundleEncoderDrawIndirect(PG_H(h), PG_H(b), (uint64_t)NUM(offset));`;
+    Porffor.c`wgpuRenderBundleEncoderDrawIndirect(PG_H(${h}), PG_H(${b}), (uint64_t)NUM(${offset}));`;
   }
   drawIndexedIndirect(buffer, offset) {
     const h = this._h, b = buffer._h;
-    Porffor.c`wgpuRenderBundleEncoderDrawIndexedIndirect(PG_H(h), PG_H(b), (uint64_t)NUM(offset));`;
+    Porffor.c`wgpuRenderBundleEncoderDrawIndexedIndirect(PG_H(${h}), PG_H(${b}), (uint64_t)NUM(${offset}));`;
   }
   pushDebugGroup(label) {}
   popDebugGroup() {}
@@ -541,7 +546,7 @@ class GPURenderBundleEncoder {
     const h = this._h;
     let out = 0;
     this._h = 0;
-    Porffor.c`out = PG_OUT(wgpuRenderBundleEncoderFinish(PG_H(h), NULL)); wgpuRenderBundleEncoderRelease(PG_H(h));`;
+    Porffor.c`${out} = PG_OUT(wgpuRenderBundleEncoderFinish(PG_H(${h}), NULL)); wgpuRenderBundleEncoderRelease(PG_H(${h}));`;
     return new GPURenderBundle(out);
   }
 }
@@ -553,24 +558,24 @@ class GPUComputePassEncoder {
   }
   setPipeline(pipeline) {
     const h = this._h, p = pipeline._h;
-    Porffor.c`wgpuComputePassEncoderSetPipeline(PG_H(h), PG_H(p));`;
+    Porffor.c`wgpuComputePassEncoderSetPipeline(PG_H(${h}), PG_H(${p}));`;
   }
   setBindGroup(at, group, offsets, start, length) {
     const h = this._h, g = group ? group._h : 0;
     if (offsets === undefined || offsets === null || offsets.length === 0) {
-      Porffor.c`wgpuComputePassEncoderSetBindGroup(PG_H(h), (uint32_t)NUM(at), PG_H(g), 0, NULL);`;
+      Porffor.c`wgpuComputePassEncoderSetBindGroup(PG_H(${h}), (uint32_t)NUM(${at}), PG_H(${g}), 0, NULL);`;
       return;
     }
     const view = offsetView(offsets), from = view === offsets ? start ?? 0 : 0, count = length ?? offsets.length;
-    Porffor.c`wgpuComputePassEncoderSetBindGroup(PG_H(h), (uint32_t)NUM(at), PG_H(g), (size_t)NUM(count), (const uint32_t *)PW_VIEW(view) + (size_t)NUM(from));`;
+    Porffor.c`wgpuComputePassEncoderSetBindGroup(PG_H(${h}), (uint32_t)NUM(${at}), PG_H(${g}), (size_t)NUM(${count}), (const uint32_t *)PW_VIEW(${view}) + (size_t)NUM(${from}));`;
   }
   dispatchWorkgroups(x, y, z) {
     const h = this._h, cy = y ?? 1, cz = z ?? 1;
-    Porffor.c`wgpuComputePassEncoderDispatchWorkgroups(PG_H(h), (uint32_t)NUM(x), (uint32_t)NUM(cy), (uint32_t)NUM(cz));`;
+    Porffor.c`wgpuComputePassEncoderDispatchWorkgroups(PG_H(${h}), (uint32_t)NUM(${x}), (uint32_t)NUM(${cy}), (uint32_t)NUM(${cz}));`;
   }
   dispatchWorkgroupsIndirect(buffer, offset) {
     const h = this._h, b = buffer._h;
-    Porffor.c`wgpuComputePassEncoderDispatchWorkgroupsIndirect(PG_H(h), PG_H(b), (uint64_t)NUM(offset));`;
+    Porffor.c`wgpuComputePassEncoderDispatchWorkgroupsIndirect(PG_H(${h}), PG_H(${b}), (uint64_t)NUM(${offset}));`;
   }
   pushDebugGroup(label) {}
   popDebugGroup() {}
@@ -579,7 +584,7 @@ class GPUComputePassEncoder {
     const h = this._h;
     if (h === 0) return;
     this._h = 0;
-    Porffor.c`wgpuComputePassEncoderEnd(PG_H(h)); wgpuComputePassEncoderRelease(PG_H(h));`;
+    Porffor.c`wgpuComputePassEncoderEnd(PG_H(${h})); wgpuComputePassEncoderRelease(PG_H(${h}));`;
   }
 }
 
@@ -680,7 +685,7 @@ class GPUCommandEncoder {
       s[n++] = stamps.beginningOfPassWriteIndex ?? -1;
       s[n++] = stamps.endOfPassWriteIndex ?? -1;
     }
-    Porffor.c`out = PG_OUT(porth_gpu_render_pass(PG_H(h), (const double *)PW_VIEW(s)));`;
+    Porffor.c`${out} = PG_OUT(porth_gpu_render_pass(PG_H(${h}), (const double *)PW_VIEW(${s})));`;
     return new GPURenderPassEncoder(out);
   }
   beginComputePass(d) {
@@ -689,12 +694,12 @@ class GPUCommandEncoder {
     let out = 0;
     Porffor.c`{
   WGPUPassTimestampWrites stamps = { 0 };
-  stamps.querySet = PG_H(set);
-  stamps.beginningOfPassWriteIndex = NUM(first) < 0 ? WGPU_QUERY_SET_INDEX_UNDEFINED : (uint32_t)NUM(first);
-  stamps.endOfPassWriteIndex = NUM(last) < 0 ? WGPU_QUERY_SET_INDEX_UNDEFINED : (uint32_t)NUM(last);
+  stamps.querySet = PG_H(${set});
+  stamps.beginningOfPassWriteIndex = NUM(${first}) < 0 ? WGPU_QUERY_SET_INDEX_UNDEFINED : (uint32_t)NUM(${first});
+  stamps.endOfPassWriteIndex = NUM(${last}) < 0 ? WGPU_QUERY_SET_INDEX_UNDEFINED : (uint32_t)NUM(${last});
   WGPUComputePassDescriptor pass = { 0 };
   if (stamps.querySet) pass.timestampWrites = &stamps;
-  out = PG_OUT(wgpuCommandEncoderBeginComputePass(PG_H(h), &pass));
+  ${out} = PG_OUT(wgpuCommandEncoderBeginComputePass(PG_H(${h}), &pass));
 }`;
     return new GPUComputePassEncoder(out);
   }
@@ -703,7 +708,7 @@ class GPUCommandEncoder {
     const short = typeof sourceOffset !== 'number', target = short ? sourceOffset : destination;
     const h = this._h, from = source._h, to = target._h, fromOffset = short ? 0 : sourceOffset, toOffset = short ? 0 : destinationOffset;
     const bytes = (short ? destination : size) ?? source.size - fromOffset;
-    Porffor.c`wgpuCommandEncoderCopyBufferToBuffer(PG_H(h), PG_H(from), (uint64_t)NUM(fromOffset), PG_H(to), (uint64_t)NUM(toOffset), (uint64_t)NUM(bytes));`;
+    Porffor.c`wgpuCommandEncoderCopyBufferToBuffer(PG_H(${h}), PG_H(${from}), (uint64_t)NUM(${fromOffset}), PG_H(${to}), (uint64_t)NUM(${toOffset}), (uint64_t)NUM(${bytes}));`;
   }
   copyBufferToTexture(source, destination, size) {
     begin();
@@ -713,8 +718,8 @@ class GPUCommandEncoder {
     const h = this._h, s = S;
     Porffor.c`{
   WGPUTexelCopyBufferInfo from = { 0 }; WGPUTexelCopyTextureInfo to = { 0 }; WGPUExtent3D size;
-  pg_copy_size(pg_copy_texture(pg_copy_buffer((const double *)PW_VIEW(s), &from), &to), &size);
-  wgpuCommandEncoderCopyBufferToTexture(PG_H(h), &from, &to, &size);
+  pg_copy_size(pg_copy_texture(pg_copy_buffer((const double *)PW_VIEW(${s}), &from), &to), &size);
+  wgpuCommandEncoderCopyBufferToTexture(PG_H(${h}), &from, &to, &size);
 }`;
   }
   copyTextureToBuffer(source, destination, size) {
@@ -725,8 +730,8 @@ class GPUCommandEncoder {
     const h = this._h, s = S;
     Porffor.c`{
   WGPUTexelCopyTextureInfo from = { 0 }; WGPUTexelCopyBufferInfo to = { 0 }; WGPUExtent3D size;
-  pg_copy_size(pg_copy_buffer(pg_copy_texture((const double *)PW_VIEW(s), &from), &to), &size);
-  wgpuCommandEncoderCopyTextureToBuffer(PG_H(h), &from, &to, &size);
+  pg_copy_size(pg_copy_buffer(pg_copy_texture((const double *)PW_VIEW(${s}), &from), &to), &size);
+  wgpuCommandEncoderCopyTextureToBuffer(PG_H(${h}), &from, &to, &size);
 }`;
   }
   copyTextureToTexture(source, destination, size) {
@@ -737,17 +742,17 @@ class GPUCommandEncoder {
     const h = this._h, s = S;
     Porffor.c`{
   WGPUTexelCopyTextureInfo from = { 0 }, to = { 0 }; WGPUExtent3D size;
-  pg_copy_size(pg_copy_texture(pg_copy_texture((const double *)PW_VIEW(s), &from), &to), &size);
-  wgpuCommandEncoderCopyTextureToTexture(PG_H(h), &from, &to, &size);
+  pg_copy_size(pg_copy_texture(pg_copy_texture((const double *)PW_VIEW(${s}), &from), &to), &size);
+  wgpuCommandEncoderCopyTextureToTexture(PG_H(${h}), &from, &to, &size);
 }`;
   }
   clearBuffer(buffer, offset, size) {
     const h = this._h, b = buffer._h, from = offset ?? 0, length = size ?? -1;
-    Porffor.c`wgpuCommandEncoderClearBuffer(PG_H(h), PG_H(b), (uint64_t)NUM(from), PG_SIZE(length));`;
+    Porffor.c`wgpuCommandEncoderClearBuffer(PG_H(${h}), PG_H(${b}), (uint64_t)NUM(${from}), PG_SIZE(${length}));`;
   }
   resolveQuerySet(querySet, firstQuery, queryCount, destination, destinationOffset) {
     const h = this._h, q = querySet._h, b = destination._h;
-    Porffor.c`wgpuCommandEncoderResolveQuerySet(PG_H(h), PG_H(q), (uint32_t)NUM(firstQuery), (uint32_t)NUM(queryCount), PG_H(b), (uint64_t)NUM(destinationOffset));`;
+    Porffor.c`wgpuCommandEncoderResolveQuerySet(PG_H(${h}), PG_H(${q}), (uint32_t)NUM(${firstQuery}), (uint32_t)NUM(${queryCount}), PG_H(${b}), (uint64_t)NUM(${destinationOffset}));`;
   }
   pushDebugGroup(label) {}
   popDebugGroup() {}
@@ -756,7 +761,7 @@ class GPUCommandEncoder {
     const h = this._h;
     let out = 0;
     this._h = 0;
-    Porffor.c`out = PG_OUT(wgpuCommandEncoderFinish(PG_H(h), NULL)); wgpuCommandEncoderRelease(PG_H(h));`;
+    Porffor.c`${out} = PG_OUT(wgpuCommandEncoderFinish(PG_H(${h}), NULL)); wgpuCommandEncoderRelease(PG_H(${h}));`;
     return new GPUCommandBuffer(out);
   }
 }
@@ -773,11 +778,11 @@ class GPUQueue {
       buffers[i]._h = 0;
     }
     Porffor.c`{
-  const double *list = (const double *)PW_VIEW(s);
-  const size_t n = (size_t)NUM(count);
+  const double *list = (const double *)PW_VIEW(${s});
+  const size_t n = (size_t)NUM(${count});
   WGPUCommandBuffer few[16], *all = n > 16 ? malloc(sizeof(*all) * n) : few;
   for (size_t i = 0; i < n; i++) all[i] = (WGPUCommandBuffer)(uintptr_t)list[i];
-  wgpuQueueSubmit(PG_H(h), n, all);
+  wgpuQueueSubmit(PG_H(${h}), n, all);
   for (size_t i = 0; i < n; i++) wgpuCommandBufferRelease(all[i]);
   if (all != few) free(all);
   // what the window shows may have changed: frames.js presents drawing done outside a frame callback
@@ -789,7 +794,7 @@ class GPUQueue {
     // offset and size count elements of a typed array, bytes of anything else
     const unit = view ? data.BYTES_PER_ELEMENT ?? 1 : 1, start = (dataOffset ?? 0) * unit;
     const bytes = size === undefined ? data.byteLength - start : size * unit;
-    Porffor.c`wgpuQueueWriteBuffer(PG_H(h), PG_H(b), (uint64_t)NUM(bufferOffset), PG_DATA(kind, data) + (size_t)NUM(start), (size_t)NUM(bytes));`;
+    Porffor.c`wgpuQueueWriteBuffer(PG_H(${h}), PG_H(${b}), (uint64_t)NUM(${bufferOffset}), PG_DATA(${kind}, ${data}) + (size_t)NUM(${start}), (size_t)NUM(${bytes}));`;
   }
   writeTexture(destination, data, layout, size) {
     begin();
@@ -801,12 +806,12 @@ class GPUQueue {
     const h = this._h, s = S, kind = isView(data) ? 1 : 3, bytes = data.byteLength;
     Porffor.c`{
   WGPUTexelCopyTextureInfo to = { 0 }; WGPUTexelCopyBufferLayout rows = { 0 }; WGPUExtent3D size;
-  const double *at = pg_copy_texture((const double *)PW_VIEW(s), &to);
+  const double *at = pg_copy_texture((const double *)PW_VIEW(${s}), &to);
   rows.offset = (uint64_t)at[0];
   rows.bytesPerRow = at[1] < 0 ? WGPU_COPY_STRIDE_UNDEFINED : (uint32_t)at[1];
   rows.rowsPerImage = at[2] < 0 ? WGPU_COPY_STRIDE_UNDEFINED : (uint32_t)at[2];
   pg_copy_size(at + 3, &size);
-  wgpuQueueWriteTexture(PG_H(h), &to, PG_DATA(kind, data), (size_t)NUM(bytes), &rows, &size);
+  wgpuQueueWriteTexture(PG_H(${h}), &to, PG_DATA(${kind}, ${data}), (size_t)NUM(${bytes}), &rows, &size);
 }`;
   }
   // an image, bitmap, ImageData or 2d canvas: their pixels are straight rgba8 in memory
@@ -823,8 +828,8 @@ class GPUQueue {
     const dx = ex, dy = ey, dz = ez;
     extent(size);
     const cw = ex, ch = ey, t = destination.texture._h, mip = destination.mipLevel ?? 0;
-    Porffor.c`porth_gpu_copy_image(PG_H(h), (const uint8_t *)PW_VIEW(pixels), (int)NUM(sw), (int)NUM(sh), (int)NUM(sx), (int)NUM(sy), (int)NUM(flip), (int)NUM(premultiply),
-  PG_H(t), (int)NUM(mip), (int)NUM(dx), (int)NUM(dy), (int)NUM(dz), (int)NUM(cw), (int)NUM(ch));`;
+    Porffor.c`porth_gpu_copy_image(PG_H(${h}), (const uint8_t *)PW_VIEW(${pixels}), (int)NUM(${sw}), (int)NUM(${sh}), (int)NUM(${sx}), (int)NUM(${sy}), (int)NUM(${flip}), (int)NUM(${premultiply}),
+  PG_H(${t}), (int)NUM(${mip}), (int)NUM(${dx}), (int)NUM(${dy}), (int)NUM(${dz}), (int)NUM(${cw}), (int)NUM(${ch}));`;
   }
   onSubmittedWorkDone() {
     const h = this._h;
@@ -862,13 +867,13 @@ const wgslFeatureNames = [
 // device 0: the adapter's
 const readLimits = device => {
   const values = new Float64Array(limitNames.length), limits = {};
-  Porffor.c`porth_gpu_limits(PG_H(device), (double *)PW_VIEW(values));`;
+  Porffor.c`porth_gpu_limits(PG_H(${device}), (double *)PW_VIEW(${values}));`;
   for (let i = 0; i < limitNames.length; i++) limits[limitNames[i]] = values[i];
   return limits;
 };
 const hasFeature = (device, feature) => {
   let has = 0;
-  Porffor.c`has = porth_gpu_has_feature(PG_H(device), (int)NUM(feature));`;
+  Porffor.c`${has} = porth_gpu_has_feature(PG_H(${device}), (int)NUM(${feature}));`;
   return has !== 0;
 };
 const readFeatures = device => {
@@ -881,12 +886,12 @@ const readFeatures = device => {
 };
 const adapterText = which => {
   let text;
-  Porffor.c`text = pw_str(porth_gpu_adapter_text((int)NUM(which)));`;
+  Porffor.c`${text} = pw_str(porth_gpu_adapter_text((int)NUM(${which})));`;
   return text;
 };
 const hasWgslFeature = feature => {
   let has = 0;
-  Porffor.c`has = porth_gpu_has_wgsl_feature((int)NUM(feature));`;
+  Porffor.c`${has} = porth_gpu_has_wgsl_feature((int)NUM(${feature}));`;
   return has !== 0;
 };
 
@@ -998,7 +1003,7 @@ class GPUDevice extends DOMEventTarget {
     this.limits = readLimits(h);
     this.adapterInfo = adapter.info;
     let queue = 0;
-    Porffor.c`queue = PG_OUT(wgpuDeviceGetQueue(PG_H(h)));`;
+    Porffor.c`${queue} = PG_OUT(wgpuDeviceGetQueue(PG_H(${h})));`;
     this.queue = new GPUQueue(queue);
     this.lost = new Promise(resolve => { this._lose = resolve; });
     this.onuncapturederror = null;
@@ -1007,7 +1012,7 @@ class GPUDevice extends DOMEventTarget {
   destroy() {
     const h = this._h, at = devices.indexOf(this);
     if (at !== -1) devices.splice(at, 1);
-    Porffor.c`wgpuDeviceDestroy(PG_H(h));`;
+    Porffor.c`wgpuDeviceDestroy(PG_H(${h}));`;
     this._lose({ reason: 'destroyed', message: '' });
   }
   createBuffer(d) {
@@ -1015,10 +1020,10 @@ class GPUDevice extends DOMEventTarget {
     let out = 0;
     Porffor.c`{
   WGPUBufferDescriptor buffer = { 0 };
-  buffer.usage = (WGPUBufferUsage)NUM(usage);
-  buffer.size = (uint64_t)NUM(size);
-  buffer.mappedAtCreation = (WGPUBool)NUM(mapped);
-  out = PG_OUT(wgpuDeviceCreateBuffer(PG_H(h), &buffer));
+  buffer.usage = (WGPUBufferUsage)NUM(${usage});
+  buffer.size = (uint64_t)NUM(${size});
+  buffer.mappedAtCreation = (WGPUBool)NUM(${mapped});
+  ${out} = PG_OUT(wgpuDeviceCreateBuffer(PG_H(${h}), &buffer));
 }`;
     return new GPUBuffer(out, size, usage, mapped === 1);
   }
@@ -1039,7 +1044,7 @@ class GPUDevice extends DOMEventTarget {
     for (const format of formats) w(enumOf(TextureFormat, format));
     const h = this._h, s = S;
     let out = 0;
-    Porffor.c`out = PG_OUT(porth_gpu_texture(PG_H(h), (const double *)PW_VIEW(s)));`;
+    Porffor.c`${out} = PG_OUT(porth_gpu_texture(PG_H(${h}), (const double *)PW_VIEW(${s})));`;
     return new GPUTexture(out, width, height, layers, mips, samples, dimension, d.format, d.usage);
   }
   createSampler(d) {
@@ -1050,17 +1055,17 @@ class GPUDevice extends DOMEventTarget {
     let out = 0;
     Porffor.c`{
   WGPUSamplerDescriptor sampler = { 0 };
-  sampler.addressModeU = (WGPUAddressMode)NUM(u);
-  sampler.addressModeV = (WGPUAddressMode)NUM(v);
-  sampler.addressModeW = (WGPUAddressMode)NUM(r);
-  sampler.magFilter = (WGPUFilterMode)NUM(mag);
-  sampler.minFilter = (WGPUFilterMode)NUM(min);
-  sampler.mipmapFilter = (WGPUMipmapFilterMode)NUM(mip);
-  sampler.lodMinClamp = (float)NUM(lodMin);
-  sampler.lodMaxClamp = (float)NUM(lodMax);
-  sampler.compare = (WGPUCompareFunction)NUM(compare);
-  sampler.maxAnisotropy = (uint16_t)NUM(anisotropy);
-  out = PG_OUT(wgpuDeviceCreateSampler(PG_H(h), &sampler));
+  sampler.addressModeU = (WGPUAddressMode)NUM(${u});
+  sampler.addressModeV = (WGPUAddressMode)NUM(${v});
+  sampler.addressModeW = (WGPUAddressMode)NUM(${r});
+  sampler.magFilter = (WGPUFilterMode)NUM(${mag});
+  sampler.minFilter = (WGPUFilterMode)NUM(${min});
+  sampler.mipmapFilter = (WGPUMipmapFilterMode)NUM(${mip});
+  sampler.lodMinClamp = (float)NUM(${lodMin});
+  sampler.lodMaxClamp = (float)NUM(${lodMax});
+  sampler.compare = (WGPUCompareFunction)NUM(${compare});
+  sampler.maxAnisotropy = (uint16_t)NUM(${anisotropy});
+  ${out} = PG_OUT(wgpuDeviceCreateSampler(PG_H(${h}), &sampler));
 }`;
     return new GPUSampler(out);
   }
@@ -1093,7 +1098,7 @@ class GPUDevice extends DOMEventTarget {
     }
     const h = this._h, s = S;
     let out = 0;
-    Porffor.c`out = PG_OUT(porth_gpu_bind_group_layout(PG_H(h), (const double *)PW_VIEW(s)));`;
+    Porffor.c`${out} = PG_OUT(porth_gpu_bind_group_layout(PG_H(${h}), (const double *)PW_VIEW(${s})));`;
     return new GPUBindGroupLayout(out);
   }
   createPipelineLayout(d) {
@@ -1102,7 +1107,7 @@ class GPUDevice extends DOMEventTarget {
     for (const layout of d.bindGroupLayouts) w(layout ? layout._h : 0);
     const h = this._h, s = S;
     let out = 0;
-    Porffor.c`out = PG_OUT(porth_gpu_pipeline_layout(PG_H(h), (const double *)PW_VIEW(s)));`;
+    Porffor.c`${out} = PG_OUT(porth_gpu_pipeline_layout(PG_H(${h}), (const double *)PW_VIEW(${s})));`;
     return new GPUPipelineLayout(out);
   }
   createBindGroup(d) {
@@ -1124,20 +1129,20 @@ class GPUDevice extends DOMEventTarget {
     }
     const h = this._h, s = S;
     let out = 0;
-    Porffor.c`out = PG_OUT(porth_gpu_bind_group(PG_H(h), (const double *)PW_VIEW(s)));`;
+    Porffor.c`${out} = PG_OUT(porth_gpu_bind_group(PG_H(${h}), (const double *)PW_VIEW(${s})));`;
     return new GPUBindGroup(out);
   }
   createShaderModule(d) {
     const h = this._h, code = String(d.code);
     let out = 0;
-    Porffor.c`{ char *text = pw_cstr(code); out = PG_OUT(porth_gpu_shader_module(PG_H(h), text)); free(text); }`;
+    Porffor.c`{ char *text = pw_cstr(${code}); ${out} = PG_OUT(porth_gpu_shader_module(PG_H(${h}), text)); free(text); }`;
     return new GPUShaderModule(out);
   }
   createRenderPipeline(d) {
     renderPipelineStream(d);
     const h = this._h, s = S;
     let out = 0;
-    Porffor.c`out = PG_OUT(porth_gpu_render_pipeline(PG_H(h), (const double *)PW_VIEW(s)));`;
+    Porffor.c`${out} = PG_OUT(porth_gpu_render_pipeline(PG_H(${h}), (const double *)PW_VIEW(${s})));`;
     return new GPURenderPipeline(out);
   }
   createComputePipeline(d) {
@@ -1148,7 +1153,7 @@ class GPUDevice extends DOMEventTarget {
     constants(d.compute.constants);
     const h = this._h, s = S;
     let out = 0;
-    Porffor.c`out = PG_OUT(porth_gpu_compute_pipeline(PG_H(h), (const double *)PW_VIEW(s)));`;
+    Porffor.c`${out} = PG_OUT(porth_gpu_compute_pipeline(PG_H(${h}), (const double *)PW_VIEW(${s})));`;
     return new GPUComputePipeline(out);
   }
   // compiled here and now: there is no other thread for it to be ready on later
@@ -1163,7 +1168,7 @@ class GPUDevice extends DOMEventTarget {
   createCommandEncoder(d) {
     const h = this._h;
     let out = 0;
-    Porffor.c`out = PG_OUT(wgpuDeviceCreateCommandEncoder(PG_H(h), NULL));`;
+    Porffor.c`${out} = PG_OUT(wgpuDeviceCreateCommandEncoder(PG_H(${h}), NULL));`;
     return new GPUCommandEncoder(out);
   }
   createRenderBundleEncoder(d) {
@@ -1176,7 +1181,7 @@ class GPUDevice extends DOMEventTarget {
     for (const format of d.colorFormats) w(enumOf(TextureFormat, format));
     const h = this._h, s = S;
     let out = 0;
-    Porffor.c`out = PG_OUT(porth_gpu_bundle_encoder(PG_H(h), (const double *)PW_VIEW(s)));`;
+    Porffor.c`${out} = PG_OUT(porth_gpu_bundle_encoder(PG_H(${h}), (const double *)PW_VIEW(${s})));`;
     return new GPURenderBundleEncoder(out);
   }
   createQuerySet(d) {
@@ -1184,16 +1189,16 @@ class GPUDevice extends DOMEventTarget {
     let out = 0;
     Porffor.c`{
   WGPUQuerySetDescriptor set = { 0 };
-  set.type = (WGPUQueryType)NUM(type);
-  set.count = (uint32_t)NUM(count);
-  out = PG_OUT(wgpuDeviceCreateQuerySet(PG_H(h), &set));
+  set.type = (WGPUQueryType)NUM(${type});
+  set.count = (uint32_t)NUM(${count});
+  ${out} = PG_OUT(wgpuDeviceCreateQuerySet(PG_H(${h}), &set));
 }`;
     return new GPUQuerySet(out, d.type, count);
   }
   importExternalTexture() { throw new TypeError('external textures are not supported'); }
   pushErrorScope(filter) {
     const h = this._h, kind = enumOf(ErrorFilter, filter);
-    Porffor.c`wgpuDevicePushErrorScope(PG_H(h), (WGPUErrorFilter)NUM(kind));`;
+    Porffor.c`wgpuDevicePushErrorScope(PG_H(${h}), (WGPUErrorFilter)NUM(${kind}));`;
   }
   popErrorScope() {
     const h = this._h;
@@ -1233,7 +1238,7 @@ class GPUAdapter {
     for (let i = 0; i < limitNames.length; i++) values[i] = limits !== null && limits[limitNames[i]] !== undefined ? limits[limitNames[i]] : -1;
     const given = limits === null ? 0 : 1;
     let out = 0;
-    Porffor.c`out = PG_OUT(porth_gpu_device((const double *)PW_VIEW(features), (int)NUM(count), (int)NUM(given) ? (const double *)PW_VIEW(values) : NULL));`;
+    Porffor.c`${out} = PG_OUT(porth_gpu_device((const double *)PW_VIEW(${features}), (int)NUM(${count}), (int)NUM(${given}) ? (const double *)PW_VIEW(${values}) : NULL));`;
     if (out === 0) {
       const error = new Error('the device could not be created');
       error.name = 'OperationError';
@@ -1247,12 +1252,56 @@ class GPUAdapter {
 
 const openGpuWindow = (title, width, height) => {
   let ok = 0;
-  Porffor.c`{ char *t = pw_cstr(title); ok = porth_gpu_open(t, NUM(width), NUM(height)); free(t); }`;
+  Porffor.c`{ char *t = pw_cstr(${title}); ${ok} = porth_gpu_open(t, NUM(${width}), NUM(${height})); free(t); }`;
   return ok === 1;
 };
 
 // the context whose configuration the window's surface has
 let surfaceOwner = null;
+
+// canvases not the window's, each read back into a 2d canvas of porth_canvas.c's that the page paints (_id, _version,
+// as a 2d context has them)
+const mirrored = new Set();
+const mirrorCanvas = (w, h) => {
+  let id = 0;
+  Porffor.c`${id} = porth_canvas_create((int)NUM(${w}), (int)NUM(${h}));`;
+  return id;
+};
+const mirrorResize = (id, w, h) => {
+  Porffor.c`porth_canvas_resize((int)NUM(${id}), (int)NUM(${w}), (int)NUM(${h}));`;
+};
+const mirrorRead = (device, texture, id, w, h, format, opaque) => {
+  let landed = 0;
+  Porffor.c`${landed} = porth_gpu_mirror(PG_H(${device}), PG_H(${texture}), (int)NUM(${id}), (int)NUM(${w}), (int)NUM(${h}), (int)NUM(${format}), (int)NUM(${opaque}));`;
+  return landed;
+};
+frameHooks.mirror = () => {
+  for (const context of mirrored) {
+    const canvas = context.canvas, texture = context._texture;
+    if (!canvas.isConnected || canvas._surface || context._config === null || texture === null || !texture._owned) continue;
+    const w = context._width, h = context._height;
+    if (context._id === 0) {
+      const id = mirrorCanvas(w, h);
+      if (id === 0) continue;
+      context._id = id;
+      context._mirrorW = w;
+      context._mirrorH = h;
+      // written as its pixels from now on
+      touch(canvas, ATTRS, 'mirror');
+    } else if (context._mirrorW !== w || context._mirrorH !== h) {
+      mirrorResize(context._id, w, h);
+      context._mirrorW = w;
+      context._mirrorH = h;
+    }
+    const landed = mirrorRead(context._config.device._h, context._drawn ? texture._h : 0, context._id, w, h,
+      enumOf(TextureFormat, context._config.format), context._config.alphaMode === 'premultiplied' ? 0 : 1);
+    context._drawn = false;
+    if (landed !== context._landed) {
+      context._landed = landed;
+      context._version++;
+    }
+  }
+};
 
 class GPUCanvasContext {
   constructor(canvas) {
@@ -1262,6 +1311,15 @@ class GPUCanvasContext {
     this._frame = -1;
     this._width = 0;
     this._height = 0;
+    this._composing = false;
+    // read back for the page when the canvas is not the window's
+    this._mirror = true;
+    this._id = 0;
+    this._version = 0;
+    this._landed = 0;
+    this._drawn = false;
+    this._mirrorW = 0;
+    this._mirrorH = 0;
   }
   configure(config) {
     this._config = {
@@ -1280,8 +1338,17 @@ class GPUCanvasContext {
     }
   }
   getConfiguration() { return this._config; }
+  _compose(box) {
+    const config = this._config, device = box === null ? 0 : config.device._h, format = box === null ? 0 : enumOf(TextureFormat, config.format);
+    const texture = box === null ? 0 : this._texture._h, premultiplied = box !== null && config.alphaMode === 'premultiplied' ? 1 : 0;
+    const x = box === null ? 0 : box[0], y = box === null ? 0 : box[1], w = box === null ? 1 : box[2], h = box === null ? 1 : box[3];
+    Porffor.c`porth_gpu_compose(PG_H(${device}), (int)NUM(${format}), PG_H(${texture}), NUM(${x}), NUM(${y}), NUM(${w}), NUM(${h}), (int)NUM(${premultiplied}));`;
+    this._composing = box !== null;
+  }
   _drop() {
     if (this._texture === null) return;
+    // the window lets go of it first
+    if (this._composing) this._compose(null);
     this._texture._releaseViews();
     if (this._texture._owned) this._texture.destroy();
     this._texture = null;
@@ -1291,7 +1358,7 @@ class GPUCanvasContext {
     const config = this._config, device = config.device._h, format = enumOf(TextureFormat, config.format), usage = config.usage;
     const alpha = enumOf(CompositeAlphaMode, 'opaque'), formats = new Float64Array(config.viewFormats.length || 1), count = config.viewFormats.length;
     for (let i = 0; i < count; i++) formats[i] = enumOf(TextureFormat, config.viewFormats[i]);
-    Porffor.c`porth_gpu_configure(PG_H(device), (int)NUM(format), NUM(usage), (int)NUM(width), (int)NUM(height), (int)NUM(alpha), (const double *)PW_VIEW(formats), (int)NUM(count));`;
+    Porffor.c`porth_gpu_configure(PG_H(${device}), (int)NUM(${format}), NUM(${usage}), (int)NUM(${width}), (int)NUM(${height}), (int)NUM(${alpha}), (const double *)PW_VIEW(${formats}), (int)NUM(${count}));`;
     surfaceOwner = this;
     this._width = width;
     this._height = height;
@@ -1299,22 +1366,35 @@ class GPUCanvasContext {
   getCurrentTexture() {
     const config = this._config, canvas = this.canvas, width = canvas.width, height = canvas.height;
     if (config === null) throw new Error('the canvas context is not configured');
-    // a canvas that is not the window's draws into a texture of its own
-    if (!canvas._surface) {
+    // a canvas that is not the window's draws into a texture of its own, read back for the page to show; so does the
+    // window's in a box of the page, put there as the frame is presented
+    const box = canvas._surface ? surfaceBox() : null;
+    if (!canvas._surface || box !== null) {
       if (this._texture === null || !this._texture._owned || width !== this._width || height !== this._height) {
         this._drop();
-        this._texture = config.device.createTexture({ size: [ width, height ], format: config.format, usage: config.usage, viewFormats: config.viewFormats });
+        const usage = box !== null ? config.usage | GPUTextureUsage.TEXTURE_BINDING : config.usage | GPUTextureUsage.COPY_SRC;
+        this._texture = config.device.createTexture({ size: [ width, height ], format: config.format, usage, viewFormats: config.viewFormats });
         this._width = width;
         this._height = height;
       }
+      if (box !== null) {
+        if (surfaceOwner === this) surfaceOwner = null;
+        this._compose(box);
+      } else {
+        this._drawn = true;
+        mirrored.add(this);
+      }
       return this._texture;
     }
+    if (this._composing) this._drop();
     if (surfaceOwner !== this || width !== this._width || height !== this._height) {
       this._drop();
       this._configureSurface(width, height);
     }
     let h = 0, frame = 0, waited = 0;
-    Porffor.c`h = PG_OUT(porth_gpu_current_texture()); frame = porth_gpu_frame(); waited = porth_gpu_waited();`;
+    // a transparent pixel shows the page behind the canvas, as in a browser
+    const premultiplied = config.alphaMode === 'premultiplied' ? 1 : 0;
+    Porffor.c`porth_gpu_backdrop((int)NUM(${premultiplied}), porth_html_backdrop()); ${h} = PG_OUT(porth_gpu_current_texture()); ${frame} = porth_gpu_frame(); ${waited} = porth_gpu_waited();`;
     stats.wait = waited;
     if (this._texture !== null && this._frame === frame && this._texture._h === h) return this._texture;
     // last frame's texture went to the window, and its views with it
@@ -1343,7 +1423,7 @@ const formatName = value => {
 const gpu = {
   requestAdapter(options) {
     let ok = 0;
-    Porffor.c`ok = porth_gpu_init();`;
+    Porffor.c`${ok} = porth_gpu_init();`;
     if (ok !== 1 || (options && options.forceFallbackAdapter)) return Promise.resolve(null);
     // a window that already draws with webgl cannot show a webgpu canvas: no adapter, so a library takes its webgl path
     if (windowDrawsWith() === 'webgl') return Promise.resolve(null);
@@ -1352,13 +1432,13 @@ const gpu = {
   },
   getPreferredCanvasFormat() {
     let format = 0;
-    Porffor.c`format = porth_gpu_preferred_format();`;
+    Porffor.c`${format} = porth_gpu_preferred_format();`;
     return formatName(format);
   },
   get wgslLanguageFeatures() {
     const features = new Set();
     let ok = 0;
-    Porffor.c`ok = porth_gpu_init();`;
+    Porffor.c`${ok} = porth_gpu_init();`;
     if (ok !== 1) return features;
     for (const name of wgslFeatureNames) {
       const feature = enumOf(WGSLLanguageFeatureName, name);

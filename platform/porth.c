@@ -105,7 +105,10 @@ static double display_scale(SDL_DisplayID display) {
   return s > 0 ? s : 1;
 }
 
+// a hidden window is one pixel per point (create_window): a page asking before it opens is told so too
 double porth_screen_scale(void) {
+  const char *hidden_env = getenv("PORTH_HIDDEN");
+  if (hidden_env && hidden_env[0] && hidden_env[0] != '0') return 1;
   return init() ? display_scale(SDL_GetPrimaryDisplay()) : 1;
 }
 
@@ -164,7 +167,7 @@ static void find_angle(void) {
   }
 }
 
-// PORTH_ANGLE=metal: ANGLE's Metal backend instead of its default here, Apple's OpenGL
+// ANGLE's Metal backend, porth's default here; PORTH_ANGLE=gl: Apple's OpenGL, ANGLE's own default
 static SDL_EGLAttrib *angle_platform(void *userdata) {
   (void)userdata;
   SDL_EGLAttrib *attribs = SDL_malloc(3 * sizeof(*attribs));
@@ -208,8 +211,12 @@ static SDL_Window *create_window(const char *title, double w, double h, SDL_Wind
   return SDL_CreateWindow(title, (int)(w * (hidden ? 1 : units) + 0.5), (int)(h * (hidden ? 1 : units) + 0.5), flags);
 }
 
+// where the page's window was, for the one that replaces it
+static int placed, placed_x, placed_y;
 static void shown(void) {
   SDL_SetWindowMinimumSize(window, 160, 120);
+  if (placed) SDL_SetWindowPosition(window, placed_x, placed_y);
+  placed = 0;
   if (!hidden) {
     SDL_RaiseWindow(window);
     stay_awake();
@@ -217,16 +224,13 @@ static void shown(void) {
   measure();
 }
 
+static void resolve_reads(void);
 int porth_open(const char *title, double w, double h, int antialias) {
   if (!init() || window) return 0;
 #if defined(__APPLE__) && !PORTH_MOBILE
   find_angle();
   const char *backend = getenv("PORTH_ANGLE");
-  int metal = backend && !strcmp(backend, "metal");
-#ifdef PORTH_XR
-  // a headset's images are Metal textures: with one to be had, the window draws with Metal too
-  if (!backend && porth_xr_gl_available()) metal = 1;
-#endif
+  const int metal = !(backend && !strcmp(backend, "gl"));
   if (metal) {
     SDL_GL_SetAttribute(SDL_GL_EGL_PLATFORM, 0x3202); // EGL_PLATFORM_ANGLE_ANGLE
     SDL_EGL_SetAttributeCallbacks(angle_platform, NULL, NULL, NULL);
@@ -264,6 +268,20 @@ int porth_open(const char *title, double w, double h, int antialias) {
     SDL_DestroyWindow(window);
     window = NULL;
   }
+#if defined(__APPLE__) && !PORTH_MOBILE
+  // no Metal context (a virtual machine without a Metal device): Apple's OpenGL, unless Metal was asked for
+  if (!window && metal && !backend) {
+    fprintf(stderr, "porth: no Metal context (%s), drawing with OpenGL\n", SDL_GetError());
+    SDL_GL_UnloadLibrary();
+    SDL_EGL_SetAttributeCallbacks(NULL, NULL, NULL, NULL);
+    SDL_GL_SetAttribute(SDL_GL_EGL_PLATFORM, 0);
+    window = create_window(title, w, h, SDL_WINDOW_OPENGL);
+    if (window && !(context = SDL_GL_CreateContext(window))) {
+      SDL_DestroyWindow(window);
+      window = NULL;
+    }
+  }
+#endif
   if (!window) {
     fprintf(stderr, "porth: no GLES 3.0 context: %s\n", SDL_GetError());
     return 0;
@@ -279,6 +297,8 @@ int porth_open(const char *title, double w, double h, int antialias) {
   system_renderbuffer = (unsigned)SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_OPENGL_RENDERBUFFER_NUMBER, 0);
 #endif
   default_framebuffer = system_framebuffer;
+  porth_gl_stage_uploads();
+  resolve_reads();
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
   // GL calls queued for a thread of their own, as a browser's GPU process runs them: the default on Windows (where it
   // has run), PORTH_GL_THREAD=1 elsewhere, PORTH_GL_THREAD=0 not at all. An XR session takes the context back
@@ -309,6 +329,80 @@ SDL_Window *porth_open_window(const char *title, double w, double h, SDL_WindowF
   return window;
 }
 
+// --- a page with no canvas: its window drawn by SDL's renderer, the page's background under its elements. Closed for
+// the graphics API a canvas asks for later, which a window keeps for its life
+
+static int overlay_w, overlay_h, overlay_on; // defined with the overlay, below
+static SDL_Renderer *page_renderer;
+static SDL_Texture *page_texture;
+
+static void page_draw(void) {
+  const uint32_t c = porth_html_backdrop();
+  SDL_SetRenderDrawColor(page_renderer, c >> 16 & 255, c >> 8 & 255, c & 255, 255);
+  SDL_RenderClear(page_renderer);
+  if (page_texture && overlay_on) SDL_RenderTexture(page_renderer, page_texture, NULL, NULL);
+}
+static void page_present(void) {
+  page_draw();
+  SDL_RenderPresent(page_renderer);
+}
+static void page_vsync(int on) { SDL_SetRenderVSync(page_renderer, on ? 1 : 0); }
+static void page_dump(const char *path) {
+  page_draw();
+  SDL_Surface *shot = SDL_RenderReadPixels(page_renderer, NULL);
+  SDL_Surface *rgb = shot ? SDL_ConvertSurface(shot, SDL_PIXELFORMAT_RGB24) : NULL;
+  FILE *out = rgb ? fopen(path, "wb") : NULL;
+  if (out) {
+    fprintf(out, "P6\n%d %d\n255\n", rgb->w, rgb->h);
+    for (int y = 0; y < rgb->h; y++) fwrite((const uint8_t *)rgb->pixels + (size_t)y * rgb->pitch, 1, (size_t)rgb->w * 3, out);
+    fclose(out);
+  } else fprintf(stderr, "porth: could not read the frame back\n");
+  SDL_DestroySurface(rgb);
+  SDL_DestroySurface(shot);
+}
+static void page_overlay(const unsigned char *px, int stride, int w, int h, int x, int y, int dw, int dh) {
+  if (!px) return;
+  if (!page_texture || page_texture->w != w || page_texture->h != h) {
+    if (page_texture) SDL_DestroyTexture(page_texture);
+    // premultiplied ARGB words: B, G, R, A bytes
+    page_texture = SDL_CreateTexture(page_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+    if (!page_texture) return;
+    SDL_SetTextureBlendMode(page_texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+    x = y = 0;
+    dw = w;
+    dh = h;
+  }
+  if (dw > 0 && dh > 0) SDL_UpdateTexture(page_texture, &(SDL_Rect){ x, y, dw, dh }, px + (size_t)y * stride + (size_t)x * 4, stride);
+}
+static const porth_presenter page_presenter = { page_present, page_vsync, page_dump, page_overlay };
+
+int porth_page_open(const char *title, double w, double h) {
+  if (!porth_open_window(title, w, h, 0, &page_presenter)) return 0;
+  page_renderer = SDL_CreateRenderer(window, NULL);
+  if (!page_renderer) {
+    fprintf(stderr, "porth: no renderer for the page: %s\n", SDL_GetError());
+    porth_page_close();
+    return 0;
+  }
+  SDL_SetRenderVSync(page_renderer, 1);
+  return 1;
+}
+
+void porth_page_close(void) {
+  if (page_texture) SDL_DestroyTexture(page_texture);
+  if (page_renderer) SDL_DestroyRenderer(page_renderer);
+  page_texture = NULL;
+  page_renderer = NULL;
+  if (window) {
+    placed = SDL_GetWindowPosition(window, &placed_x, &placed_y);
+    SDL_DestroyWindow(window);
+  }
+  window = NULL;
+  presenter = NULL;
+  // the next window is sent all of the page
+  overlay_w = overlay_h = 0;
+}
+
 unsigned porth_default_framebuffer(void) { return default_framebuffer; }
 
 // --- the canvas's drawing buffer, when it isn't the window's: another size (a page drawing below the screen's
@@ -326,12 +420,70 @@ static void drop_back(void) {
   back = back_color = back_depth = resolved = resolved_color = 0;
 }
 
+// Reads from the canvas's multisampled buffer (readPixels, copyTex*Image*) go through its resolved copy, as a
+// browser's do: GLES refuses them from a multisampled framebuffer. Installed in the GL table, so they run where the
+// context is current, the GL thread included
+static porth_gl_api unresolved;
+
+static int resolve_for_read(void) {
+  if (!resolved) return 0;
+  GLint read = 0, draw = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  if ((GLuint)read != back) return 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+  glDisable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolved);
+  glBlitFramebuffer(0, 0, back_w, back_h, 0, 0, back_w, back_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (scissor) glEnable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, resolved);
+  return 1;
+}
+
+static void GL_APIENTRY resolved_ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void *pixels) {
+  const int r = resolve_for_read();
+  unresolved.ReadPixels(x, y, w, h, format, type, pixels);
+  if (r) glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+}
+static void GL_APIENTRY resolved_CopyTexImage2D(GLenum target, GLint level, GLenum internal, GLint x, GLint y, GLsizei w, GLsizei h, GLint border) {
+  const int r = resolve_for_read();
+  unresolved.CopyTexImage2D(target, level, internal, x, y, w, h, border);
+  if (r) glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+}
+static void GL_APIENTRY resolved_CopyTexSubImage2D(GLenum target, GLint level, GLint dx, GLint dy, GLint x, GLint y, GLsizei w, GLsizei h) {
+  const int r = resolve_for_read();
+  unresolved.CopyTexSubImage2D(target, level, dx, dy, x, y, w, h);
+  if (r) glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+}
+static void GL_APIENTRY resolved_CopyTexSubImage3D(GLenum target, GLint level, GLint dx, GLint dy, GLint dz, GLint x, GLint y, GLsizei w, GLsizei h) {
+  const int r = resolve_for_read();
+  unresolved.CopyTexSubImage3D(target, level, dx, dy, dz, x, y, w, h);
+  if (r) glBindFramebuffer(GL_READ_FRAMEBUFFER, back);
+}
+
+static void resolve_reads(void) {
+  unresolved = porth_gl;
+  porth_gl.ReadPixels = resolved_ReadPixels;
+  porth_gl.CopyTexImage2D = resolved_CopyTexImage2D;
+  porth_gl.CopyTexSubImage2D = resolved_CopyTexSubImage2D;
+  porth_gl.CopyTexSubImage3D = resolved_CopyTexSubImage3D;
+}
+
+// where in the window the canvas's buffer goes: its CSS box, as fractions of the window (0, 0, 1, 1 when it fills it)
+static float canvas_box[4] = { 0, 0, 1, 1 };
+static double asked_w, asked_h;
+
 void porth_canvas_size(double cw, double ch) {
+  asked_w = cw;
+  asked_h = ch;
   if (!window || !context) return;
   int pw = 0, ph = 0;
   SDL_GetWindowSizeInPixels(window, &pw, &ph);
   const int w = cw >= 1 ? (int)cw : pw, h = ch >= 1 ? (int)ch : ph;
-  int wanted = own_samples > 0;
+  // a canvas in a box of the page draws apart from the window, put there as the frame ends
+  const int boxed = !(canvas_box[0] == 0 && canvas_box[1] == 0 && canvas_box[2] == 1 && canvas_box[3] == 1);
+  int wanted = own_samples > 0 || boxed;
   if (!wanted && (w != pw || h != ph)) {
     // a multisampled window cannot be scaled into: there the canvas keeps drawing in its corner
     GLint bound = 0, multisampled = 0;
@@ -438,7 +590,14 @@ static void overlay_upload_run(void *p) {
   free((void *)o->px);
 }
 
+// a premultiplied WebGL canvas with alpha shows the page behind it: its background, read on the page's thread
+static int backdrop_on;
+static volatile uint32_t backdrop_argb = 0xffffffffu;
+static GLuint backdrop_prog, backdrop_color_at;
+void porth_gl_backdrop(int on) { backdrop_on = on; }
+
 void porth_overlay_update(void) {
+  backdrop_argb = porth_html_backdrop();
   int w = 0, h = 0, stride = 0;
   const unsigned char *px = porth_html_pixels(&w, &h, &stride);
   overlay_on = px != NULL;
@@ -525,8 +684,23 @@ static GLuint overlay_shader(GLenum type, const char *source) {
 
 // the overlay over the window's buffer, every piece of GL state it touches put back as the page left it
 static void overlay_draw(int pw, int ph, int on) {
-  if (!on || !overlay_tex) return;
-  if (!overlay_prog) {
+  on = on && overlay_tex;
+  if (!on && !backdrop_on) return;
+  if (backdrop_on && !backdrop_prog) {
+    const GLuint vs = overlay_shader(GL_VERTEX_SHADER, "#version 300 es\nvoid main() {\n"
+      "  vec2 p = vec2(float((gl_VertexID & 1) << 1), float(gl_VertexID & 2));\n  gl_Position = vec4(p - 1.0, 0.0, 1.0);\n}\n");
+    const GLuint fs = overlay_shader(GL_FRAGMENT_SHADER, "#version 300 es\nprecision mediump float;\nuniform vec4 backdrop;\nout vec4 color;\n"
+      "void main() { color = backdrop; }\n");
+    backdrop_prog = glCreateProgram();
+    glAttachShader(backdrop_prog, vs);
+    glAttachShader(backdrop_prog, fs);
+    glLinkProgram(backdrop_prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    backdrop_color_at = (GLuint)glGetUniformLocation(backdrop_prog, "backdrop");
+  }
+  if (!overlay_prog && !overlay_vao) glGenVertexArrays(1, &overlay_vao);
+  if (on && !overlay_prog) {
     // a quad from the vertex ids, no buffers
     const GLuint vs = overlay_shader(GL_VERTEX_SHADER, "#version 300 es\nout vec2 uv;\nvoid main() {\n"
       "  vec2 p = vec2(float((gl_VertexID & 1) << 1), float(gl_VertexID & 2));\n"
@@ -539,7 +713,6 @@ static void overlay_draw(int pw, int ph, int on) {
     glLinkProgram(overlay_prog);
     glDeleteShader(vs);
     glDeleteShader(fs);
-    glGenVertexArrays(1, &overlay_vao);
     GLint program = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &program);
     glUseProgram(overlay_prog);
@@ -573,14 +746,23 @@ static void overlay_draw(int pw, int ph, int on) {
   }
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, system_framebuffer);
   glViewport(0, 0, pw, ph);
-  glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  glUseProgram(overlay_prog);
   glBindVertexArray(overlay_vao);
+  if (backdrop_on && backdrop_prog) {
+    // behind what the canvas left: one minus its alpha of the page's background (premultiplied)
+    const uint32_t c = backdrop_argb;
+    const float a = (float)(c >> 24) / 255.f;
+    glBlendFuncSeparate(GL_ONE_MINUS_DST_ALPHA, GL_ONE, GL_ONE_MINUS_DST_ALPHA, GL_ONE);
+    glUseProgram(backdrop_prog);
+    glUniform4f((GLint)backdrop_color_at, (float)(c >> 16 & 255) / 255.f * a, (float)(c >> 8 & 255) / 255.f * a, (float)(c & 255) / 255.f * a, a);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  }
+  glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glUseProgram(overlay_prog);
   glBindTexture(GL_TEXTURE_2D, overlay_tex);
   glBindSampler(0, 0);
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  if (on) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   glBindSampler(0, (GLuint)sampler);
   glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
   glActiveTexture((GLenum)unit);
@@ -599,15 +781,17 @@ static void overlay_draw(int pw, int ph, int on) {
 
 // the canvas's buffer into the window's, filling it, and the page's HTML over it
 static void compose_canvas(int pw, int ph);
+static const float *compose_box;
 static void compose(int pw, int ph, int overlay) {
   compose_canvas(pw, ph);
   overlay_draw(pw, ph, overlay);
 }
 
 // a frame's end, the window's size in pixels and whether the overlay is drawn taken when it was queued
-typedef struct { int w, h, overlay; } frame_end;
+typedef struct { int w, h, overlay; float box[4]; } frame_end;
 static void compose_run(void *p) {
   const frame_end *f = p;
+  compose_box = f->box;
   compose(f->w, f->h, f->overlay);
 }
 // UIKit presents whichever renderbuffer is bound, and SDL expects its own to be: the page's last one
@@ -653,10 +837,43 @@ static void compose_canvas(int pw, int ph) {
   }
   glBindFramebuffer(GL_READ_FRAMEBUFFER, resolved ? resolved : back);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, system_framebuffer);
-  glBlitFramebuffer(0, 0, back_w, back_h, 0, 0, pw, ph, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+  const float *box = compose_box ? compose_box : canvas_box;
+  if (box[0] == 0 && box[1] == 0 && box[2] == 1 && box[3] == 1) glBlitFramebuffer(0, 0, back_w, back_h, 0, 0, pw, ph, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+  else {
+    // in its box, the page's background around it (GL's rows go up)
+    const uint32_t c = backdrop_argb;
+    GLfloat clear[4];
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+    GLboolean mask[4];
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor((float)(c >> 16 & 255) / 255.f, (float)(c >> 8 & 255) / 255.f, (float)(c & 255) / 255.f, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(clear[0], clear[1], clear[2], clear[3]);
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+    const int x0 = (int)lroundf(box[0] * pw), x1 = (int)lroundf((box[0] + box[2]) * pw);
+    const int y0 = (int)lroundf((1 - box[1] - box[3]) * ph), y1 = (int)lroundf((1 - box[1]) * ph);
+    glBlitFramebuffer(0, 0, back_w, back_h, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+  }
   if (scissor) glEnable(GL_SCISSOR_TEST);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+}
+
+/** The window's canvas's box in the page, as fractions of the window: its buffer is drawn there, and the page's
+ * background around it. */
+void porth_canvas_box(double x, double y, double w, double h) {
+  const int was = !(canvas_box[0] == 0 && canvas_box[1] == 0 && canvas_box[2] == 1 && canvas_box[3] == 1);
+  // within half a pixel of the window's edges, it fills the window
+  int pw = 1, ph = 1;
+  if (window) SDL_GetWindowSizeInPixels(window, &pw, &ph);
+  const double ex = 0.5 / pw, ey = 0.5 / ph;
+  const int full = fabs(x) < ex && fabs(y) < ey && fabs(x + w - 1) < ex && fabs(y + h - 1) < ey;
+  canvas_box[0] = full ? 0 : (float)x;
+  canvas_box[1] = full ? 0 : (float)y;
+  canvas_box[2] = full ? 1 : (float)w;
+  canvas_box[3] = full ? 1 : (float)h;
+  if (was == full && presenter == NULL) porth_canvas_size(asked_w, asked_h);
 }
 
 /** Insets of the part of the window clear of notches and system bars, in CSS pixels: top, right, bottom, left. */
@@ -814,13 +1031,14 @@ void porth_present(void) {
   }
   if (presenter) presenter->present();
   else {
-    frame_end f = { 0, 0, overlay_on };
+    frame_end f = { 0, 0, overlay_on, { canvas_box[0], canvas_box[1], canvas_box[2], canvas_box[3] } };
     SDL_GetWindowSizeInPixels(window, &f.w, &f.h);
     if (porth_glq_on) {
       porth_glq_post(present_run, &f, sizeof f);
       porth_glq_pace();
       return;
     }
+    compose_box = f.box;
     compose(f.w, f.h, f.overlay);
     swap_window();
   }
@@ -1243,7 +1461,7 @@ void porth_dump(const char *path) {
   int w = 0, h = 0;
   SDL_GetWindowSizeInPixels(window, &w, &h);
   uint8_t *px = malloc((size_t)w * h * 4);
-  frame_end end = { w, h, overlay_on };
+  frame_end end = { w, h, overlay_on, { canvas_box[0], canvas_box[1], canvas_box[2], canvas_box[3] } };
   if (porth_glq_on) porth_glq_call(compose_run, &end);
     else compose_run(&end);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, system_framebuffer);
@@ -1318,10 +1536,53 @@ const char *porth_encoded_png_url(void) {
 int porth_image_width(void) { return image_w; }
 int porth_image_height(void) { return image_h; }
 
+#ifdef __APPLE__
+#include <ImageIO/ImageIO.h>
+#include <CoreGraphics/CoreGraphics.h>
+// what stb_image cannot read (WebP, AVIF, HEIC), as the system decodes it: straight-alpha RGBA in sRGB, malloc'd
+static unsigned char *decode_system(const uint8_t *bytes, size_t size, int *w, int *h) {
+  CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, bytes, (CFIndex)size, kCFAllocatorNull);
+  CGImageSourceRef source = data ? CGImageSourceCreateWithData(data, NULL) : NULL;
+  CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+  unsigned char *px = NULL;
+  if (image) {
+    const size_t iw = CGImageGetWidth(image), ih = CGImageGetHeight(image);
+    px = iw > 0 && ih > 0 && iw < 65536 && ih < 65536 ? calloc(iw * ih, 4) : NULL;
+    CGColorSpaceRef srgb = px ? CGColorSpaceCreateWithName(kCGColorSpaceSRGB) : NULL;
+    CGContextRef context = srgb ? CGBitmapContextCreate(px, iw, ih, 8, iw * 4, srgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
+    if (context) {
+      CGContextSetBlendMode(context, kCGBlendModeCopy);
+      CGContextDrawImage(context, CGRectMake(0, 0, (CGFloat)iw, (CGFloat)ih), image);
+      CGContextRelease(context);
+      // CoreGraphics draws premultiplied only
+      for (size_t i = 0; i < iw * ih * 4; i += 4) {
+        const unsigned a = px[i + 3];
+        if (a != 0 && a != 255) for (int c = 0; c < 3; c++) {
+          const unsigned v = (px[i + c] * 255u + a / 2) / a;
+          px[i + c] = (unsigned char)(v > 255 ? 255 : v);
+        }
+      }
+      *w = (int)iw, *h = (int)ih;
+    } else {
+      free(px);
+      px = NULL;
+    }
+    if (srgb) CGColorSpaceRelease(srgb);
+    CGImageRelease(image);
+  }
+  if (source) CFRelease(source);
+  if (data) CFRelease(data);
+  return px;
+}
+#endif
+
 int porth_decode_memory(const uint8_t *bytes, size_t size) {
   stbi_image_free(image_px);
   int channels = 0;
   image_px = stbi_load_from_memory(bytes, (int)size, &image_w, &image_h, &channels, 4);
+#ifdef __APPLE__
+  if (!image_px) image_px = decode_system(bytes, size, &image_w, &image_h);
+#endif
   // an SVG (<img src="logo.svg">): drawn at its own size by nanosvg, in platform/porth_html.cpp
   if (!image_px) {
     unsigned char *rgba = NULL;

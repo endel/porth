@@ -139,8 +139,30 @@ const unchunk = bytes => {
   }
 };
 
+// requests per host at once, as browsers do over HTTP/1.1; the rest wait their turn (the socket table holds 64)
+const perHost = 6;
+const hosts = new Map();
+
 /** One request on its own connection. Resolves to { status, statusText, headers: [[name, value]], body: Uint8Array }. */
-export const httpRequest = (url, method, headers, body) => new Promise((resolve, reject) => {
+export const httpRequest = (url, method, headers, body) => {
+  const m = /^[a-z]+:\/\/[^/?#]*/i.exec(url), key = m ? m[0].toLowerCase() : '';
+  let slot = hosts.get(key);
+  if (slot === undefined) hosts.set(key, slot = { active: 0, waiting: [] });
+  const release = () => {
+    const next = slot.waiting.shift();
+    if (next !== undefined) return next();
+    slot.active--;
+    if (slot.active === 0) hosts.delete(key);
+  };
+  const run = () => requestNow(url, method, headers, body).finally(release);
+  if (slot.active < perHost) {
+    slot.active++;
+    return run();
+  }
+  return new Promise((resolve, reject) => slot.waiting.push(() => run().then(resolve, reject)));
+};
+
+const requestNow = (url, method, headers, body) => new Promise((resolve, reject) => {
   const target = parseUrl(url, { http: 80, https: 443 });
   if (target.port === undefined) return reject(new TypeError(`porth: ${target.scheme}: requests are not supported`));
   let received = new Uint8Array(0), head = null, bodyStart = 0, done = false;

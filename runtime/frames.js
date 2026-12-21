@@ -1,8 +1,8 @@
 // the frame loop: window events become DOM events, then requestAnimationFrame callbacks run and the frame is shown
 import {
-  arenaBase, threadTime, drawCount, openWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus, setTextInput,
+  arenaBase, threadTime, drawCount, glBackdrop, canvasBox, openWindow, openPageWindow, closePageWindow, canvasSize, pump, windowSize, onScreen, maxFps, present, setVsync, dumpFrame, eventCount, readEvent, eventChars, eventCode, isFullscreen, setFullscreen, setCursor, hasFocus, setTextInput,
 } from './native.js';
-import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen, HTMLInputElement, HTMLSelectElement, focus, submitForm } from './dom.js';
+import { DOMEvent, document, contextFactories, pointerCapture, lockPointer, windowFullscreen, HTMLInputElement, HTMLSelectElement, focus, submitForm, setPixelRatio } from './dom.js';
 import { WebGL2RenderingContext } from './webgl2.js';
 import { pollNetwork } from './net.js';
 import { pollAudio } from './audio.js';
@@ -83,7 +83,7 @@ const start = () => {
 };
 
 // a layer with frames of its own: runtime/xr.js sets `xr`, called once a tick, true while a headset paces the loop
-export const frameHooks = { xr: null };
+export const frameHooks = { xr: null, mirror: null };
 export const wakeLoop = start;
 
 globalThis.requestAnimationFrame = callback => {
@@ -117,6 +117,16 @@ const pickSurface = () => {
 let windowApi = null;
 export const windowDrawsWith = () => windowApi;
 export const showCanvas = (canvas, api, open) => {
+  if (windowApi === PAGE && api !== PAGE) {
+    debug(`the page's window closed for a ${api} one`);
+    closePageWindow();
+    surface._surface = false;
+    surface = null;
+    windowApi = null;
+    glCanvases.length = 0;
+    // PORTH_DUMP_AT counts the canvas's frames
+    presented = 0;
+  }
   if (surface === null) {
     debug(`opening a ${innerWidth}x${innerHeight} ${api} window`);
     if (!open(document.title || 'porffor', innerWidth, innerHeight)) {
@@ -143,6 +153,58 @@ export const showCanvas = (canvas, api, open) => {
   return true;
 };
 
+// a page with no canvas that waits on its reader (a Play button, a DOM-only game) is shown all the same, as a tab
+// shows it: when the program would end with no window, one opens with the page alone in it, drawn without a graphics
+// API. A canvas that asks for one later closes it and opens its own
+const PAGE = 'page';
+// the window's canvas where the page lays it out: its buffer is drawn in that box, the page's background around it
+let boxed = '';
+const box = [ 0, 0, 1, 1 ];
+/** The window's canvas's box in the page, as fractions of the window: null when it fills the window. */
+export const surfaceBox = () => boxed === '' || boxed === '0 0 1 1' ? null : box;
+const syncBox = () => {
+  // runtime/webgpu.js: canvases that are not the window's, read back for the page to show
+  if (frameHooks.mirror !== null) frameHooks.mirror();
+  if (windowApi !== 'webgl' && windowApi !== 'webgpu') return;
+  let x = 0, y = 0, w = 1, h = 1;
+  if (document.contains(surface)) {
+    const r = surface.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      x = r.left / innerWidth;
+      y = r.top / innerHeight;
+      w = r.width / innerWidth;
+      h = r.height / innerHeight;
+    }
+  }
+  // within half a pixel of the window's edges, it fills it
+  const ex = 0.5 / innerWidth, ey = 0.5 / innerHeight;
+  if (Math.abs(x) < ex && Math.abs(y) < ey && Math.abs(x + w - 1) < ex && Math.abs(y + h - 1) < ey) {
+    x = y = 0;
+    w = h = 1;
+  }
+  const key = `${x} ${y} ${w} ${h}`;
+  if (key === boxed) return;
+  boxed = key;
+  box[0] = x;
+  box[1] = y;
+  box[2] = w;
+  box[3] = h;
+  if (windowApi === 'webgl') canvasBox(x, y, w, h);
+};
+
+let framesAlone = 0;
+process.on('beforeExit', openPage);
+function openPage() {
+  if (surface !== null) return;
+  // something to see: an element, or text that is more than the markup's whitespace
+  const body = document.body;
+  if (!(body.children.length > 0 || body.textContent.trim() !== '')) return;
+  // a canvas outside the document stands for the window's: the loop presents what the page changed
+  const shown = document.createElement('canvas');
+  if (!showCanvas(shown, PAGE, openPageWindow)) return;
+  debug('no canvas, the page shown alone');
+}
+
 contextFactories.webgl2 = (canvas, attributes) => {
   const antialias = attributes.antialias !== false;
   if (!showCanvas(canvas, 'webgl', (title, width, height) => openWindow(title, width, height, antialias))) return null;
@@ -160,7 +222,7 @@ const syncWindowSize = () => {
   globalThis.outerWidth = size.width;
   globalThis.innerHeight = size.height;
   globalThis.outerHeight = size.height;
-  globalThis.devicePixelRatio = size.scale;
+  setPixelRatio(size.scale);
 };
 
 // --- input
@@ -548,6 +610,7 @@ const tick = () => {
     }
     // drawing done outside a frame callback (a page that renders on change, from a listener or a load) is shown too
     if (surface !== null && visible) {
+      syncBox();
       const at = wallClock(), changed = overlayFrame();
       stats.overlay += wallClock() - at;
       const draws = drawCount();
@@ -567,6 +630,9 @@ const tick = () => {
       else setTimeout(tick, frameQueue.length === 0 ? 8 : 100);
     return;
   }
+
+  // frames with no window for a second: a page animating its elements alone (SVG, CSS, a loading screen)
+  if (surface === null && ++framesAlone === 60) openPage();
 
   // what the sockets brought is delivered first, each event in its own task, then this runs again
   if (!yielded && pollNetwork() > 0) {
@@ -634,6 +700,10 @@ const tick = () => {
 
   if (surface !== null) {
     const overlayAt = wallClock();
+    // a WebGL canvas with alpha, premultiplied (a context's default), shows the page behind it
+    const gl = windowApi === 'webgl' ? surface._context?._attributes : null;
+    glBackdrop(gl != null && gl.alpha !== false && gl.premultipliedAlpha !== false);
+    syncBox();
     overlayFrame();
     stats.overlay += wallClock() - overlayAt;
     presented++;

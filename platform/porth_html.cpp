@@ -10,6 +10,11 @@
 #include <litehtml/el_text.h>
 #include <litehtml/el_svg.h>
 #include <litehtml/el_div.h>
+#include <litehtml/el_anchor.h>
+#include <litehtml/el_button.h>
+#include <litehtml/el_form.h>
+#include <litehtml/el_para.h>
+#include <litehtml/el_table.h>
 #include <plutovg.h>
 #include <SDL3/SDL_timer.h>
 #ifdef __APPLE__
@@ -48,9 +53,18 @@ plutovg_surface_t *porth_canvas_surface(int id);
 int porth_canvas_queued_size(int id, int *w, int *h);
 int porth_canvas_post(void (*fn)(void *), const void *arg, size_t bytes);
 plutovg_surface_t *porth_canvas_surface_queued(int id);
+int porth_vg_clip_rect(plutovg_canvas_t *canvas, float x, float y, float w, float h);
 const char *porth_base_path(void);
 const unsigned char *porth_read_file(const char *path, size_t *size);
 void porth_safe_area(double *out);
+}
+
+// clipped to a square-cornered box: on whole pixels without the rasterizer (porth_vg.c), as most are
+static void clip_rect(plutovg_canvas_t *c, float x, float y, float w, float h) {
+  if (porth_vg_clip_rect(c, x, y, w, h)) return;
+  plutovg_canvas_new_path(c);
+  plutovg_canvas_rect(c, x, y, w, h);
+  plutovg_canvas_clip(c);
 }
 
 #define NANOSVG_IMPLEMENTATION
@@ -197,6 +211,23 @@ std::string conditions_met(float width) {
   }
   return out;
 }
+
+// an element written as porth-alias-<tag> (runtime/overlay.js: where HTML's parser would close or drop it), named
+// <tag> again as litehtml names it after making it
+const char alias_prefix[] = "porth-alias-";
+template <typename Base>
+struct aliased : Base {
+  using Base::Base;
+  void set_tagName(const char *tag) override {
+    Base::set_tagName(strncmp(tag, alias_prefix, sizeof alias_prefix - 1) == 0 ? tag + sizeof alias_prefix - 1 : tag);
+  }
+};
+
+template <typename Base>
+struct query_tag;
+
+// the class litehtml (or porth) makes for the tag, keeping its name
+litehtml::element::ptr aliased_element(const char *tag, const std::shared_ptr<litehtml::document> &doc);
 
 template <typename Base>
 struct query_tag : Base {
@@ -653,8 +684,7 @@ class container : public litehtml::document_container {
     plutovg_canvas_save(c);
     plutovg_canvas_set_matrix(c, &d.matrix);
     for (const auto &[pos, radius] : d.clips) {
-      rounded(c, pos, radius);
-      plutovg_canvas_clip(c);
+      clip_to(c, pos, radius);
     }
     clip_layer(c, d.layer);
     plutovg_matrix_t m;
@@ -923,6 +953,14 @@ class container : public litehtml::document_container {
   static void rounded(plutovg_canvas_t *c, const litehtml::position &p, const litehtml::border_radiuses &r) {
     rounded(c, p.x, p.y, p.width, p.height, r);
   }
+  // clipped to the box, its corners rounded: one with none takes clip_rect's way
+  static void clip_to(plutovg_canvas_t *c, const litehtml::position &p, const litehtml::border_radiuses &r) {
+    const auto none = [](litehtml::pixel_t v) { return (float)v <= 0; };
+    if (none(r.top_left_x) && none(r.top_left_y) && none(r.top_right_x) && none(r.top_right_y) && none(r.bottom_right_x) &&
+        none(r.bottom_right_y) && none(r.bottom_left_x) && none(r.bottom_left_y)) return clip_rect(c, p.x, p.y, p.width, p.height);
+    rounded(c, p, r);
+    plutovg_canvas_clip(c);
+  }
 
   // a clip's box: one that clips a single axis (overflow-x or -y alone) reaches past everything on the other
   static litehtml::position clip_box(const litehtml::clipping &clip) {
@@ -945,8 +983,7 @@ class container : public litehtml::document_container {
         plutovg_canvas_get_matrix(c, &now);
         plutovg_canvas_set_matrix(c, &outer->before);
       }
-      rounded(c, clip_box(k), k.radius());
-      plutovg_canvas_clip(c);
+      clip_to(c, clip_box(k), k.radius());
       if (outer) plutovg_canvas_set_matrix(c, &now);
     });
   }
@@ -955,17 +992,12 @@ class container : public litehtml::document_container {
   static void clip_gradient(plutovg_canvas_t *c, const litehtml::background_layer &layer) {
     clip_layer(c, layer);
     if (layer.repeat != litehtml::background_repeat_no_repeat) return;
-    plutovg_canvas_new_path(c);
-    plutovg_canvas_rect(c, layer.origin_box.x, layer.origin_box.y, layer.origin_box.width, layer.origin_box.height);
-    plutovg_canvas_clip(c);
+    clip_rect(c, layer.origin_box.x, layer.origin_box.y, layer.origin_box.width, layer.origin_box.height);
   }
 
   static void clip_layer(plutovg_canvas_t *c, const litehtml::background_layer &layer) {
-    rounded(c, layer.border_box, layer.border_radius);
-    plutovg_canvas_clip(c);
-    plutovg_canvas_new_path(c);
-    plutovg_canvas_rect(c, layer.clip_box.x, layer.clip_box.y, layer.clip_box.width, layer.clip_box.height);
-    plutovg_canvas_clip(c);
+    clip_to(c, layer.border_box, layer.border_radius);
+    clip_rect(c, layer.clip_box.x, layer.clip_box.y, layer.clip_box.width, layer.clip_box.height);
   }
 
   // --- fonts
@@ -1726,9 +1758,7 @@ class container : public litehtml::document_container {
     clip_layer(c, layer);
     if (layer.repeat == litehtml::background_repeat_repeat_x || layer.repeat == litehtml::background_repeat_repeat_y) {
       const bool across = layer.repeat == litehtml::background_repeat_repeat_x;
-      plutovg_canvas_new_path(c);
-      plutovg_canvas_rect(c, across ? k.x : o.x, across ? o.y : k.y, across ? k.width : o.width, across ? o.height : k.height);
-      plutovg_canvas_clip(c);
+      clip_rect(c, across ? k.x : o.x, across ? o.y : k.y, across ? k.width : o.width, across ? o.height : k.height);
     }
     plutovg_matrix_t m;
     plutovg_matrix_init_translate(&m, o.x, o.y);
@@ -1917,8 +1947,7 @@ class container : public litehtml::document_container {
         paint_blurred(c, shape, blur, s.color, PLUTOVG_FILL_RULE_NON_ZERO, [&](plutovg_canvas_t *t) { add_rounded(t, shape.x, shape.y, shape.width, shape.height, corners); });
       }
     } else {
-      rounded(c, box, radius);
-      plutovg_canvas_clip(c);
+      clip_to(c, box, radius);
       // everything outside the box shrunk by the spread (and moved by the offset), as far out as the blur reaches in
       const float reach = blur * 1.5f + std::fabs((float)s.x) + std::fabs((float)s.y) + 2;
       const litehtml::position outer(box.x - reach, box.y - reach, box.width + 2 * reach, box.height + 2 * reach);
@@ -2054,6 +2083,8 @@ class container : public litehtml::document_container {
 
   // a canvas in the page is an image of its pixels (src="porth-canvas:N") that keeps its tag, so rules for canvas apply
   litehtml::element::ptr create_element(const char *tag, const litehtml::string_map &attributes, const std::shared_ptr<litehtml::document> &doc) override {
+    // runtime/overlay.js's porth-alias-<tag>: an element HTML's parser would have moved out of where the script put it
+    if (tag && strncmp(tag, alias_prefix, sizeof alias_prefix - 1) == 0) return aliased_element(tag + sizeof alias_prefix - 1, doc);
     if (tag && strcmp(tag, "canvas") == 0) return std::make_shared<litehtml::el_image>(doc);
     if (tag && strcmp(tag, "input") == 0) {
       const auto type = attributes.find("type"), at = attributes.find("data-porth-at");
@@ -2092,6 +2123,19 @@ class container : public litehtml::document_container {
     culture = "US";
   }
 };
+
+litehtml::element::ptr aliased_element(const char *tag, const std::shared_ptr<litehtml::document> &doc) {
+  const std::string t = tag;
+  if (t == "button") return std::make_shared<aliased<litehtml::el_button>>(doc);
+  if (t == "a") return std::make_shared<aliased<litehtml::el_anchor>>(doc);
+  if (t == "p") return std::make_shared<aliased<litehtml::el_para>>(doc);
+  if (t == "table") return std::make_shared<aliased<litehtml::el_table>>(doc);
+  if (t == "form") return std::make_shared<aliased<query_tag<litehtml::html_tag>>>(doc);
+  if (t == "div") return std::make_shared<aliased<query_tag<litehtml::el_div>>>(doc);
+  static const char *const plain[] = { "section", "main", "aside", "article", "nav", "header", "footer", "ul", "ol", "li" };
+  for (const char *name : plain) if (t == name) return std::make_shared<aliased<query_tag<litehtml::html_tag>>>(doc);
+  return std::make_shared<aliased<litehtml::html_tag>>(doc);
+}
 
 container *page = nullptr;
 litehtml::document::ptr doc;
@@ -2305,8 +2349,9 @@ size_t block_end(const std::string &text, size_t open) {
   return std::string::npos;
 }
 
-// a block's rules, each selector held to what is under a container that meets the condition
-std::string gate_rules(const std::string &block, const std::string &gate) {
+// a block's rules, each selector held to what is under a container that meets the condition. scoped: under the root
+// of an @scope instead, which a selector names as :scope
+std::string gate_rules(const std::string &block, const std::string &gate, bool scoped = false) {
   std::string out;
   size_t at = 0;
   for (;;) {
@@ -2317,7 +2362,7 @@ std::string gate_rules(const std::string &block, const std::string &gate) {
     at = close + 1;
     if (!prelude.empty() && prelude[0] == '@') {
       const bool rules = prelude.rfind("@media", 0) == 0 || prelude.rfind("@supports", 0) == 0 || prelude.rfind("@layer", 0) == 0;
-      out += prelude + "{" + (rules ? gate_rules(body, gate) : body) + "}";
+      out += prelude + "{" + (rules ? gate_rules(body, gate, scoped) : body) + "}";
       continue;
     }
     int depth = 0;
@@ -2332,6 +2377,14 @@ std::string gate_rules(const std::string &block, const std::string &gate) {
       start = i + 1;
       if (one.empty()) continue;
       if (!selectors.empty()) selectors += ',';
+      if (scoped) {
+        // :scope is the scope's root; any other selector is under it
+        std::string named = one;
+        bool rooted = false;
+        for (size_t k; (k = named.find(":scope")) != std::string::npos; rooted = true) named.replace(k, 6, gate);
+        selectors += rooted ? named : gate + " " + one;
+        continue;
+      }
       // under the root's own part of the selector, where it has one
       size_t root = 0;
       if (one.rfind(":root", 0) == 0 || one.rfind("html", 0) == 0) {
@@ -2385,6 +2438,30 @@ std::string container_queries(const std::string &text) {
     out.append(text, at, found - at);
     const size_t number = container_condition_of(text.substr(found + 10, open - found - 10));
     out += gate_rules(text.substr(open + 1, close - open - 1), std::string("[") + container_attr + "~=\"" + std::to_string(number) + "\"]");
+    at = close + 1;
+  }
+  out.append(text, at, std::string::npos);
+  return out;
+}
+
+// @scope (.root) { … }, which litehtml does not know: its rules held to what is in the root (the limit, `to (…)`, not
+// kept to)
+std::string scope_rules(const std::string &text) {
+  if (text.find("@scope") == std::string::npos) return text;
+  std::string out;
+  size_t at = 0;
+  for (;;) {
+    const size_t found = text.find("@scope", at);
+    const size_t open = found == std::string::npos ? found : text.find('{', found);
+    const size_t close = open == std::string::npos ? open : block_end(text, open);
+    if (close == std::string::npos) break;
+    out.append(text, at, found - at);
+    // the root's selector, in the prelude's first parentheses; with none, the rules apply as written
+    const std::string prelude = text.substr(found + 6, open - found - 6);
+    const size_t p0 = prelude.find('('), p1 = p0 == std::string::npos ? p0 : prelude.find(')', p0);
+    const std::string root = p1 == std::string::npos ? "" : trim(prelude.substr(p0 + 1, p1 - p0 - 1));
+    const std::string body = text.substr(open + 1, close - open - 1);
+    out += root.empty() ? body : gate_rules(body, root, true);
     at = close + 1;
   }
   out.append(text, at, std::string::npos);
@@ -2510,7 +2587,7 @@ std::string rename_properties(const std::string &css) {
 std::string rename_in_page(const std::string &html) {
   bool any = false;
   for (const char *name : renamed) any = any || html.find(name) != std::string::npos;
-  any = any || html.find("@property") != std::string::npos || html.find("@container") != std::string::npos || html.find("-webkit-box") != std::string::npos || html.find("place-") != std::string::npos || html.find("env(") != std::string::npos || html.find("isolation") != std::string::npos || html.find("-slider-") != std::string::npos || html.find("background-clip") != std::string::npos;
+  any = any || html.find("@property") != std::string::npos || html.find("@container") != std::string::npos || html.find("@scope") != std::string::npos || html.find("-webkit-box") != std::string::npos || html.find("place-") != std::string::npos || html.find("env(") != std::string::npos || html.find("isolation") != std::string::npos || html.find("-slider-") != std::string::npos || html.find("background-clip") != std::string::npos;
   if (!any) return html;
   std::string out;
   out.reserve(html.size() + 256);
@@ -2530,7 +2607,7 @@ std::string rename_in_page(const std::string &html) {
       if (close == std::string::npos) break;
     }
     out.append(html, at, open - at);
-    out += rename_properties(text_clips(slider_parts(isolate_contexts(container_queries(registered_properties(old_boxes(resolve_env(html.substr(open, close - open)))))))));
+    out += rename_properties(text_clips(slider_parts(isolate_contexts(scope_rules(container_queries(registered_properties(old_boxes(resolve_env(html.substr(open, close - open))))))))));
     at = close;
   }
   out.append(html, at, std::string::npos);
@@ -2542,7 +2619,7 @@ std::string rename_in_page(const std::string &html) {
 std::string prepare_css(const std::string &text) {
   register_font_faces(text);
   register_keyframes(text);
-  return rename_properties(text_clips(slider_parts(isolate_contexts(container_queries(registered_properties(old_boxes(resolve_env(text))))))));
+  return rename_properties(text_clips(slider_parts(isolate_contexts(scope_rules(container_queries(registered_properties(old_boxes(resolve_env(text)))))))));
 }
 std::string prepare_page(const std::string &html) {
   if (html.find("@font-face") != std::string::npos) register_font_faces(html);
@@ -4562,7 +4639,11 @@ std::string svg_value(const litehtml::element::ptr &el, int k) {
   auto tag = std::dynamic_pointer_cast<litehtml::html_tag>(el);
   if (!tag) return "";
   litehtml::css_token_vector tokens;
-  return tag->get_custom_property(keys[k], tokens) ? trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true))) : "";
+  if (!tag->get_custom_property(keys[k], tokens)) return "";
+  std::string value = trim(resolve_vars(tag.get(), litehtml::get_repr(tokens, 0, -1, true)));
+  // litehtml writes a comma with a space before it (rgb(0 , 0 , 255)), which nanosvg's colours do not parse
+  for (size_t at; (at = value.find(" ,")) != std::string::npos;) value.erase(at, 1);
+  return value;
 }
 
 std::string hex_color(const litehtml::web_color &c) {
@@ -5167,6 +5248,20 @@ int porth_html_render(const char *html, double width, double height, double scal
   return visible ? 1 : 0;
 }
 
+// what shows through a window canvas's transparent pixels: the root's background (body's, propagated, when the root has
+// none), or the browser's white. 0xAARRGGBB
+uint32_t porth_html_backdrop(void) {
+  const auto pack = [](const litehtml::web_color &c) { return (uint32_t)c.alpha << 24 | (uint32_t)c.red << 16 | (uint32_t)c.green << 8 | c.blue; };
+  if (!doc || !doc->root()) return 0xffffffffu;
+  const litehtml::element::ptr root = doc->root();
+  if (root->css().get_bg().m_color.alpha != 0) return pack(root->css().get_bg().m_color);
+  for (const auto &child : root->children()) {
+    const char *tag = child->get_tagName();
+    if (tag && std::strcmp(tag, "body") == 0 && child->css().get_bg().m_color.alpha != 0) return pack(child->css().get_bg().m_color);
+  }
+  return 0xffffffffu;
+}
+
 int porth_html_patch(int id, const char *inner) {
   if (!doc) return 0;
   static const bool debug = getenv("PORTH_DEBUG") != nullptr;
@@ -5473,9 +5568,7 @@ bool paint_moved() {
   for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
   page->recording = false;
   plutovg_canvas_save(page->main);
-  plutovg_canvas_new_path(page->main);
-  plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-  plutovg_canvas_clip(page->main);
+  clip_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
   page->reset_opacity();
   page->reset_transforms();
   const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
@@ -5642,9 +5735,7 @@ bool paint_changed() {
   for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
   page->recording = false;
   plutovg_canvas_save(page->main);
-  plutovg_canvas_new_path(page->main);
-  plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-  plutovg_canvas_clip(page->main);
+  clip_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
   page->reset_opacity();
   page->reset_transforms();
   const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
@@ -5701,9 +5792,7 @@ bool paint_part(int id, int part, int x0, int y0, int x1, int y1, std::vector<ui
   unsigned char *data = plutovg_surface_get_data(page->surface);
   for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
   plutovg_canvas_save(page->main);
-  plutovg_canvas_new_path(page->main);
-  plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-  plutovg_canvas_clip(page->main);
+  clip_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
   page->reset_opacity();
   page->reset_transforms();
   const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));
@@ -5730,9 +5819,7 @@ void compose_canvas(const canvas_cache &cache, plutovg_surface_t *px) {
   if (cache.draw.drawn && px) {
     const float s = page->scale;
     plutovg_canvas_save(page->main);
-    plutovg_canvas_new_path(page->main);
-    plutovg_canvas_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, (cache.y1 - cache.y0) / s);
-    plutovg_canvas_clip(page->main);
+    clip_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, (cache.y1 - cache.y0) / s);
     page->split_draw = cache.draw;
     page->replay_canvas(px);
     plutovg_canvas_restore(page->main);
@@ -5861,9 +5948,7 @@ bool plan_canvas(canvas_cache &cache, plutovg_surface_t *px) {
   const auto draw = [&](plutovg_surface_t *pixels) {
     for (int y = cache.y0; y < cache.y1; y++) std::memset(data + (size_t)y * stride + (size_t)cache.x0 * 4, 0, (size_t)w * 4);
     plutovg_canvas_save(page->main);
-    plutovg_canvas_new_path(page->main);
-    plutovg_canvas_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, h / s);
-    plutovg_canvas_clip(page->main);
+    clip_rect(page->main, cache.x0 / s, cache.y0 / s, w / s, h / s);
     page->split_draw = cache.draw;
     page->replay_canvas(pixels);
     plutovg_canvas_restore(page->main);
@@ -5983,9 +6068,7 @@ int repaint_canvases(const int *canvases, int count) {
     else {
       for (int y = y0; y < y1; y++) std::memset(data + (size_t)y * stride + (size_t)x0 * 4, 0, (size_t)(x1 - x0) * 4);
       plutovg_canvas_save(page->main);
-      plutovg_canvas_new_path(page->main);
-      plutovg_canvas_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
-      plutovg_canvas_clip(page->main);
+      clip_rect(page->main, x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s);
       page->reset_opacity();
       page->reset_transforms();
       const litehtml::position drawn = draw_clip(litehtml::position(x0 / s, y0 / s, (x1 - x0) / s, (y1 - y0) / s));

@@ -15,45 +15,45 @@ const SAVE = 0, RESTORE = 1, MATRIX = 2, COLOR = 3, ALPHA = 4, OPERATOR = 5, LIN
   CLEAR_RECT = 21, RESIZE = 22, DESTROY = 23;
 
 const op = (id, code, a, b, c, d, e, f) => {
-  Porffor.c`porth_canvas_op((int)NUM(id), (int)NUM(code), (float)NUM(a), (float)NUM(b), (float)NUM(c), (float)NUM(d), (float)NUM(e), (float)NUM(f));`;
+  Porffor.c`porth_canvas_op((int)NUM(${id}), (int)NUM(${code}), (float)NUM(${a}), (float)NUM(${b}), (float)NUM(${c}), (float)NUM(${d}), (float)NUM(${e}), (float)NUM(${f}));`;
 };
 const createCanvas = (w, h) => {
   let out = 0;
-  Porffor.c`out = porth_canvas_create((int)NUM(w), (int)NUM(h));`;
+  Porffor.c`${out} = porth_canvas_create((int)NUM(${w}), (int)NUM(${h}));`;
   return out;
 };
 // rows x cols rgba pixels from (sx, sy) of one image to (dx, dy) of another, each given with its width
 const copyRows = (from, fromWidth, sx, sy, to, toWidth, dx, dy, cols, rows) => {
   Porffor.c`{
-  const uint8_t *src = (const uint8_t *)PW_VIEW(from) + ((size_t)NUM(sy) * (size_t)NUM(fromWidth) + (size_t)NUM(sx)) * 4;
-  uint8_t *dst = (uint8_t *)PW_VIEW(to) + ((size_t)NUM(dy) * (size_t)NUM(toWidth) + (size_t)NUM(dx)) * 4;
-  for (int r = 0; r < (int)NUM(rows); r++) memcpy(dst + (size_t)r * (size_t)NUM(toWidth) * 4, src + (size_t)r * (size_t)NUM(fromWidth) * 4, (size_t)NUM(cols) * 4);
+  const uint8_t *src = (const uint8_t *)PW_VIEW(${from}) + ((size_t)NUM(${sy}) * (size_t)NUM(${fromWidth}) + (size_t)NUM(${sx})) * 4;
+  uint8_t *dst = (uint8_t *)PW_VIEW(${to}) + ((size_t)NUM(${dy}) * (size_t)NUM(${toWidth}) + (size_t)NUM(${dx})) * 4;
+  for (int r = 0; r < (int)NUM(${rows}); r++) memcpy(dst + (size_t)r * (size_t)NUM(${toWidth}) * 4, src + (size_t)r * (size_t)NUM(${fromWidth}) * 4, (size_t)NUM(${cols}) * 4);
 }`;
 };
 const readCanvas = (id, pixels) => {
   const capacity = pixels.byteLength;
-  Porffor.c`porth_canvas_read((int)NUM(id), (uint8_t *)PW_VIEW(pixels), (size_t)NUM(capacity));`;
+  Porffor.c`porth_canvas_read((int)NUM(${id}), (uint8_t *)PW_VIEW(${pixels}), (size_t)NUM(${capacity}));`;
 };
 const writeCanvas = (id, pixels, x, y, w, h) => {
-  Porffor.c`porth_canvas_write((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(x), (int)NUM(y), (int)NUM(w), (int)NUM(h));`;
+  Porffor.c`porth_canvas_write((int)NUM(${id}), (const uint8_t *)PW_VIEW(${pixels}), (int)NUM(${x}), (int)NUM(${y}), (int)NUM(${w}), (int)NUM(${h}));`;
 };
 const setGradient = (id, radial, geometry, stops, count) => {
-  Porffor.c`porth_canvas_gradient((int)NUM(id), (int)NUM(radial), (const float *)PW_VIEW(geometry), (const float *)PW_VIEW(stops), (int)NUM(count));`;
+  Porffor.c`porth_canvas_gradient((int)NUM(${id}), (int)NUM(${radial}), (const float *)PW_VIEW(${geometry}), (const float *)PW_VIEW(${stops}), (int)NUM(${count}));`;
 };
 const setDash = (id, offset, dashes, count) => {
-  Porffor.c`porth_canvas_dash((int)NUM(id), (float)NUM(offset), (const float *)PW_VIEW(dashes), (int)NUM(count));`;
+  Porffor.c`porth_canvas_dash((int)NUM(${id}), (float)NUM(${offset}), (const float *)PW_VIEW(${dashes}), (int)NUM(${count}));`;
 };
 const drawPixels = (id, pixels, w, h, box) => {
-  Porffor.c`{ const float *b = (const float *)PW_VIEW(box); porth_canvas_draw_image((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
+  Porffor.c`{ const float *b = (const float *)PW_VIEW(${box}); porth_canvas_draw_image((int)NUM(${id}), (const uint8_t *)PW_VIEW(${pixels}), (int)NUM(${w}), (int)NUM(${h}), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
 };
 const drawPixelsKept = (id, pixels, w, h, key, box) => {
-  Porffor.c`{ const float *b = (const float *)PW_VIEW(box); porth_canvas_draw_image_kept((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), NUM(key), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
+  Porffor.c`{ const float *b = (const float *)PW_VIEW(${box}); porth_canvas_draw_image_kept((int)NUM(${id}), (const uint8_t *)PW_VIEW(${pixels}), (int)NUM(${w}), (int)NUM(${h}), NUM(${key}), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
 };
 const drawCanvas = (id, src, box) => {
-  Porffor.c`{ const float *b = (const float *)PW_VIEW(box); porth_canvas_draw_canvas((int)NUM(id), (int)NUM(src), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
+  Porffor.c`{ const float *b = (const float *)PW_VIEW(${box}); porth_canvas_draw_canvas((int)NUM(${id}), (int)NUM(${src}), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]); }`;
 };
 const setPatternKept = (id, pixels, w, h, key) => {
-  Porffor.c`porth_canvas_pattern_kept((int)NUM(id), (const uint8_t *)PW_VIEW(pixels), (int)NUM(w), (int)NUM(h), NUM(key));`;
+  Porffor.c`porth_canvas_pattern_kept((int)NUM(${id}), (const uint8_t *)PW_VIEW(${pixels}), (int)NUM(${w}), (int)NUM(${h}), NUM(${key}));`;
 };
 // pixels that never change (an image's, a bitmap's, a pattern's copy) get a key once, which porth_canvas.c keeps
 // their converted surface by; never reused, so a buffer freed and another at its address can't share one. Kept on
@@ -68,30 +68,30 @@ const pixelKey = (owner, pixels) => {
 };
 const selectFont = (id, family, size, bold, italic) => {
   let out = 0;
-  Porffor.c`{ char *s = pw_cstr(family); out = porth_canvas_font((int)NUM(id), s, (float)NUM(size), (int)NUM(bold), (int)NUM(italic)); free(s); }`;
+  Porffor.c`{ char *s = pw_cstr(${family}); ${out} = porth_canvas_font((int)NUM(${id}), s, (float)NUM(${size}), (int)NUM(${bold}), (int)NUM(${italic})); free(s); }`;
   return out;
 };
 const drawText = (id, text, x, y, stroke) => {
-  Porffor.c`{ char *s = pw_cstr(text); porth_canvas_text((int)NUM(id), s, (float)NUM(x), (float)NUM(y), (int)NUM(stroke)); free(s); }`;
+  Porffor.c`{ char *s = pw_cstr(${text}); porth_canvas_text((int)NUM(${id}), s, (float)NUM(${x}), (float)NUM(${y}), (int)NUM(${stroke})); free(s); }`;
 };
 // a Path2D's commands filled (0), stroked (1) or clipped (2)
 const drawPath = (id, mode, evenOdd, path) => {
   const ops = path._buffer(), count = ops.length / 7;
-  Porffor.c`porth_canvas_path((int)NUM(id), (int)NUM(mode), (int)NUM(evenOdd), (const float *)PW_VIEW(ops), (int)NUM(count));`;
+  Porffor.c`porth_canvas_path((int)NUM(${id}), (int)NUM(${mode}), (int)NUM(${evenOdd}), (const float *)PW_VIEW(${ops}), (int)NUM(${count}));`;
 };
 // SVG path data's commands, as plutovg parses it
 const parsePath = (data, into) => {
   let buffer = new Float32Array(7 * 64), n = 0, capacity = 0;
   for (;;) {
     capacity = buffer.length / 7;
-    Porffor.c`{ char *s = pw_cstr(data); n = porth_canvas_parse_path(s, (float *)PW_VIEW(buffer), (int)NUM(capacity)); free(s); }`;
+    Porffor.c`{ char *s = pw_cstr(${data}); ${n} = porth_canvas_parse_path(s, (float *)PW_VIEW(${buffer}), (int)NUM(${capacity})); free(s); }`;
     if (n <= capacity) break;
     buffer = new Float32Array(7 * n);
   }
   for (let i = 0; i < n * 7; i++) into.push(buffer[i]);
 };
 const measure = (id, text, out) => {
-  Porffor.c`{ char *s = pw_cstr(text); porth_canvas_measure((int)NUM(id), s, (float *)PW_VIEW(out)); free(s); }`;
+  Porffor.c`{ char *s = pw_cstr(${text}); porth_canvas_measure((int)NUM(${id}), s, (float *)PW_VIEW(${out})); free(s); }`;
 };
 
 // --- colors
@@ -205,11 +205,33 @@ const parseFont = font => {
 // a canvas dimension as the platform sees it: a whole number of pixels, never negative
 const wholeSize = value => value > 0 ? Math.floor(value) : 0;
 
-const stateKeys = [
-  'fillStyle', 'strokeStyle', 'globalAlpha', 'lineWidth', 'lineCap', 'lineJoin', 'miterLimit', 'lineDashOffset', 'font', 'textAlign',
-  'textBaseline', 'direction', 'letterSpacing', 'globalCompositeOperation', 'imageSmoothingEnabled', 'shadowBlur', 'shadowColor',
-  'shadowOffsetX', 'shadowOffsetY', 'filter',
-];
+// what save() keeps, by name: the matrix and dash arrays are shared, as both are replaced, never changed in place
+class SavedState {
+  constructor(c) {
+    this.fillStyle = c.fillStyle;
+    this.strokeStyle = c.strokeStyle;
+    this.globalAlpha = c.globalAlpha;
+    this.lineWidth = c.lineWidth;
+    this.lineCap = c.lineCap;
+    this.lineJoin = c.lineJoin;
+    this.miterLimit = c.miterLimit;
+    this.lineDashOffset = c.lineDashOffset;
+    this.font = c.font;
+    this.textAlign = c.textAlign;
+    this.textBaseline = c.textBaseline;
+    this.direction = c.direction;
+    this.letterSpacing = c.letterSpacing;
+    this.globalCompositeOperation = c.globalCompositeOperation;
+    this.imageSmoothingEnabled = c.imageSmoothingEnabled;
+    this.shadowBlur = c.shadowBlur;
+    this.shadowColor = c.shadowColor;
+    this.shadowOffsetX = c.shadowOffsetX;
+    this.shadowOffsetY = c.shadowOffsetY;
+    this.filter = c.filter;
+    this.matrix = c._matrix;
+    this.dash = c._dash;
+  }
+}
 
 // --- Path2D: a path of its own, its commands kept here (7 numbers each, an op's code and its numbers) and drawn by
 // fill(path), stroke(path) or clip(path). new Path2D("M0 0L10 10") is SVG path data, as plutovg reads it
@@ -403,15 +425,33 @@ class CanvasRenderingContext2D {
 
   // state
   save() {
-    const id = this._begin(), state = { matrix: this._matrix.slice(), dash: this._dash.slice() };
-    for (const key of stateKeys) state[key] = this[key];
-    this._stack.push(state);
+    const id = this._begin();
+    this._stack.push(new SavedState(this));
     op(id, SAVE, 0, 0, 0, 0, 0, 0);
   }
   restore() {
     const id = this._begin(), state = this._stack.pop();
     if (!state) return;
-    for (const key of stateKeys) this[key] = state[key];
+    this.fillStyle = state.fillStyle;
+    this.strokeStyle = state.strokeStyle;
+    this.globalAlpha = state.globalAlpha;
+    this.lineWidth = state.lineWidth;
+    this.lineCap = state.lineCap;
+    this.lineJoin = state.lineJoin;
+    this.miterLimit = state.miterLimit;
+    this.lineDashOffset = state.lineDashOffset;
+    this.font = state.font;
+    this.textAlign = state.textAlign;
+    this.textBaseline = state.textBaseline;
+    this.direction = state.direction;
+    this.letterSpacing = state.letterSpacing;
+    this.globalCompositeOperation = state.globalCompositeOperation;
+    this.imageSmoothingEnabled = state.imageSmoothingEnabled;
+    this.shadowBlur = state.shadowBlur;
+    this.shadowColor = state.shadowColor;
+    this.shadowOffsetX = state.shadowOffsetX;
+    this.shadowOffsetY = state.shadowOffsetY;
+    this.filter = state.filter;
     this._matrix = state.matrix;
     this._dash = state.dash;
     this._fontSet = '';
