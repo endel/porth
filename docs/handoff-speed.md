@@ -260,8 +260,8 @@ Only this comparison counts: the same scene, the same GPU, the same clock, **and
   than rested, the same for both), and prints the two means. Eight pairs told 3.7% apart at about twice its
   standard error; less than that needs more pairs. The "script cpu" bench line
   (the page thread's CPU time) tracks the wall clock, so the spread is the machine's own clock and heat.
-- The GL thread and the canvas thread are on by default on Windows; `PORTH_GL_THREAD=0` / `PORTH_CANVAS_THREAD=0`
-  turn them off.
+- The GL thread and the canvas thread are on by default on Windows, and the GL thread on desktop macOS too (crashcat's
+  example: 4.2 against 4.7 ms a frame); `PORTH_GL_THREAD=0` / `PORTH_CANVAS_THREAD=0` turn them off.
 
 The scripts (in `~/.cache/porth/speed-scripts/`; a reboot clears a session's scratch directory):
 

@@ -300,11 +300,11 @@ int porth_open(const char *title, double w, double h, int antialias) {
   porth_gl_stage_uploads();
   resolve_reads();
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
-  // GL calls queued for a thread of their own, as a browser's GPU process runs them: the default on Windows (where it
-  // has run), PORTH_GL_THREAD=1 elsewhere, PORTH_GL_THREAD=0 not at all. An XR session takes the context back
+  // GL calls queued for a thread of their own, as a browser's GPU process runs them: the default on Windows and macOS
+  // (where it has run), PORTH_GL_THREAD=1 elsewhere, PORTH_GL_THREAD=0 not at all. An XR session takes the context back
   // (porth_glq_release)
   const char *gl_thread = getenv("PORTH_GL_THREAD");
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && !PORTH_MOBILE)
   const int gl_threaded = !(gl_thread && strcmp(gl_thread, "0") == 0);
 #else
   const int gl_threaded = gl_thread && strcmp(gl_thread, "0") != 0;
