@@ -417,10 +417,11 @@ pub fn build(b: *std.Build) void {
                 "el_table.cpp",          "el_td.cpp",              "el_text.cpp",            "el_textarea.cpp",       "el_title.cpp",
                 "el_tr.cpp",             "encodings.cpp",          "html.cpp",               "html_tag.cpp",          "html_microsyntaxes.cpp",
                 "iterators.cpp",         "media_query.cpp",        "style.cpp",              "stylesheet.cpp",        "table.cpp",
-                "url.cpp",               "url_path.cpp",           "utf8_strings.cpp",       "web_color.cpp",         "num_cvt.cpp",
+                "url.cpp",               "url_path.cpp",           "utf8_strings.cpp",       "web_color.cpp",         "num_cvt.cpp",           "svg_paint.cpp",
                 "strtod.cpp",            "string_id.cpp",          "css_properties.cpp",     "css_borders.cpp",
-                "render_block_context.cpp", "render_block.cpp",     "render_item.cpp",     "render_multicol.cpp",   "render_inline_context.cpp",
-                "render_table.cpp",      "render_image.cpp",      "formatting_context.cpp",
+                "render_block_context.cpp", "render_block.cpp",     "render_item.cpp",
+                "flex_item.cpp",         "flex_line.cpp",          "background.cpp",     "render_multicol.cpp",   "render_inline_context.cpp",
+                "render_table.cpp",      "render_image.cpp",      "line_box.cpp",      "formatting_context.cpp",
                           "gradient.cpp",          "mask.cpp",
                 "render_text.cpp",
             },
@@ -432,13 +433,9 @@ pub fn build(b: *std.Build) void {
         // its internal headers, for porth's copies of its files (platform/litehtml)
         mod.addIncludePath(litehtml.path("src"));
         mod.addIncludePath(litehtml.path("containers/cairo/nanosvg"));
-        // litehtml's line boxes, grids, flex containers and backgrounds, each with a change of porth's (see the files)
-        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/line_box.cpp"), .flags = cxx });
+        // litehtml's grids and flex containers, each with a change of porth's (see the files)
         mod.addCSourceFile(.{ .file = b.path("platform/litehtml/render_grid.cpp"), .flags = cxx });
         mod.addCSourceFile(.{ .file = b.path("platform/litehtml/render_flex.cpp"), .flags = cxx });
-        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/flex_item.cpp"), .flags = cxx });
-        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/flex_line.cpp"), .flags = cxx });
-        mod.addCSourceFile(.{ .file = b.path("platform/litehtml/background.cpp"), .flags = cxx });
         mod.addCSourceFile(.{ .file = b.path("platform/porth_html.cpp"), .flags = cxx });
         mod.addCSourceFile(.{ .file = b.path("platform/porth_svg.cpp"), .flags = cxx });
     }

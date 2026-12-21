@@ -61,6 +61,23 @@ int main(int argc, char** argv)
         expect("item top", box(d, "#i").y, 0);
         expect("next sibling top", box(d, "#after").y, 120);
     }
+    if(run("flex-column-max-height"))
+    {
+        auto d = page(h, "<div id=c style='display:flex;flex-direction:column;max-height:100px;width:200px'>"
+                         "<div id=h style='height:20px;flex-shrink:0'></div>"
+                         "<div id=b style='overflow:auto'><div style='height:300px'></div></div></div>");
+        expect("container height", box(d, "#c").height, 100);
+        expect("scroller left", box(d, "#b").x, 0);
+        expect("scroller top", box(d, "#b").y, 20);
+        expect("scroller height", box(d, "#b").height, 80);
+        d = page(h, "<div id=c style='display:flex;flex-direction:column;max-height:300px;width:200px'>"
+                    "<div style='height:50px'></div><div id=b style='flex:1'><div style='height:30px'></div></div></div>");
+        expect("container height, holding less", box(d, "#c").height, 80);
+        expect("grown item height", box(d, "#b").height, 30);
+        d = page(h, "<div id=c style='display:flex;flex-direction:column;height:100px;max-height:300px;width:200px'>"
+                    "<div style='height:20px'></div><div id=b style='flex:1'></div></div>");
+        expect("grown item, height below max", box(d, "#b").height, 80);
+    }
     if(run("flex-column-percent-width"))
     {
         auto d = page(h, "<div id=c style='display:flex;flex-direction:column;align-items:flex-start;"

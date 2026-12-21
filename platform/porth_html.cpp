@@ -1663,7 +1663,7 @@ class container : public litehtml::document_container {
     return img ? litehtml::size(img->w, img->h) : litehtml::size(0, 0);
   }
 
-  void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position &pos, const litehtml::web_color &color, const litehtml::clipping *clip) override {
+  void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position &pos, const litehtml::web_color &color, const litehtml::svg_paint &, const litehtml::clipping *clip) override {
     auto *img = (html_image *)id;
     if (!img || pos.width.value() <= 0 || pos.height.value() <= 0 || split_skip() || outside(pos, 1)) return;
     // currentColor is the element's colour: parsed again when that changes, and rasterized again
