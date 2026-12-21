@@ -807,6 +807,24 @@ static void swap_window(void) {
   SDL_GL_SwapWindow(window);
 #endif
 }
+// PORTH_FPS=1: frames a second and the longest gap between two, printed each second
+static void fps_count(void) {
+  static int fps = -1;
+  static Uint64 second, last, worst;
+  static unsigned shown_frames;
+  if (fps < 0) fps = getenv("PORTH_FPS") != NULL;
+  if (fps) {
+    const Uint64 now = SDL_GetTicksNS();
+    if (last && now - last > worst) worst = now - last;
+    last = now;
+    shown_frames++;
+    if (!second) second = now;
+    if (now - second >= 1000000000ull) {
+      fprintf(stderr, "porth: %u fps, longest frame %.1f ms\n", shown_frames, worst / 1e6);
+      second = now; shown_frames = 0; worst = 0;
+    }
+  }
+}
 static void present_run(void *p) {
   compose_run(p);
   // What a present costs the page's thread, which does not make it: PORTH_PRESENT_EVERY=<n> presents one frame in
@@ -1029,6 +1047,7 @@ void porth_present(void) {
     if (burn < 0) burn = porth_ab_is("burn");
     if (burn && porth_ab_off) for (const Uint64 until = SDL_GetPerformanceCounter() + SDL_GetPerformanceFrequency() / 20000; SDL_GetPerformanceCounter() < until;) {}
   }
+  fps_count();
   if (presenter) presenter->present();
   else {
     frame_end f = { 0, 0, overlay_on, { canvas_box[0], canvas_box[1], canvas_box[2], canvas_box[3] } };
