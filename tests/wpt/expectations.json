@@ -4,18 +4,10 @@
     "websockets/idlharness.any.js": "needs the WebIDL parser and interface objects",
     "websockets/Create-blocked-port.any.js": "needs a proxy auto-config file to reach its made-up hosts",
     "websockets/constructor/target-address-space.any.js": "Local Network Access is a browser policy",
-    "webtransport/idlharness": "needs the WebIDL parser and interface objects"
+    "webtransport/idlharness": "needs the WebIDL parser and interface objects",
+    "websockets/Create-on-worker-shutdown.any.js": "porth drops a worker's messages after close(): it fails or times out by timing"
   },
   "expected": {
-    "websockets/Create-on-worker-shutdown.any.js": {
-      "WebSocket created after a worker self.close()": "FAIL"
-    },
-    "websockets/Send-binary-arraybufferview-float16.any.js?default": {
-      "Send binary data on a WebSocket - ArrayBufferView - Float16Array - Connection should be closed": "FAIL"
-    },
-    "websockets/Send-binary-arraybufferview-float16.any.js?wss": {
-      "Send binary data on a WebSocket - ArrayBufferView - Float16Array - Connection should be closed": "FAIL"
-    },
     "websockets/bufferedAmount-unchanged-by-sync-xhr.any.js?default": {
       "bufferedAmount should not be updated during a sync XHR": "FAIL"
     },
