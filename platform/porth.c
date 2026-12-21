@@ -300,11 +300,11 @@ int porth_open(const char *title, double w, double h, int antialias) {
   porth_gl_stage_uploads();
   resolve_reads();
   if (getenv("PORTH_DEBUG")) fprintf(stderr, "porth: renderer %s\n", (const char *)glGetString(0x1F01));
-  // GL calls queued for a thread of their own, as a browser's GPU process runs them: the default on Windows (where it
-  // has run), PORTH_GL_THREAD=1 elsewhere, PORTH_GL_THREAD=0 not at all. An XR session takes the context back
+  // GL calls queued for a thread of their own, as a browser's GPU process runs them: the default on Windows and macOS
+  // (where it has run), PORTH_GL_THREAD=1 elsewhere, PORTH_GL_THREAD=0 not at all. An XR session takes the context back
   // (porth_glq_release)
   const char *gl_thread = getenv("PORTH_GL_THREAD");
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && !PORTH_MOBILE)
   const int gl_threaded = !(gl_thread && strcmp(gl_thread, "0") == 0);
 #else
   const int gl_threaded = gl_thread && strcmp(gl_thread, "0") != 0;
@@ -807,6 +807,24 @@ static void swap_window(void) {
   SDL_GL_SwapWindow(window);
 #endif
 }
+// PORTH_FPS=1: frames a second and the longest gap between two, printed each second
+static void fps_count(void) {
+  static int fps = -1;
+  static Uint64 second, last, worst;
+  static unsigned shown_frames;
+  if (fps < 0) fps = getenv("PORTH_FPS") != NULL;
+  if (fps) {
+    const Uint64 now = SDL_GetTicksNS();
+    if (last && now - last > worst) worst = now - last;
+    last = now;
+    shown_frames++;
+    if (!second) second = now;
+    if (now - second >= 1000000000ull) {
+      fprintf(stderr, "porth: %u fps, longest frame %.1f ms\n", shown_frames, worst / 1e6);
+      second = now; shown_frames = 0; worst = 0;
+    }
+  }
+}
 static void present_run(void *p) {
   compose_run(p);
   // What a present costs the page's thread, which does not make it: PORTH_PRESENT_EVERY=<n> presents one frame in
@@ -1029,6 +1047,7 @@ void porth_present(void) {
     if (burn < 0) burn = porth_ab_is("burn");
     if (burn && porth_ab_off) for (const Uint64 until = SDL_GetPerformanceCounter() + SDL_GetPerformanceFrequency() / 20000; SDL_GetPerformanceCounter() < until;) {}
   }
+  fps_count();
   if (presenter) presenter->present();
   else {
     frame_end f = { 0, 0, overlay_on, { canvas_box[0], canvas_box[1], canvas_box[2], canvas_box[3] } };

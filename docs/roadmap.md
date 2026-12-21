@@ -55,7 +55,7 @@ ms with the GL thread.** What changed today:
   from one generator (mulberry32), so birds spawns in the same meadow in Edge and natively (`--screenshot` shows
   Edge's), and native runs of one build spread 0.8 ms instead of 3.5. Compare porth's "script and present" with Edge's
   frame interval. Recipe: memory `birds-fair-benchmark`; seed 7.
-- **GL on its own thread, built** (`PORTH_GL_THREAD=1`, opt-in; docs/research/gl-thread.md, "Built"): ANGLE off the
+- **GL on its own thread, built** (`PORTH_GL_THREAD=1`; the default on Windows and desktop macOS; docs/research/gl-thread.md, "Built"): ANGLE off the
   page's thread; birds 16.1 to 14.2 ms a frame (alternating, unseeded), the triangle, cubes and check pages drawing the
   same bytes. Not yet the default: run it more widely first.
 - **Late (porffor `perf/math-storage`, after the collector fix):** porth 11.4 to 11.6 ms a frame against Edge's 6.2

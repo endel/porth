@@ -239,7 +239,8 @@ pub fn build(b: *std.Build) void {
     mod.addCSourceFiles(.{
         .root = b.path("platform/plutovg"),
         .files = &.{"plutovg-ft-raster.c"},
-        .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+        // Darwin's setjmp saves the signal mask, two system calls for every shape the rasterizer fills; it never needs it
+        .flags = if (os.isDarwin()) &.{ "-O2", "-ffunction-sections", "-fdata-sections", "-Dsetjmp=_setjmp", "-Dlongjmp=_longjmp" } else &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
     // porth's shortcuts into plutovg's canvas state use its private header, included above (plutovg-*.h names, so nothing collides)
     mod.addCSourceFile(.{ .file = b.path("platform/porth_vg.c"), .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" } });
