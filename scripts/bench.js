@@ -7,6 +7,8 @@
 //   --browser "Google Chrome"   the app to compare with (a Chromium: it is given Chromium's flags), or its executable;
 //                               on Windows and Linux Chrome, else Edge (whose V8 is Chrome's)
 //   --frames 600                frames measured per page, after --warmup 180
+//   --bare                      micro: the suite compiled without porth's runtime, in seconds instead of minutes: for
+//                               compiler work on suites that use the language only (kernels-math, kernels-data, js)
 //   --only native|browser       run one side; the other comes from the last run's results
 //
 // Results are kept in dist/bench/results.json. The browser gets its own profile, and for the uncapped figure
@@ -33,7 +35,7 @@ const pages = {
   'webgpu-cubes': [ 'webgpu-cubes/main.js', 'webgpu-cubes', 'count=4000' ],
   'webgpu-draws': [ 'bench/webgpu-draws/main.js', 'bench/webgpu-draws', 'count=20000' ],
 };
-const suites = [ 'js', 'three', 'physics', 'webgl', 'canvas2d', 'webgpu' ];
+const suites = [ 'kernels-math', 'kernels-data', 'js', 'three', 'physics', 'webgl', 'canvas2d', 'webgpu' ];
 
 const args = process.argv.slice(2), mode = args.shift(), names = [];
 const options = { browser: 'Google Chrome', frames: 600, warmup: 180, only: null };
@@ -42,6 +44,7 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === '--frames') options.frames = Number(args[++i]);
   else if (args[i] === '--warmup') options.warmup = Number(args[++i]);
   else if (args[i] === '--only') options.only = args[++i];
+  else if (args[i] === '--bare') options.bare = true;
   else names.push(args[i]);
 }
 if (mode !== 'pages' && mode !== 'micro') {
@@ -138,13 +141,49 @@ const inBrowser = (pathAndQuery, uncapped, seconds = 180) => new Promise(resolve
 
 // PORTH_BENCH_FLAGS='--porffor=--no-ic': extra build flags, to try a compiler setting
 const flags = (process.env.PORTH_BENCH_FLAGS ?? '').split(' ').filter(Boolean);
-const build = (entry, name) => {
-  const built = spawnSync(process.execPath, [ path.join(root, 'bin/porth.js'), 'build', path.join(examples, entry), '--release', '-o', path.join(out, 'bin'), '--name', name, ...flags ], { encoding: 'utf8', cwd: path.dirname(path.join(examples, entry)) });
+const run = (command, args, options) => new Promise(resolve => {
+  const child = spawn(command, args, options), result = { status: null, stdout: '', stderr: '' };
+  child.stdout.on('data', chunk => { result.stdout += chunk; });
+  child.stderr.on('data', chunk => { result.stderr += chunk; });
+  child.on('error', err => { result.stderr += `porth: ${err.message}`; resolve(result); });
+  child.on('close', status => resolve({ ...result, status }));
+});
+const build = async (entry, name) => {
+  const built = await run(process.execPath, [ path.join(root, 'bin/porth.js'), 'build', path.join(examples, entry), '--release', '-o', path.join(out, 'bin'), '--name', name, ...flags ], { cwd: path.dirname(path.join(examples, entry)) });
   if (built.status !== 0) {
     console.error((built.stdout + built.stderr).replace(/\x1b\[[0-9;]*m/g, '').split('\n').filter(x => /error|porth:/.test(x)).slice(0, 12).join('\n'));
     return null;
   }
   return path.join(out, 'bin', process.platform === 'win32' ? `${name}.exe` : name);
+};
+
+// the suite alone: porffor's C for it, compiled with build.zig's release flags for a program's units
+const buildBare = async suite => {
+  const dir = path.join(out, 'bare', suite), units = path.join(dir, 'units'), exe = path.join(out, 'bin', `bare-${suite}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(units, { recursive: true });
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  const micro = path.join(examples, 'bench/micro');
+  fs.copyFileSync(path.join(micro, `${suite}.js`), path.join(dir, `${suite}.js`));
+  // process and fetch would bring porffor's whole node runtime in
+  fs.writeFileSync(path.join(dir, 'harness.js'), fs.readFileSync(path.join(micro, 'harness.js'), 'utf8')
+    .replace(/^const inPorth = .*$/m, '').replace(/^const only = .*$/m, "const only = '';")
+    .replace(/^export const report = [^]*/m, "export const report = suite => { console.log('BENCH ' + JSON.stringify({ suite, results })); };\n"));
+  const porffor = path.join(process.env.PORTH_PORFFOR ?? path.join(root, 'vendor/porffor'), 'runtime/index.js'), zig = process.env.PORTH_ZIG ?? 'zig';
+  const step = async (command, args) => {
+    const ran = await run(command, args, { cwd: units });
+    if (ran.status !== 0) console.error((ran.stdout + ran.stderr).split('\n').slice(0, 12).join('\n'));
+    return ran.status === 0;
+  };
+  if (!await step(process.execPath, [ '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', path.join(dir, `${suite}.js`), '-o', `${units}/`, '--module', '--quiet', ...flags.map(x => x.replace(/^--porffor=/, '')) ])) return null;
+  const files = fs.readdirSync(units).filter(x => x.endsWith('.c')), waiting = [ ...files ];
+  let ok = true;
+  const worker = async () => {
+    for (let file; ok && (file = waiting.shift());) ok = await step(zig, [ 'cc', '-c', file, '-o', `${file}.o`, '-O3', '-w', '-ffunction-sections', '-fdata-sections', '-ffp-contract=off', '-fno-math-errno', '-fomit-frame-pointer', '-fvisibility=hidden', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-fno-sanitize=all', ...(process.env.PORTH_CFLAGS ?? '').split(' ').filter(Boolean) ]) && ok;
+  };
+  await Promise.all([ worker(), worker(), worker(), worker() ]);
+  const linked = ok && await step(zig, [ 'cc', ...files.map(x => `${x}.o`), '-o', exe, ...(process.platform === 'darwin' ? [ '-Wl,-dead_strip', '-Wl,-stack_size,0x4000000' ] : [ '-lm' ]) ]);
+  return linked ? exe : null;
 };
 
 const native = (exe, cwd, env, seconds = 300) => {
@@ -175,7 +214,7 @@ if (mode === 'pages') {
     }
     if (options.only !== 'browser') {
       console.error(`${name}: porth`);
-      const exe = build(entry, name);
+      const exe = await build(entry, name);
       if (!exe) { result.native = { error: 'build failed' }; save(); continue; }
       // the browser's window, so both draw the same number of pixels
       const size = result.browser?.width ? `${result.browser.width}x${result.browser.height}` : '1280x793';
@@ -205,7 +244,14 @@ if (mode === 'pages') {
 
 if (mode === 'micro') {
   results.micro ??= {};
-  for (const suite of names.length > 0 ? names : suites) {
+  const chosen = names.length > 0 ? names : suites, built = {};
+  // every build before the first timing, two at a time: each already uses several cores
+  if (options.only !== 'browser') {
+    const waiting = [ ...chosen ];
+    const worker = async () => { for (let suite; (suite = waiting.shift());) { console.error(`${suite}: building`); built[suite] = options.bare ? await buildBare(suite) : await build(`bench/micro/${suite}.js`, `micro-${suite}`); } };
+    await Promise.all([ worker(), worker() ]);
+  }
+  for (const suite of chosen) {
     const result = results.micro[suite] ??= {};
     if (options.only !== 'native') {
       console.error(`${suite}: ${options.browser}`);
@@ -215,7 +261,7 @@ if (mode === 'micro') {
     }
     if (options.only !== 'browser') {
       console.error(`${suite}: porth`);
-      const exe = build(`bench/micro/${suite}.js`, `micro-${suite}`);
+      const exe = built[suite];
       const output = exe ? native(exe, path.join(examples, 'bench/micro'), { PORTH_WINDOW_SIZE: '640x480' }, 900) : '';
       const line = output.split('\n').find(x => x.startsWith('BENCH '));
       result.native = line ? JSON.parse(line.slice(6)).results : [];
@@ -230,9 +276,9 @@ if (mode === 'micro') {
     const ns = x => x === undefined ? '-' : x.error ? 'error' : x.ns < 100 ? x.ns.toFixed(2) : x.ns.toFixed(0);
     const lines = names.map(name => {
       const x = n.find(r => r.name === name), y = b.find(r => r.name === name);
-      return { name, x, y, ratio: x?.ns && y?.ns ? x.ns / y.ns : -1 };
+      return { name, x, y, ratio: x?.ns && y?.ns ? x.ns / y.ns : -1, wrong: x?.check !== undefined && y?.check !== undefined && x.check !== y.check };
     }).sort((p, q) => q.ratio - p.ratio);
-    for (const { name, x, y, ratio } of lines) rows.push([ name, ns(x), ns(y), ratio > 0 ? `${ratio.toFixed(2)}x` : x?.error ?? y?.error ?? '-' ]);
+    for (const { name, x, y, ratio, wrong } of lines) rows.push([ name, ns(x), ns(y), wrong ? `answers differ: ${x.check}, ${y.check}` : ratio > 0 ? `${ratio.toFixed(2)}x` : x?.error ?? y?.error ?? '-' ]);
     console.log('');
     table(rows);
   }

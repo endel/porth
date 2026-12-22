@@ -35,6 +35,22 @@ export const bench = (name, fn) => {
   }
 };
 
+/**
+ * Times a whole algorithm: run() does the same work every call, `ops` steps of it, and returns a checksum. The figure is
+ * nanoseconds a step. scripts/bench.js compares the checksums of the two sides, so a wrong answer can't pass for a fast one.
+ */
+export const kernel = (name, ops, run) => {
+  if (only !== '' && !name.includes(only)) return;
+  const before = results.length;
+  let first;
+  bench(name, n => { let s = 0; first ??= run(); for (let i = 0; i < n; i++) s += run(); return s; });
+  const result = results[before];
+  if (result.error) return;
+  result.ns /= ops;
+  result.check = String(first);
+  if (String(run()) !== result.check) result.error = 'checksum changed between runs';
+};
+
 export const report = async suite => {
   const payload = JSON.stringify({ suite, results });
   if (inPorth) {
