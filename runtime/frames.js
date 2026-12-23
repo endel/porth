@@ -36,7 +36,9 @@ if (benchFrames > 0 && process.env.PORTH_BENCH_EPOCH) {
   Date.now = () => epoch;
 }
 let benchSeen = 0, benchCounting = benchAfter === '';
-const fpsCap = benchFrames > 0 ? '0' : process.env.PORTH_MAX_FPS;
+// PORTH_BENCH_PACED=1: at the display's rate, as a page runs. Without it a page faster than the GPU waits for it inside
+// its own calls, and that wait counts as script
+const fpsCap = benchFrames > 0 && !process.env.PORTH_BENCH_PACED ? '0' : process.env.PORTH_MAX_FPS;
 const displayInterval = () => fpsCap === undefined ? 1000 / maxFps() : Number(fpsCap) > 0 ? 1000 / Number(fpsCap) : 0;
 // the real clock, for what frames cost, once the page's has been replaced
 const wallClock = performance.now.bind(performance);
