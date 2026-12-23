@@ -9,6 +9,7 @@
 - CSS: `clip-path` (`polygon()`, `inset()`, `circle()`, `ellipse()`), `-webkit-text-stroke` with `paint-order`, `isolation: isolate`, and `em` or `%` sizes on an inline `<svg>`. A transformed element stays inside an ancestor's `overflow: hidden`.
 - `ResizeObserver` reports sizes, `getComputedStyle` answers padding, margins, border widths, font size, line height and overflow from the layout, and `focus()` and `blur()` dispatch their events.
 - WebGPU windows draw the page's elements over the canvas.
+- WebGPU calls run on a thread of their own on macOS: a page making 20,000 draws a frame spends 1.0 ms of script on them instead of 6.6. `PORTH_GPU_THREAD=0` turns it off.
 - Elements with `overflow: auto` or `scroll` scroll: under the wheel and a finger, and through `scrollTop`, `scrollTo()`, `scrollBy()` and `scrollIntoView()`. `PORTH_INPUT` has a `wheel` verb.
 - CSS: `mask-image` of gradients, the colour functions and `drop-shadow()` of `filter`, conic gradients, gradients repeated by `background-size`, `@container` queries of a width, `@property` initial values, `background-clip: text`, `backface-visibility`, `-webkit-line-clamp`, and colour emoji on Apple systems.
 - `pointer-events: auto` makes an element take the pointer where it paints nothing, so a panel's gaps no longer let clicks and the wheel through to the canvas.

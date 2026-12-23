@@ -1,6 +1,6 @@
-// WebGPU on a thread of its own (PORTH_GPU_THREAD=1): see docs/research/gpu-thread.md. The page's thread queues what
-// a frame records (passes, their draws, buffer writes, submits, the present) and goes on; a thread of Dawn's own
-// runs it. Anything else waits until that thread has run everything queued, then calls Dawn where it is.
+// WebGPU on a thread of its own (the default on desktop macOS): see docs/research/gpu-thread.md. The page's thread
+// queues what a frame records (passes, their draws, buffer writes, submits, the present) and goes on; a thread of
+// Dawn's own runs it. Anything else waits until that thread has run everything queued, then calls Dawn where it is.
 #ifndef PORTH_GPUQ_H
 #define PORTH_GPUQ_H
 #include <stddef.h>
@@ -10,7 +10,7 @@
 extern int porth_gpuq_on;
 typedef void (*porth_gpuq_fn)(void *);
 
-/** Starts the thread when PORTH_GPU_THREAD asks for it. Called once, before the window opens. */
+/** Starts the thread, unless PORTH_GPU_THREAD says otherwise. Called once, before the window opens. */
 void porth_gpuq_start(void);
 /**
  * Room for a command: `args` bytes of its own arguments (returned) and `n` bytes it reads, which *data points at,
@@ -18,6 +18,8 @@ void porth_gpuq_start(void);
  */
 void *porth_gpuq_reserve(size_t args, size_t n, porth_gpuq_fn run, void **data);
 void porth_gpuq_commit(void);
+/** Everything committed told to the thread now, not at the next batch or frame end: for a page waiting on its answer. */
+void porth_gpuq_flush(void);
 /** Returns once the thread has run everything queued: Dawn may be called from here until the next command. */
 void porth_gpuq_drain(void);
 /** A frame's present queued: waits while the thread is more than PORTH_GPU_FRAMES presents behind. */

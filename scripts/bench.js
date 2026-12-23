@@ -221,10 +221,13 @@ if (mode === 'pages') {
       const seed = new URLSearchParams(query).get('seed'), seeded = seed === null ? {} : { PORF_RANDOM_SEED: seed };
       // a new executable's first launch is the system checking it, not the page starting
       native(exe, path.join(examples, dir), { PORTH_DUMP: os.devNull, PORTH_DUMP_AT: '2', PORTH_HIDDEN: '1', PORTH_URL: `http://localhost/?${query}`, ...seeded }, 60);
-      const output = native(exe, path.join(examples, dir), { PORTH_BENCH: String(options.frames), PORTH_BENCH_WARMUP: String(options.warmup), PORTH_DEBUG: '1', PORTH_WINDOW_SIZE: size, PORTH_URL: `http://localhost/?${query}`, ...seeded });
-      const script = output.match(/bench \d+ frames after \d+: script mean ([\d.]+) ms, median ([\d.]+), p95 ([\d.]+), p99 ([\d.]+), worst ([\d.]+)/);
+      // as the browser is measured: script at the display's rate, the frame uncapped
+      const measure = more => native(exe, path.join(examples, dir), { PORTH_BENCH: String(options.frames), PORTH_BENCH_WARMUP: String(options.warmup), PORTH_DEBUG: '1', PORTH_WINDOW_SIZE: size, PORTH_URL: `http://localhost/?${query}`, ...seeded, ...more });
+      const scriptOf = text => text.match(/bench \d+ frames after \d+: script mean ([\d.]+) ms, median ([\d.]+), p95 ([\d.]+), p99 ([\d.]+), worst ([\d.]+)/);
+      const pacedOutput = measure({ PORTH_BENCH_PACED: '1' }), output = measure({}), script = scriptOf(pacedOutput), free = scriptOf(output);
       result.native = script ? {
         script: { mean: Number(script[1]), median: Number(script[2]), p95: Number(script[3]), p99: Number(script[4]), worst: Number(script[5]) },
+        scriptUncapped: free ? { mean: Number(free[1]), median: Number(free[2]) } : null,
         frame: figure(output, /bench script and present mean ([\d.]+)/), firstFrame: figure(output, /first frame after (\d+)ms/),
         renderer: (output.match(/porth: (?:renderer|WebGPU adapter:) (.*)/) ?? [])[1] ?? '',
       } : { error: output.split('\n').filter(x => /rror/.test(x)).slice(0, 3).join(' | ') || 'no result' };

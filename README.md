@@ -135,6 +135,7 @@ A program that names `navigator.gpu` gets [Dawn](https://dawn.googlesource.com/d
 
 - **macOS only so far.** Dawn's prebuilt libraries for Linux and Windows are static and built against libstdc++ and MSVC's C++ library, neither of which zig links: those targets need Dawn as a shared library behind its C API. On them a page finds no `navigator.gpu`.
 - **A `--release` build runs without validation.** Dawn's `skip_validation` and `disable_robustness` toggles are on: a mistake that a browser would report as a validation error is undefined behaviour instead, and error scopes report nothing. Develop without `--release`, where errors are printed, or set `PORTH_GPU_VALIDATE=1`. It bought 13% on a frame that is all API calls (20000 draws, each with its own bind group offset: 7.7 ms against 8.8).
+- **Dawn runs on a thread of its own.** The page queues the calls that need no answer (draws, writes, submits) and goes on; one that does (a new pipeline, a mapped range) waits for the queue. `PORTH_GPU_THREAD=0` turns it off.
 - **A window draws with one API.** The first context opens it, for WebGL or for WebGPU; a context of the other kind is then `null`.
 - **Mapped ranges are copies.** `getMappedRange` returns an `ArrayBuffer` in porffor's heap, written back by `unmap`. `queue.writeBuffer` and `writeTexture` read the page's memory in place.
 - **Pipelines compile where they are created.** The `Async` variants resolve at once, having blocked.

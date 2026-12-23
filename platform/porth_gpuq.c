@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 int porth_gpuq_on;
 
@@ -15,7 +18,7 @@ int porth_gpuq_on;
 #define INLINE_MAX (2u << 20)
 #define HEAD 32
 #define IDLE_SPINS 4000
-// commands are told to the thread in batches of this many bytes (and before any wait, and at a frame's end)
+// commands are told to the thread in batches of this many bytes (and before any wait, at a frame's end, and at a poll)
 #ifndef PUBLISH_BYTES
 #define PUBLISH_BYTES 65536
 #endif
@@ -84,6 +87,10 @@ void *porth_gpuq_reserve(size_t args, size_t n, porth_gpuq_fn run, void **data) 
 void porth_gpuq_commit(void) {
   q.at += q.pending;
   if (q.at - q.published >= PUBLISH_BYTES) publish();
+}
+
+void porth_gpuq_flush(void) {
+  if (q.published != q.at) publish();
 }
 
 // PORTH_GPU_THREAD_STATS=1: every 600 frames, how often and how long the page's thread waited for the thread
@@ -208,8 +215,14 @@ static int SDLCALL gpuq_main(void *unused) {
 }
 
 void porth_gpuq_start(void) {
+  // the default on desktop macOS (where it has run), PORTH_GPU_THREAD=1 elsewhere, PORTH_GPU_THREAD=0 not at all
   const char *on = getenv("PORTH_GPU_THREAD");
-  if (porth_gpuq_on || !on || !on[0] || on[0] == '0') return;
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+  const int threaded = !(on && on[0] == '0');
+#else
+  const int threaded = on && on[0] && on[0] != '0';
+#endif
+  if (porth_gpuq_on || !threaded) return;
   ring = SDL_aligned_alloc(64, RING_BYTES);
   wake = SDL_CreateSemaphore(0);
   frames = SDL_CreateSemaphore(0);

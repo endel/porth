@@ -37,6 +37,8 @@ const bench = async (name, fn) => {
     await device.queue.onSubmittedWorkDone();
     for (;;) {
       elapsed = await timed(n);
+      // one slow turn would settle on a few calls, and measure the wait for the queue
+      if (elapsed >= 60) elapsed = Math.min(elapsed, await timed(n));
       if (elapsed >= 60 || n >= 1e8) break;
       n = elapsed < 2 ? n * 8 : Math.ceil(n * 80 / elapsed);
     }
