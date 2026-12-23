@@ -1,4 +1,4 @@
-// Written by scripts/gen-gpu-queue.js: do not edit. 46 queued, 27 by hand, 28 waited for.
+// Written by scripts/gen-gpu-queue.js: do not edit. 47 queued, 27 by hand, 27 waited for.
 #ifndef PORTH_GPUQ_STUBS_H
 #define PORTH_GPUQ_STUBS_H
 #include <string.h>
@@ -7,7 +7,14 @@
 
 static inline const char * gq_porth_gpu_adapter_text(int which) { porth_gpuq_drain(); return porth_gpu_adapter_text(which); }
 
-static inline void gq_porth_gpu_backdrop(int premultiplied, uint32_t argb) { porth_gpuq_drain(); porth_gpu_backdrop(premultiplied, argb); }
+typedef struct { int premultiplied; uint32_t argb; } gq_porth_gpu_backdrop_t;
+static void gq_porth_gpu_backdrop_run(void *p) { gq_porth_gpu_backdrop_t *a = p; (void)a; porth_gpu_backdrop(a->premultiplied, a->argb); }
+static inline void gq_porth_gpu_backdrop(int premultiplied, uint32_t argb) {
+  if (!porth_gpuq_on) { porth_gpu_backdrop(premultiplied, argb); return; }
+  gq_porth_gpu_backdrop_t *a = porth_gpuq_reserve(sizeof *a, 0, gq_porth_gpu_backdrop_run, NULL);
+  a->premultiplied = premultiplied; a->argb = argb;
+  porth_gpuq_commit();
+}
 
 typedef struct { WGPUDevice device; const double *s; void *proxy; } gq_group_t;
 static void gq_group_run(void *p) { gq_group_t *a = p; porth_gpuq_fill(a->proxy, porth_gpu_bind_group(a->device, a->s)); }

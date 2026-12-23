@@ -68,6 +68,8 @@ int porth_gpu_poll(void) {
   if (porth_gpuq_on) {
     porth_gpuq_reserve(0, 0, process_run, NULL);
     porth_gpuq_commit();
+    // a page that draws no frames sends its commands no other way
+    porth_gpuq_flush();
   } else if (instance) wgpuInstanceProcessEvents(instance);
   SDL_LockSpinlock(&event_lock);
   if (taken_count + event_count > taken_capacity) {

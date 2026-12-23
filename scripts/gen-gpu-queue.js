@@ -213,7 +213,7 @@ static inline void gq_${fn}(WGPUCommandEncoder e, ${from} const *from, ${to} con
 }`;
 }
 // fields that chain or name more memory: the copies above clear nextInChain; the info structs hold handles only
-const queuedOurs = new Set([ 'porth_gpu_string', 'porth_gpu_map', 'porth_gpu_pop_error_scope', 'porth_gpu_work_done' ]);
+const queuedOurs = new Set([ 'porth_gpu_backdrop', 'porth_gpu_string', 'porth_gpu_map', 'porth_gpu_pop_error_scope', 'porth_gpu_work_done' ]);
 
 const out = [];
 const counts = { queued: 0, copied: 0, waited: 0 };
