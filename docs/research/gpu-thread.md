@@ -42,4 +42,7 @@ What turning it on brought out:
 - An uncapped page waits for the GPU inside its own calls, in Chrome as here, and the wait counts as script.
   `scripts/bench.js` takes script from a run at the display's rate (`PORTH_BENCH_PACED=1`), as it does the browser's.
 
+Still slower than it need be: `onSubmittedWorkDone` with nothing left to do answers after 2.5 ms, 1.1 to 1.3 without the
+thread and 0.1 in Chrome. `runtime/webgpu.js` polls every millisecond, and the thread's answer is seen at the second poll.
+
 Not run on Linux or Windows: porth has no WebGPU there yet.
