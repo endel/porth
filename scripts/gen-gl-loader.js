@@ -23,6 +23,8 @@ extern porth_gl_api porth_gl;
 
 // resolves every entry with the context's loader; returns how many are missing
 int porth_gl_load(void *(*get)(const char *name));
+// texture uploads staged through buffers porth keeps, on ANGLE's Metal backend (porth_gl_stage.c)
+void porth_gl_stage_uploads(void);
 
 ${funcs.map(f => `#define gl${f.name} porth_gl.${f.name}`).join('\n')}
 #endif
@@ -58,10 +60,10 @@ const parsed = funcs.map(f => {
 });
 
 // the pointer each one copies (by argument index) and how many bytes; `offset` names when the pointer is an offset
-// into a bound buffer instead
+// into a bound buffer instead; `each`: the bytes of one element, how many argument 1 says
 const copies = {};
-for (const [n, c] of [[1, 1], [2, 2], [3, 3], [4, 4]]) for (const t of ['f', 'i', 'ui']) copies[`Uniform${n}${t}v`] = { at: 2, bytes: `(size_t)a1 * ${c * 4}` };
-for (const [m, c] of [['2', 4], ['3', 9], ['4', 16], ['2x3', 6], ['3x2', 6], ['2x4', 8], ['4x2', 8], ['3x4', 12], ['4x3', 12]]) copies[`UniformMatrix${m}fv`] = { at: 3, bytes: `(size_t)a1 * ${c * 4}` };
+for (const [n, c] of [[1, 1], [2, 2], [3, 3], [4, 4]]) for (const t of ['f', 'i', 'ui']) copies[`Uniform${n}${t}v`] = { at: 2, each: c * 4 };
+for (const [m, c] of [['2', 4], ['3', 9], ['4', 16], ['2x3', 6], ['3x2', 6], ['2x4', 8], ['4x2', 8], ['3x4', 12], ['4x3', 12]]) copies[`UniformMatrix${m}fv`] = { at: 3, each: c * 4 };
 for (const n of [1, 2, 3, 4]) copies[`VertexAttrib${n}fv`] = { at: 1, bytes: `${n * 4}` };
 copies.VertexAttribI4iv = copies.VertexAttribI4uiv = { at: 1, bytes: '16' };
 copies.BufferData = { at: 2, bytes: '(size_t)a1' };
@@ -93,7 +95,8 @@ const local = { GetIntegerv: 'if (glq_local_integer(a0, a1)) return;' };
 // value-only, but their meaning is to wait
 const waits = new Set(['Finish']);
 
-const call = f => `porth_gl_real.${f.name}(${f.list.map((_, i) => `a${i}`).join(', ')})`;
+const names = f => f.list.map((_, i) => `a${i}`).join(', ');
+const call = f => `porth_gl_real.${f.name}(${names(f)})`;
 const params = f => f.list.length ? f.list.map((a, i) => `${a.type} a${i}`).join(', ') : 'void';
 const fields = f => f.list.map((a, i) => `  ${a.type} a${i};\n`).join('');
 const kind = f => {
@@ -104,19 +107,30 @@ const kind = f => {
 };
 
 const stubs = parsed.map((f, index) => {
-  const k = kind(f), s = `q_${f.name}`;
-  const head = `static ${f.ret} GL_APIENTRY ${s}(${params(f)}) {\n  if (glq_here) ${f.ret === 'void' ? `{ ${call(f)}; return; }` : `return ${call(f)};`}\n${before[f.name] ? `  ${before[f.name]}\n` : ''}${local[f.name] ? `  ${local[f.name]}\n` : ''}`;
+  const k = kind(f), s = `q_${f.name}`, each = copies[f.name]?.each;
+  const open = `static ${f.ret} GL_APIENTRY ${s}(${params(f)})`;
+  const head = `${open} {\n  if (glq_here) ${f.ret === 'void' ? `{ ${call(f)}; return; }` : `return ${call(f)};`}\n${before[f.name] ? `  ${before[f.name]}\n` : ''}${local[f.name] ? `  ${local[f.name]}\n` : ''}`;
   if (k === 'wait') return `typedef struct {\n${fields(f)}${f.ret !== 'void' ? `  ${f.ret} r;\n` : ''}  char unused;\n} ${s}_args;
 static void ${s}_run(void *p) {\n  ${s}_args *a = p;\n  ${f.ret !== 'void' ? 'a->r = ' : ''}${call(f).replace(/\ba(\d+)/g, 'a->a$1')};\n}
 ${head}  ${s}_args a;\n${f.list.map((_, i) => `  a.a${i} = a${i};\n`).join('')}  glq_wait(${s}_run, &a, ${index});\n${f.ret !== 'void' ? '  return a.r;\n' : ''}}\n`;
-  if (k === 'queue') return `typedef struct {\n${fields(f)}  char unused;\n} ${s}_args;
-static void ${s}_run(void *p) {\n  ${s}_args *a = p;\n  ${call(f).replace(/\ba(\d+)/g, 'a->a$1')};\n}
-${head}  ${s}_args *a = glq_reserve(sizeof *a, 0, ${s}_run, NULL, NULL);\n${f.list.map((_, i) => `  a->a${i} = a${i};\n`).join('')}  glq_commit();\n}\n`;
-  const c = copies[f.name], p = `a${c.at}`;
-  return `typedef struct {\n${fields(f)}  void *heap;\n} ${s}_args;
-static void ${s}_run(void *p) {\n  ${s}_args *a = p;\n  ${call(f).replace(/\ba(\d+)/g, 'a->a$1')};\n  free(a->heap);\n}
-${head}  const size_t n = ${p}${c.offset ? ` && !${c.offset}` : ''} ? ${c.bytes} : 0;\n  void *data = NULL, *heap = NULL;\n  ${s}_args *a = glq_reserve(sizeof *a, n, ${s}_run, &data, &heap);
-${f.list.map((_, i) => i === c.at ? `  if (n) memcpy(data, ${p}, n);\n  a->${p} = n ? data : ${p};\n` : `  a->a${i} = a${i};\n`).join('')}  a->heap = heap;\n  glq_commit();\n}\n`;
+  // a command of a size known here: when the queue has something to see to first, `_more` does that and calls again
+  const more = args => `${open};\nGLQ_COLD void ${s}_more(${params(f)}) {\n  glq_more(glq_size(sizeof(${args}), 0));\n  ${s}(${names(f)});\n}\n`;
+  const put = (args, run) => `  if (glq_look(glq_size(sizeof(${args}), 0))) { ${s}_more(${names(f)}); return; }\n  ${args} *a = glq_put(glq_size(sizeof *a, 0), ${run});\n`;
+  if (k === 'queue') return `typedef struct {\n${fields(f) || '  char unused;\n'}} ${s}_args;
+static void ${s}_run(void *p) {\n  ${f.list.length ? `${s}_args *a = p` : '(void)p'};\n  ${call(f).replace(/\ba(\d+)/g, 'a->a$1')};\n}
+${more(`${s}_args`)}${head}${put(`${s}_args`, `${s}_run`)}${f.list.length ? f.list.map((_, i) => `  a->a${i} = a${i};\n`).join('') : '  (void)a;\n'}}\n`;
+  const c = copies[f.name], p = `a${c.at}`, bytes = each ? `(a1 > 0 ? (size_t)a1 * ${each} : 0)` : c.bytes;
+  const args = `typedef struct {\n${fields(f)}  void *heap;\n} ${s}_args;
+static void ${s}_run(void *p) {\n  ${s}_args *a = p;\n  ${call(f).replace(/\ba(\d+)/g, 'a->a$1')};\n  free(a->heap);\n}\n`;
+  const body = `  const size_t n = ${p}${c.offset ? ` && !${c.offset}` : ''} ? ${bytes} : 0;\n  void *data = NULL, *heap = NULL;\n  ${s}_args *a = glq_reserve(sizeof *a, n, ${s}_run, &data, &heap);
+${f.list.map((_, i) => i === c.at ? `  if (n) memcpy(data, ${p}, n);\n  a->${p} = n ? data : ${p};\n` : `  a->a${i} = a${i};\n`).join('')}  a->heap = heap;\n  glq_copied(n);\n}\n`;
+  if (!each) return `${args}${head}${body}`;
+  // one element, as nearly every uniform is: right behind the call, copied by a size the compiler knows
+  const rest = f.list.map((_, i) => i).filter(i => i !== 1 && i !== c.at), type = f.list[c.at].type.replace(/const |\s*\*/g, '');
+  return `${args}static __attribute__((noinline)) void ${s}_many(${params(f)}) {\n${body}
+typedef struct {\n${rest.map(i => `  ${f.list[i].type} a${i};\n`).join('')}  ${type} v[${each / 4}];\n} ${s}_one;
+static void ${s}_run_one(void *p) {\n  ${s}_one *a = p;\n  ${call(f).replace(/\ba(\d+)/g, (_, i) => +i === 1 ? '1' : +i === c.at ? 'a->v' : `a->a${i}`)};\n}
+${more(`${s}_one`)}${head}  if (a1 != 1 || !${p}) { ${s}_many(${names(f)}); return; }\n${put(`${s}_one`, `${s}_run_one`)}${rest.map(i => `  a->a${i} = a${i};\n`).join('')}  memcpy(a->v, ${p}, sizeof a->v);\n}\n`;
 });
 
 writeFileSync(new URL('porth_glq_stubs.h', root), `// generated by scripts/gen-gl-loader.js: the GL thread's queue stubs, included by porth_glq.c
