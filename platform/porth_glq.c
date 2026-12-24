@@ -30,8 +30,10 @@ static unsigned char *ring;
 // line) every command had the line taken from the page's thread by the GL thread's write of where it had read to,
 // and taken back by the next command's writes
 static struct {
-  // the page's thread's own
-  _Alignas(64) uint32_t at, pending, seen_read, look_at, published;
+  // the page's thread's own. to: where its next command goes. until: how far commands may go without glq_more, the one
+  // compare of nearly every command. round: the position of the ring's first byte (positions only grow, and wrap at 4 GB)
+  _Alignas(64) unsigned char *to, *until;
+  uint32_t round, seen_read, look_at, published;
   // how far the page's thread has written: read by the GL thread
   _Alignas(64) SDL_AtomicU32 written;
   // how far the GL thread has read: read by the page's thread only when the ring looks full
@@ -48,7 +50,21 @@ static SDL_Thread *thread;
 static SDL_Window *glq_window;
 static SDL_GLContext glq_context;
 static int start_ok;
+// whether this is the GL thread, asked by every command. A thread-local is a call into the loader on macOS; the register
+// that call starts from tells threads apart too (its low bits are not the thread's)
+#if defined(__APPLE__) && defined(__aarch64__)
+static uintptr_t glq_thread;
+static inline uintptr_t this_thread(void) {
+  uintptr_t t;
+  __asm__("mrs %0, tpidrro_el0" : "=r"(t));
+  return t & ~(uintptr_t)7;
+}
+#define glq_here (this_thread() == glq_thread)
+#define GLQ_HERE(yes) (glq_thread = (yes) ? this_thread() : 0)
+#else
 static _Thread_local int glq_here;
+#define GLQ_HERE(yes) (glq_here = (yes))
+#endif
 
 // --- how long the page's thread waited, and on which calls (PORTH_GL_THREAD_STATS=1)
 
@@ -59,10 +75,11 @@ static Uint64 waited, paced, restarts, reached;
 // Commands are written to the ring one by one and told to the GL thread in batches: telling it is a locked write to
 // a line the GL thread reads while it looks for work, so each one takes that line back from the other core, and
 // birds makes 1,880 GL calls a frame (the write alone was 0.5% of the page's thread in a profile). A batch is told
-// once PUBLISH_BYTES of commands are written, and whenever the page's thread is about to wait for the GL thread, has
-// a job for it (porth_glq_post), ends a frame or takes its turn at the events (porth_glq_flush). birds' frame is
-// 0.5% shorter for it (eight runs measured both ways, PORTH_AB=publish: 0.17% either way), and no shorter at 16 KB.
-// PORTH_GL_PUBLISH=<bytes>; 0 tells every command, as it was.
+// as the next command would take it past PUBLISH_BYTES, a large copy at once, and whenever the page's thread is about
+// to wait for the GL thread, has a job for it (porth_glq_post), ends a frame or takes its turn at the events
+// (porth_glq_flush). birds' frame is 0.5% shorter for it (eight runs measured both ways, PORTH_AB=publish: 0.17%
+// either way), and no shorter at 16 KB.
+// PORTH_GL_PUBLISH=<bytes>; 0 tells every command as the next one is written.
 // PORTH_GL_SPINS=<n>: how many times the GL thread looks for work before it sleeps (IDLE_SPINS). At 200 it burns a
 // third fewer cycles and birds' frame is no shorter.
 #define PUBLISH_BYTES 4096
@@ -71,32 +88,52 @@ static unsigned idle_spins = IDLE_SPINS;
 // PORTH_AB=publish, spins or restart: one run both ways (porth.c): when off every command is told, the GL thread
 // looks IDLE_SPINS times, the ring starts again only once the GL thread has run everything
 static int ab_publish, ab_spins, ab_restart;
-static inline void glq_publish(void) {
-  q.published = q.at;
-  SDL_SetAtomicU32(&q.written, q.at);
+static inline uint32_t glq_at(void) { return q.round + (uint32_t)(q.to - ring); }
+static void glq_publish(void) {
+  q.published = glq_at();
+  SDL_SetAtomicU32(&q.written, q.published);
   if (SDL_GetAtomicInt(&q.sleeping) && SDL_CompareAndSwapAtomicInt(&q.sleeping, 1, 0)) SDL_SignalSemaphore(wake);
 }
 void porth_glq_flush(void) {
-  if (porth_glq_on && !glq_here && q.published != q.at) glq_publish();
+  if (porth_glq_on && !glq_here && q.published != glq_at()) glq_publish();
 }
 
 #define SPINS 20000
-static void backoff(unsigned *spins) {
-  if (++*spins < SPINS) SDL_CPUPauseInstruction();
-    else SDL_Delay(1);
+// waits until the next `bytes` are free, or ROOM_BYTES once the ring is full. Looks seldom: each look takes the line the
+// GL thread writes its progress to after every command. After half a millisecond a sleep costs less than it saves
+#define ROOM_BYTES (RING_BYTES / 8)
+static void room(uint32_t bytes) {
+  const uint32_t at = glq_at();
+  if (at + bytes - q.seen_read <= RING_BYTES) return;
+  q.seen_read = SDL_GetAtomicU32(&q.read_to);
+  if (at + bytes - q.seen_read <= RING_BYTES) return;
+  // what waits here for room is read first
+  if (q.published != at) glq_publish();
+  bytes = SDL_max(bytes, ROOM_BYTES);
+  const Uint64 t0 = SDL_GetPerformanceCounter(), tired = SDL_GetPerformanceFrequency() / 2000;
+  do {
+    if (SDL_GetPerformanceCounter() - t0 > tired) SDL_Delay(1);
+      else for (int i = 0; i < 1000; i++) SDL_CPUPauseInstruction();
+    q.seen_read = SDL_GetAtomicU32(&q.read_to);
+  } while (at + bytes - q.seen_read > RING_BYTES);
+  if (counting) waited += SDL_GetPerformanceCounter() - t0;
 }
 
-// waits until `bytes` past `at` are free
-static void room(uint32_t bytes) {
-  if (q.at + bytes - q.seen_read <= RING_BYTES) return;
-  // what waits here for room is read first
-  if (q.published != q.at) glq_publish();
-  const Uint64 t0 = counting ? SDL_GetPerformanceCounter() : 0;
-  for (unsigned spins = 0;; backoff(&spins)) {
-    q.seen_read = SDL_GetAtomicU32(&q.read_to);
-    if (q.at + bytes - q.seen_read <= RING_BYTES) break;
+// what the last frame put through the ring, and where this one began (moved on by what is skipped)
+static uint32_t frame_bytes, frame_from;
+
+// on to the ring's beginning, the rest of it skipped by the GL thread as it gets there
+static void glq_turn(void) {
+  const uint32_t rest = (uint32_t)(ring + RING_BYTES - q.to);
+  if (rest) {
+    glq_head *h = (glq_head *)q.to;
+    h->run = NULL;
+    h->size = rest;
   }
-  if (counting) waited += SDL_GetPerformanceCounter() - t0;
+  frame_from += rest;
+  q.round += RING_BYTES;
+  q.to = ring;
+  q.look_at = q.round + RESTART_LOOK;
 }
 
 // The ring is 16 MB and a frame of birds puts 340 KB through it. Left to run on, each frame's commands are written
@@ -107,64 +144,79 @@ static void room(uint32_t bytes) {
 // then every RESTART_LOOK bytes, not with each command: the look reads the line the GL thread writes its progress to.
 // What the GL thread has yet to run lies just behind where writing stands, so the ring's beginning is free up to
 // there: the command and what is yet to run must each be a quarter of it at most. (Waiting for the GL thread to have
-// run everything, as this did, seldom holds at a frame's first command once commands are told in batches: the GL
-// thread is still presenting, and the ring ran to 1.6 MB. With this rule it stays under 420 KB.)
+// run everything seldom holds at a frame's first command: the GL thread is still presenting.)
+// While the GL thread is still at the last frame, whose present may take until the display's next refresh, the rest of
+// this one (taken to be as large as the last and a quarter more) has to fit there too, or the page's thread waits for
+// room at the end of every frame.
 // PORTH_GL_RING_RESTART=0 turns it off.
 static int restarting = 1;
-static uint32_t glq_again(uint32_t off, uint32_t size) {
+static void glq_again(uint32_t size) {
+  const uint32_t at = glq_at(), off = (uint32_t)(q.to - ring);
   if (!restarting) {
-    q.look_at = q.at + (1u << 30);
-    return off;
+    q.look_at = at + (1u << 30);
+    return;
   }
-  q.look_at = q.at + RESTART_LOOK;
-  if (off < RESTART_LOOK) return off;
+  q.look_at = at + RESTART_LOOK;
+  if (off < RESTART_LOOK) return;
   q.seen_read = SDL_GetAtomicU32(&q.read_to);
-  if (ab_restart && porth_ab_off ? q.seen_read != q.at || size > off : q.at - q.seen_read > off / 4 || size > off / 4) return off;
-  glq_head *h = (glq_head *)(ring + off);
-  h->run = NULL;
-  h->size = RING_BYTES - off;
-  q.at += RING_BYTES - off;
-  q.look_at = q.at + RESTART_LOOK;
+  const uint32_t unread = at - q.seen_read, written = at - frame_from, most = frame_bytes + frame_bytes / 4;
+  const uint32_t coming = unread > written && most > written ? most - written : 0;
+  if (ab_restart && porth_ab_off ? unread || size > off : unread > off / 4 || size > off / 4 || coming > off - unread) return;
+  glq_turn();
   if (counting) {
     restarts++;
     if (off > reached) reached = off;
   }
-  return 0;
 }
 
-static inline void *glq_reserve(size_t args, size_t n, glq_fn run, void **data, void **heap) {
-  const size_t padded = (args + 15) & ~(size_t)15, inline_n = n <= INLINE_MAX ? n : 0;
-  const uint32_t size = (uint32_t)((HEAD + padded + inline_n + 15) & ~(size_t)15);
-  uint32_t off = q.at & (RING_BYTES - 1);
-  if (__builtin_expect((int32_t)(q.at - q.look_at) >= 0, 0)) off = glq_again(off, size);
-  if (off + size > RING_BYTES) {
-    // the rest of the ring is skipped, read by the GL thread with the command after it
-    const uint32_t skip = RING_BYTES - off;
-    room(skip + size);
-    glq_head *h = (glq_head *)(ring + off);
-    h->run = NULL;
-    h->size = skip;
-    q.at += skip;
-    off = 0;
+// what glq_look leaves out, every few dozen commands: tells the batch so far when this command would fill it, starts
+// the ring again or goes on from its beginning, waits for room, and sets how far to go from here (this command at least)
+#define GLQ_COLD static __attribute__((noinline, cold))
+GLQ_COLD void glq_more(uint32_t size) {
+  const uint32_t batch = ab_publish && porth_ab_off ? 0 : publish_bytes, untold = glq_at() - q.published;
+  if (untold && untold + size > batch) glq_publish();
+  if ((int32_t)(glq_at() - q.look_at) >= 0) glq_again(size);
+  const uint32_t rest = (uint32_t)(ring + RING_BYTES - q.to);
+  if (size > rest) {
+    room(rest + size);
+    glq_turn();
   } else room(size);
-  glq_head *h = (glq_head *)(ring + off);
+  // the nearest of: the ring's end, what the GL thread has yet to read, the next look, a full batch
+  const uint32_t at = glq_at(), waiting = at - q.published;
+  uint32_t far = (uint32_t)(ring + RING_BYTES - q.to);
+  far = SDL_min(far, q.seen_read + RING_BYTES - at);
+  far = SDL_min(far, q.look_at - at);
+  far = SDL_min(far, waiting < batch ? batch - waiting : 0);
+  // counted here, so each comes here
+  if (counting) q.commands++, q.bytes += size, far = 0;
+  q.until = q.to + SDL_max(far, size);
+}
+
+// A command is written in two steps, so that a stub's common path needs no stack frame: glq_look says whether glq_more
+// has to run first (the stub then goes through a function of its own that calls it), glq_put takes the place
+static inline uint32_t glq_size(size_t args, size_t n) { return (uint32_t)((HEAD + ((args + 15) & ~(size_t)15) + n + 15) & ~(size_t)15); }
+static inline int glq_look(uint32_t size) { return __builtin_expect(q.to + size > q.until, 0); }
+static inline void *glq_put(uint32_t size, glq_fn run) {
+  glq_head *h = (glq_head *)q.to;
+  q.to += size;
   h->run = run;
   h->size = size;
-  unsigned char *a = (unsigned char *)h + HEAD;
-  if (n) {
-    if (inline_n) {
-      *data = a + padded;
-      *heap = NULL;
-    } else *data = *heap = malloc(n);
-  }
-  q.pending = size;
+  return (unsigned char *)h + HEAD;
+}
+
+// both, with n bytes the call reads behind the arguments
+static inline void *glq_reserve(size_t args, size_t n, glq_fn run, void **data, void **heap) {
+  const uint32_t size = glq_size(args, n <= INLINE_MAX ? n : 0);
+  if (glq_look(size)) glq_more(size);
+  unsigned char *a = glq_put(size, run);
+  if (n > INLINE_MAX) *data = *heap = malloc(n);
+    else if (n) *data = a + ((args + 15) & ~(size_t)15);
   return a;
 }
 
-static inline void glq_commit(void) {
-  q.at += q.pending;
-  if (counting) q.commands++, q.bytes += q.pending;
-  if (q.at - q.published >= (ab_publish && porth_ab_off ? 0u : publish_bytes)) glq_publish();
+// a large copy is told at once: the GL thread is at it for a while, and the page's next command may be far off
+static inline void glq_copied(size_t n) {
+  if (n >= PUBLISH_BYTES) glq_publish();
 }
 
 // done: 0 while the call runs, 1 answered, 2 while the page's thread sleeps on it
@@ -182,8 +234,7 @@ static void glq_wait(glq_fn fn, void *arg, int which) {
   w->fn = fn;
   w->arg = arg;
   w->done = &done;
-  glq_commit();
-  if (q.published != q.at) glq_publish();
+  glq_publish();
   const Uint64 t0 = counting ? SDL_GetPerformanceCounter() : 0;
   // a short spin, then sleep until woken: backoff()'s 1 ms sleeps last ~1.3 ms on macOS, and every call that
   // takes longer than the spin (a shader compile, a uniform's location) paid that in full
@@ -281,9 +332,8 @@ void porth_glq_post(void (*fn)(void *), const void *arg, size_t bytes) {
   post->fn = fn;
   post->data = data;
   post->heap = heap;
-  glq_commit();
   // told at once: another thread may be waiting for what it does (a canvas square's pixels, porth.c)
-  if (q.published != q.at) glq_publish();
+  glq_publish();
 }
 
 void porth_glq_call(void (*fn)(void *), void *arg) {
@@ -317,10 +367,16 @@ static void report(void) {
 
 void porth_glq_pace(void) {
   // the frame's last commands and its present
-  if (q.published != q.at) glq_publish();
+  const uint32_t at = glq_at();
+  if (q.published != at) glq_publish();
+  frame_bytes = at - frame_from;
+  frame_from = at;
   // the next command looks whether the ring can start again (glq_again)
-  if (restarting) q.look_at = q.at;
-  if (counting && (q.at & (RING_BYTES - 1)) > reached) reached = q.at & (RING_BYTES - 1);
+  if (restarting) {
+    q.look_at = at;
+    q.until = q.to;
+  }
+  if (counting && (Uint64)(q.to - ring) > reached) reached = (Uint64)(q.to - ring);
   in_flight++;
   while (in_flight > 0 && SDL_TryWaitSemaphore(frames)) in_flight--;
   if (in_flight > most_in_flight) {
@@ -340,7 +396,7 @@ static SDL_AtomicInt stopping;
 
 static int SDLCALL glq_main(void *unused) {
   (void)unused;
-  glq_here = 1;
+  GLQ_HERE(1);
   start_ok = SDL_GL_MakeCurrent(glq_window, glq_context);
   SDL_SignalSemaphore(started);
   if (!start_ok) return 0;
@@ -367,6 +423,7 @@ static int SDLCALL glq_main(void *unused) {
     }
   }
   SDL_GL_MakeCurrent(glq_window, NULL);
+  GLQ_HERE(0);
   return 0;
 }
 
@@ -399,6 +456,7 @@ int porth_glq_start(void *window, void *context) {
   frames = SDL_CreateSemaphore(0);
   started = SDL_CreateSemaphore(0);
   if (!ring || !wake || !answered || !frames || !started) return 0;
+  q.to = q.until = ring;
   const char *queued = getenv("PORTH_GL_FRAMES");
   if (queued && atoi(queued) >= 0) most_in_flight = atoi(queued);
   counting = getenv("PORTH_GL_THREAD_STATS") != NULL;

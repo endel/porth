@@ -34,6 +34,22 @@ runs much smaller. Not yet: IDs handed out without waiting (step 4: no wait is l
 (porth_glq_release); examples/checks/xr.js against tests/xr/nullxr.c gives the same output and the same headset frame
 either way.
 
+## What a call costs before the queue (2026-12-24)
+
+A cube of examples/bench/webgl-cubes is `uniformMatrix4fv`, `uniformMatrix3fv` and `drawElements`: 807 instructions of
+porth's from the page's call to its return, single-stepped on an M1, and 255 since.
+
+- A uniform call given a whole view of its own type goes to GL from the generated method, with no other call on the way
+  (scripts/gen-webgl.js). Plain arrays, offsets and lengths go through runtime/webgl2-views.js.
+- A stub is one compare and its stores. `q.until` is the nearest of what `glq_more` sees to: a full batch, the ring's end,
+  the room left, the next look at whether the ring can start again.
+- While the GL thread is still at the last frame, the ring starts again only where the rest of this one, taken to be as
+  large as the last and a quarter more, fits before what is left to read. Without that a page paced by the display waited
+  for room at the end of every frame of the same size, for the frame's last commands: 4 ms at 1,000 cubes
+  (`PORTH_GL_THREAD_STATS=1`: "waited … on calls").
+
+examples/checks/webgl-calls.js checks what the calls do, in porth with the GL thread and without, and in a browser.
+
 ## Why
 
 Chrome's page thread does not run ANGLE: its WebGL calls go into a command buffer that the GPU process executes, in

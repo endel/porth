@@ -6,6 +6,7 @@ import { WebGL2Generated } from './webgl2-generated.js';
 import {
   WebGLShader, WebGLProgram, WebGLUniformLocation, WebGLActiveInfo, WebGLShaderPrecisionFormat, WebGLSync,
 } from './webgl2-objects.js';
+import { f32, i32, u32 } from './webgl2-views.js';
 
 Porffor.c`
 #include "porth_canvas.h"
@@ -77,22 +78,6 @@ static jsval pw_info_log(GLuint object, int program) {
 
 const isView = x => ArrayBuffer.isView(x);
 const isDomSource = x => x !== null && typeof x === 'object' && !isView(x) && !(x instanceof ArrayBuffer);
-
-const f32 = (data, offset, length) => {
-  let out = data instanceof Float32Array ? data : new Float32Array(data);
-  if (offset || length) out = out.subarray(offset ?? 0, length ? (offset ?? 0) + length : out.length);
-  return out;
-};
-const i32 = (data, offset, length) => {
-  let out = data instanceof Int32Array ? data : new Int32Array(data);
-  if (offset || length) out = out.subarray(offset ?? 0, length ? (offset ?? 0) + length : out.length);
-  return out;
-};
-const u32 = (data, offset, length) => {
-  let out = data instanceof Uint32Array ? data : new Uint32Array(data);
-  if (offset || length) out = out.subarray(offset ?? 0, length ? (offset ?? 0) + length : out.length);
-  return out;
-};
 
 // bytes per pixel, for flipping rows of typed array uploads
 const channels = {
@@ -331,7 +316,7 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   }
 
   bindVertexArray(vertexArray) {
-    const h = vertexArray === null || vertexArray === undefined ? 0 : vertexArray._h;
+    const h = vertexArray == null ? 0 : vertexArray._h;
     Porffor.c`glBindVertexArray((GLuint)NUM(${h}));`;
   }
 
@@ -483,74 +468,6 @@ export class WebGL2RenderingContext extends WebGL2Generated {
     Porffor.c`glReadPixels((GLint)NUM(${x}), (GLint)NUM(${y}), (GLsizei)NUM(${width}), (GLsizei)NUM(${height}), (GLenum)NUM(${format}), (GLenum)NUM(${type}), (void *)PW_DATA(${kind}, ${dst}, ${offset}));`;
   }
 
-  // uniforms: arrays become typed arrays, a null location does nothing
-  uniform1fv(l, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformfv(l._h, 1, d, d.length); } }
-  uniform2fv(l, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformfv(l._h, 2, d, d.length / 2); } }
-  uniform3fv(l, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformfv(l._h, 3, d, d.length / 3); } }
-  uniform4fv(l, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformfv(l._h, 4, d, d.length / 4); } }
-  _uniformfv(h, size, data, count) {
-    Porffor.c`{
-  const GLint l = (GLint)NUM(${h});
-  const GLsizei n = (GLsizei)NUM(${count});
-  const GLfloat *p = (const GLfloat *)PW_VIEW(${data});
-  switch ((int)NUM(${size})) {
-    case 1: glUniform1fv(l, n, p); break;
-    case 2: glUniform2fv(l, n, p); break;
-    case 3: glUniform3fv(l, n, p); break;
-    case 4: glUniform4fv(l, n, p); break;
-  }
-}`;
-  }
-  uniform1iv(l, v, o, n) { if (l !== null) { const d = i32(v, o, n); this._uniformiv(l._h, 1, d, d.length); } }
-  uniform2iv(l, v, o, n) { if (l !== null) { const d = i32(v, o, n); this._uniformiv(l._h, 2, d, d.length / 2); } }
-  uniform3iv(l, v, o, n) { if (l !== null) { const d = i32(v, o, n); this._uniformiv(l._h, 3, d, d.length / 3); } }
-  uniform4iv(l, v, o, n) { if (l !== null) { const d = i32(v, o, n); this._uniformiv(l._h, 4, d, d.length / 4); } }
-  _uniformiv(h, size, data, count) {
-    Porffor.c`{
-  const GLint l = (GLint)NUM(${h});
-  const GLsizei n = (GLsizei)NUM(${count});
-  const GLint *p = (const GLint *)PW_VIEW(${data});
-  switch ((int)NUM(${size})) {
-    case 1: glUniform1iv(l, n, p); break;
-    case 2: glUniform2iv(l, n, p); break;
-    case 3: glUniform3iv(l, n, p); break;
-    case 4: glUniform4iv(l, n, p); break;
-  }
-}`;
-  }
-  uniform1uiv(l, v, o, n) { if (l !== null) { const d = u32(v, o, n); this._uniformuiv(l._h, 1, d, d.length); } }
-  uniform2uiv(l, v, o, n) { if (l !== null) { const d = u32(v, o, n); this._uniformuiv(l._h, 2, d, d.length / 2); } }
-  uniform3uiv(l, v, o, n) { if (l !== null) { const d = u32(v, o, n); this._uniformuiv(l._h, 3, d, d.length / 3); } }
-  uniform4uiv(l, v, o, n) { if (l !== null) { const d = u32(v, o, n); this._uniformuiv(l._h, 4, d, d.length / 4); } }
-  _uniformuiv(h, size, data, count) {
-    Porffor.c`{
-  const GLint l = (GLint)NUM(${h});
-  const GLsizei n = (GLsizei)NUM(${count});
-  const GLuint *p = (const GLuint *)PW_VIEW(${data});
-  switch ((int)NUM(${size})) {
-    case 1: glUniform1uiv(l, n, p); break;
-    case 2: glUniform2uiv(l, n, p); break;
-    case 3: glUniform3uiv(l, n, p); break;
-    case 4: glUniform4uiv(l, n, p); break;
-  }
-}`;
-  }
-  uniformMatrix2fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrix(l._h, 2, t ? 1 : 0, d, d.length / 4); } }
-  uniformMatrix3fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrix(l._h, 3, t ? 1 : 0, d, d.length / 9); } }
-  uniformMatrix4fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrix(l._h, 4, t ? 1 : 0, d, d.length / 16); } }
-  _uniformMatrix(h, size, transpose, data, count) {
-    Porffor.c`{
-  const GLint l = (GLint)NUM(${h});
-  const GLsizei n = (GLsizei)NUM(${count});
-  const GLboolean t = (GLboolean)NUM(${transpose});
-  const GLfloat *p = (const GLfloat *)PW_VIEW(${data});
-  switch ((int)NUM(${size})) {
-    case 2: glUniformMatrix2fv(l, n, t, p); break;
-    case 3: glUniformMatrix3fv(l, n, t, p); break;
-    case 4: glUniformMatrix4fv(l, n, t, p); break;
-  }
-}`;
-  }
   vertexAttrib1fv(at, v) { this._vertexAttribfv(at, f32(v)); }
   vertexAttrib2fv(at, v) { this._vertexAttribfv(at, f32(v)); }
   vertexAttrib3fv(at, v) { this._vertexAttribfv(at, f32(v)); }
@@ -571,7 +488,7 @@ export class WebGL2RenderingContext extends WebGL2Generated {
 
   // framebuffers: null is the window's, which the system may draw through one of its own
   bindFramebuffer(target, framebuffer) {
-    const h = framebuffer === null || framebuffer === undefined ? 0 : framebuffer._h;
+    const h = framebuffer == null ? 0 : framebuffer._h;
     Porffor.c`glBindFramebuffer((GLenum)NUM(${target}), NUM(${h}) == 0 ? porth_default_framebuffer() : (GLuint)NUM(${h}));`;
   }
   drawBuffers(buffers) {
@@ -647,28 +564,6 @@ export class WebGL2RenderingContext extends WebGL2Generated {
     let out = 0;
     Porffor.c`{ char *s = pw_cstr(${name}); ${out} = glGetFragDataLocation((GLuint)NUM(${h}), s); free(s); }`;
     return out;
-  }
-  uniformMatrix2x3fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrixNxM(l._h, 23, t ? 1 : 0, d, d.length / 6); } }
-  uniformMatrix3x2fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrixNxM(l._h, 32, t ? 1 : 0, d, d.length / 6); } }
-  uniformMatrix2x4fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrixNxM(l._h, 24, t ? 1 : 0, d, d.length / 8); } }
-  uniformMatrix4x2fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrixNxM(l._h, 42, t ? 1 : 0, d, d.length / 8); } }
-  uniformMatrix3x4fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrixNxM(l._h, 34, t ? 1 : 0, d, d.length / 12); } }
-  uniformMatrix4x3fv(l, t, v, o, n) { if (l !== null) { const d = f32(v, o, n); this._uniformMatrixNxM(l._h, 43, t ? 1 : 0, d, d.length / 12); } }
-  _uniformMatrixNxM(h, shape, transpose, data, count) {
-    Porffor.c`{
-  const GLint l = (GLint)NUM(${h});
-  const GLsizei n = (GLsizei)NUM(${count});
-  const GLboolean t = (GLboolean)NUM(${transpose});
-  const GLfloat *p = (const GLfloat *)PW_VIEW(${data});
-  switch ((int)NUM(${shape})) {
-    case 23: glUniformMatrix2x3fv(l, n, t, p); break;
-    case 32: glUniformMatrix3x2fv(l, n, t, p); break;
-    case 24: glUniformMatrix2x4fv(l, n, t, p); break;
-    case 42: glUniformMatrix4x2fv(l, n, t, p); break;
-    case 34: glUniformMatrix3x4fv(l, n, t, p); break;
-    case 43: glUniformMatrix4x3fv(l, n, t, p); break;
-  }
-}`;
   }
   vertexAttribI4iv(at, v) {
     const d = i32(v);
@@ -809,7 +704,12 @@ export class WebGL2RenderingContext extends WebGL2Generated {
   }
 }
 
-for (const name in C) WebGL2RenderingContext.prototype[name] = C[name];
+// read-only, on the class as on its prototype
+for (const name in C) {
+  const constant = { value: C[name], enumerable: true };
+  Object.defineProperty(WebGL2RenderingContext, name, constant);
+  Object.defineProperty(WebGL2RenderingContext.prototype, name, constant);
+}
 
 // anything three.js (or other code) calls that isn't here yet says so once instead of throwing
 const warned = new Set();
