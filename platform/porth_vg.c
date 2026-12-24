@@ -1,10 +1,11 @@
-// Shortcuts into plutovg's canvas state for the page's painting (porth_html.cpp), compiled against plutovg's private
-// header: what plutovg would do through its rasterizer, done without most of it where the answer is the same.
+// Shortcuts into plutovg's canvas state for the page's painting (porth_html.cpp) and the 2D canvas, compiled against
+// plutovg's private header: what plutovg would do, done with less where the answer is the same.
 #include "plutovg-private.h"
 #include "plutovg-utils.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int vg_stats = -1, vg_verify, vg_off;
 static unsigned long vg_whole, vg_banded, vg_slow, vg_checked, vg_wrong;
@@ -114,4 +115,63 @@ int porth_vg_clip_rect(plutovg_canvas_t *canvas, float x, float y, float w, floa
 slow:
   vg_slow += vg_stats;
   return 0;
+}
+
+// --- spans in one colour, drawn over what is there: most of what canvases and pages draw
+
+void plutovg_blend_any(plutovg_canvas_t *canvas, const plutovg_span_buffer_t *spans); // plutovg's own (build.zig renames it)
+
+// a pixel's four channels times a / 255, rounded as plutovg does
+static inline uint32_t vg_mul(uint32_t x, uint32_t a) {
+  uint32_t t = (x & 0xff00ff) * a;
+  t = ((t + ((t >> 8) & 0xff00ff) + 0x800080) >> 8) & 0xff00ff;
+  x = ((x >> 8) & 0xff00ff) * a;
+  return ((x + ((x >> 8) & 0xff00ff) + 0x800080) & 0xff00ff00) | t;
+}
+
+typedef uint16_t vg_u16x8 __attribute__((vector_size(16)));
+typedef uint8_t vg_u8x8 __attribute__((vector_size(8)));
+
+// vg_mul(a, wa) + vg_mul(b, wb), both at once
+static inline uint32_t vg_mix(uint32_t a, uint16_t wa, uint32_t b, uint16_t wb) {
+  const uint64_t ab = a | (uint64_t)b << 32;
+  vg_u8x8 p;
+  memcpy(&p, &ab, sizeof p);
+  vg_u16x8 t = __builtin_convertvector(p, vg_u16x8) * (vg_u16x8){ wa, wa, wa, wa, wb, wb, wb, wb };
+  t = (t + (t >> 8) + 128) >> 8;
+  p = __builtin_convertvector(t, vg_u8x8);
+  uint64_t sum;
+  memcpy(&sum, &p, sizeof sum);
+  return (uint32_t)sum + (uint32_t)(sum >> 32);
+}
+
+/**
+ * Draw the spans with the canvas's paint: plutovg's `plutovg_blend`, whose name this takes. One colour drawn over
+ * what is there is done here with plutovg's arithmetic, without its function call for every span (a thin line is a
+ * span a pixel); all else goes to plutovg.
+ */
+void plutovg_blend(plutovg_canvas_t *canvas, const plutovg_span_buffer_t *spans) {
+  const plutovg_state_t *state = canvas->state;
+  const plutovg_color_t *c = !state->paint ? &state->color : state->paint->type == PLUTOVG_PAINT_TYPE_COLOR ? &((const plutovg_solid_paint_t *)state->paint)->color : NULL;
+  if (!c || state->op != PLUTOVG_OPERATOR_SRC_OVER) {
+    plutovg_blend_any(canvas, spans);
+    return;
+  }
+  const uint32_t alpha = lroundf(c->a * state->opacity * 255);
+  const uint32_t colour = alpha << 24 | (uint32_t)lroundf(c->r * alpha) << 16 | (uint32_t)lroundf(c->g * alpha) << 8 | (uint32_t)lroundf(c->b * alpha);
+  unsigned char *data = canvas->surface->data;
+  const ptrdiff_t stride = canvas->surface->stride;
+  for (const plutovg_span_t *s = spans->spans.data, *end = s + spans->spans.size; s < end; s++) {
+    uint32_t *to = (uint32_t *)(data + s->y * stride) + s->x;
+    const uint32_t cover = s->coverage;
+    const int n = s->len;
+    if (alpha == 255 && cover == 255) {
+      if (n < 8) for (int i = 0; i < n; i++) to[i] = colour;
+      else plutovg_memfill32(to, n, colour);
+    } else if (alpha == 255 && n == 1) *to = vg_mix(colour, cover, *to, 255 - cover);
+    else {
+      const uint32_t add = cover == 255 ? colour : vg_mul(colour, cover), rest = 255 - (alpha == 255 ? cover : add >> 24);
+      for (int i = 0; i < n; i++) to[i] = add + vg_mul(to[i], rest);
+    }
+  }
 }
