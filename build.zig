@@ -229,18 +229,23 @@ pub fn build(b: *std.Build) void {
     mod.addCSourceFiles(.{
         .root = plutovg.path("source"),
         .files = &.{
-            "plutovg-blend.c",  "plutovg-canvas.c", "plutovg-font.c", "plutovg-ft-math.c",   "plutovg-ft-stroker.c",
-            "plutovg-matrix.c", "plutovg-paint.c",  "plutovg-path.c", "plutovg-rasterize.c", "plutovg-surface.c",
+            "plutovg-canvas.c", "plutovg-font.c", "plutovg-ft-math.c",   "plutovg-ft-stroker.c", "plutovg-matrix.c",
+            "plutovg-paint.c",  "plutovg-path.c", "plutovg-rasterize.c", "plutovg-surface.c",
         },
         .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
-    // plutovg's rasterizer, kept here for its cell pool (platform/plutovg/plutovg-ft-raster.c)
+    // porth_vg.c has a plutovg_blend of its own, which hands on what it doesn't do
+    mod.addCSourceFiles(.{
+        .root = plutovg.path("source"),
+        .files = &.{"plutovg-blend.c"},
+        .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections", "-Dplutovg_blend=plutovg_blend_any" },
+    });
+    // plutovg's rasterizer, kept here for how it stores its cells (platform/plutovg/plutovg-ft-raster.c)
     mod.addIncludePath(plutovg.path("source"));
     mod.addCSourceFiles(.{
         .root = b.path("platform/plutovg"),
         .files = &.{"plutovg-ft-raster.c"},
-        // Darwin's setjmp saves the signal mask, two system calls for every shape the rasterizer fills; it never needs it
-        .flags = if (os.isDarwin()) &.{ "-O2", "-ffunction-sections", "-fdata-sections", "-Dsetjmp=_setjmp", "-Dlongjmp=_longjmp" } else &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
+        .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" },
     });
     // porth's shortcuts into plutovg's canvas state use its private header, included above (plutovg-*.h names, so nothing collides)
     mod.addCSourceFile(.{ .file = b.path("platform/porth_vg.c"), .flags = &.{ "-O2", "-ffunction-sections", "-fdata-sections" } });

@@ -12,6 +12,7 @@
 - WebGPU calls run on a thread of their own on macOS: a page making 20,000 draws a frame spends 1.0 ms of script on them instead of 6.6. `PORTH_GPU_THREAD=0` turns it off.
 - WebGL uniform calls take unknown locations, offsets and lengths as a browser does, where some threw or set wrong values, and GL's constants are on the class (`WebGL2RenderingContext.DEPTH_TEST`). Uniform and draw calls also spend a third of the instructions they did.
 - Elements with `overflow: auto` or `scroll` scroll: under the wheel and a finger, and through `scrollTop`, `scrollTo()`, `scrollBy()` and `scrollIntoView()`. `PORTH_INPUT` has a `wheel` verb.
+- 2D canvas paths draw in a third to a half less time, and long lines across a large canvas in a fraction of it.
 - CSS: `mask-image` of gradients, the colour functions and `drop-shadow()` of `filter`, conic gradients, gradients repeated by `background-size`, `@container` queries of a width, `@property` initial values, `background-clip: text`, `backface-visibility`, `-webkit-line-clamp`, and colour emoji on Apple systems.
 - `pointer-events: auto` makes an element take the pointer where it paints nothing, so a panel's gaps no longer let clicks and the wheel through to the canvas.
 - Text with characters past ASCII (`·`, `é`) set from a script is no longer drawn as `�`, and `text-transform` leaves such characters whole.
