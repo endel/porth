@@ -19,6 +19,7 @@
 - `calc()`, `min()`, `max()` and `clamp()` work in `translate` and `transform` lengths: Tailwind's `-translate-y-1/2` no longer leaves its element unmoved.
 - Layout fixes: a column flex container taller than its `min-height`, a percentage width inside a padded column flex container, a grid row whose item has `min-height: 0`, a subgrid's rows, and gradient stops placed at `0` after the first.
 - `new Function` works at run time (interpreted).
+- A whole number taken through `>>> 0` and back, `(n >>> 0) | 0`, is signed again: for -8 it could give 4294967288.
 - iOS apps can reach servers on the local network: they were refused without a prompt.
 - `porth build --url <address>` sets the page's address at build time, for an app opened from its icon, where no `PORTH_URL` can be given.
 
