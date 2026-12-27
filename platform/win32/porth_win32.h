@@ -177,6 +177,11 @@ struct winsize { unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel; };
 #define TIOCGWINSZ 0x5413
 int ioctl(int fd, unsigned long request, ...);
 
+// the runtime waits so for room in a pipe it writes to, and a write waits by itself here
+static inline int poll(struct pollfd *fds, unsigned long count, int timeout) { (void)fds; (void)count; (void)timeout; Sleep(1); return 1; }
+// a flush that fails has already dropped what it could not write
+#define __fpurge(file) ((void)(file))
+
 struct utsname { char sysname[65], nodename[65], release[65], version[65], machine[65]; };
 int uname(struct utsname *out);
 
