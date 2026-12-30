@@ -189,5 +189,17 @@ struct rusage { struct timeval ru_utime, ru_stime; long ru_maxrss, ru_minflt, ru
 #define RUSAGE_SELF 0
 int getrusage(int who, struct rusage *out);
 
+struct rlimit { unsigned long long rlim_cur, rlim_max; };
+#define RLIMIT_STACK 3
+#define RLIM_INFINITY (~0ull)
+// the stack only, as what is left of it: a thread's size counts from its top, which the caller doesn't know
+static inline int getrlimit(int what, struct rlimit *out) {
+  ULONG_PTR low, high;
+  if (what != RLIMIT_STACK) return -1;
+  GetCurrentThreadStackLimits(&low, &high);
+  out->rlim_cur = out->rlim_max = (uintptr_t)__builtin_frame_address(0) - low;
+  return 0;
+}
+
 #endif
 #endif
