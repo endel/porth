@@ -411,149 +411,149 @@ export class WebGL2Generated {
   }
   uniform1fv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a1 instanceof Float32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform1fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 1), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform1fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 1), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(0, h0, a1, a2, a3);
   }
   uniform1iv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.int32array;
+    const h0 = a0._h, type = Porffor.TYPES.int32array, view = a1 instanceof Int32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform1iv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 1), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform1iv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 1), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformInt32Array(1, h0, a1, a2, a3);
   }
   uniform1uiv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.uint32array;
+    const h0 = a0._h, type = Porffor.TYPES.uint32array, view = a1 instanceof Uint32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform1uiv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 1), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform1uiv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 1), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformUint32Array(2, h0, a1, a2, a3);
   }
   uniform2fv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a1 instanceof Float32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform2fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 2), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform2fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 2), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(3, h0, a1, a2, a3);
   }
   uniform2iv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.int32array;
+    const h0 = a0._h, type = Porffor.TYPES.int32array, view = a1 instanceof Int32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform2iv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 2), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform2iv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 2), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformInt32Array(4, h0, a1, a2, a3);
   }
   uniform2uiv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.uint32array;
+    const h0 = a0._h, type = Porffor.TYPES.uint32array, view = a1 instanceof Uint32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform2uiv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 2), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform2uiv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 2), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformUint32Array(5, h0, a1, a2, a3);
   }
   uniform3fv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a1 instanceof Float32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform3fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 3), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform3fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 3), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(6, h0, a1, a2, a3);
   }
   uniform3iv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.int32array;
+    const h0 = a0._h, type = Porffor.TYPES.int32array, view = a1 instanceof Int32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform3iv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 3), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform3iv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 3), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformInt32Array(7, h0, a1, a2, a3);
   }
   uniform3uiv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.uint32array;
+    const h0 = a0._h, type = Porffor.TYPES.uint32array, view = a1 instanceof Uint32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform3uiv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 3), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform3uiv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 3), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformUint32Array(8, h0, a1, a2, a3);
   }
   uniform4fv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a1 instanceof Float32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform4fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 4), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform4fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 4), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(9, h0, a1, a2, a3);
   }
   uniform4iv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.int32array;
+    const h0 = a0._h, type = Porffor.TYPES.int32array, view = a1 instanceof Int32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform4iv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 4), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform4iv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 4), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformInt32Array(10, h0, a1, a2, a3);
   }
   uniform4uiv(a0, a1, a2, a3) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.uint32array;
+    const h0 = a0._h, type = Porffor.TYPES.uint32array, view = a1 instanceof Uint32Array ? a1 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a1}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform4uiv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a1}), 4), PW_VIEW(${a1})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a2}, ${a3})) { glUniform4uiv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 4), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformUint32Array(11, h0, a1, a2, a3);
   }
   uniformMatrix2fv(a0, a1, a2, a3, a4) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a2 instanceof Float32Array ? a2 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a2}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix2fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a2}), 4), pw_flag(${a1}), PW_VIEW(${a2})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix2fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 4), pw_flag(${a1}), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(12, h0, a2, a3, a4, a1);
   }
   uniformMatrix3fv(a0, a1, a2, a3, a4) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a2 instanceof Float32Array ? a2 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a2}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix3fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a2}), 9), pw_flag(${a1}), PW_VIEW(${a2})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix3fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 9), pw_flag(${a1}), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(13, h0, a2, a3, a4, a1);
   }
   uniformMatrix4fv(a0, a1, a2, a3, a4) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a2 instanceof Float32Array ? a2 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a2}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix4fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a2}), 16), pw_flag(${a1}), PW_VIEW(${a2})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix4fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 16), pw_flag(${a1}), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(14, h0, a2, a3, a4, a1);
   }
   uniformMatrix2x3fv(a0, a1, a2, a3, a4) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a2 instanceof Float32Array ? a2 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a2}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix2x3fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a2}), 6), pw_flag(${a1}), PW_VIEW(${a2})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix2x3fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 6), pw_flag(${a1}), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(15, h0, a2, a3, a4, a1);
   }
   uniformMatrix3x2fv(a0, a1, a2, a3, a4) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a2 instanceof Float32Array ? a2 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a2}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix3x2fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a2}), 6), pw_flag(${a1}), PW_VIEW(${a2})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix3x2fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 6), pw_flag(${a1}), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(16, h0, a2, a3, a4, a1);
   }
   uniformMatrix2x4fv(a0, a1, a2, a3, a4) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a2 instanceof Float32Array ? a2 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a2}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix2x4fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a2}), 8), pw_flag(${a1}), PW_VIEW(${a2})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix2x4fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 8), pw_flag(${a1}), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(17, h0, a2, a3, a4, a1);
   }
   uniformMatrix4x2fv(a0, a1, a2, a3, a4) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a2 instanceof Float32Array ? a2 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a2}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix4x2fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a2}), 8), pw_flag(${a1}), PW_VIEW(${a2})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix4x2fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 8), pw_flag(${a1}), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(18, h0, a2, a3, a4, a1);
   }
   uniformMatrix3x4fv(a0, a1, a2, a3, a4) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a2 instanceof Float32Array ? a2 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a2}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix3x4fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a2}), 12), pw_flag(${a1}), PW_VIEW(${a2})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix3x4fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 12), pw_flag(${a1}), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(19, h0, a2, a3, a4, a1);
   }
   uniformMatrix4x3fv(a0, a1, a2, a3, a4) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.float32array;
+    const h0 = a0._h, type = Porffor.TYPES.float32array, view = a2 instanceof Float32Array ? a2 : null;
     let passed = 0;
-    Porffor.c`if (pw_whole(${a2}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix4x3fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${a2}), 12), pw_flag(${a1}), PW_VIEW(${a2})); ${passed} = 1; }`;
+    Porffor.c`if (pw_whole(${view}, (int)NUM(${type}), ${a3}, ${a4}) && pw_flat(${a1})) { glUniformMatrix4x3fv((GLint)NUM(${h0}), pw_elements(PW_LENGTH(${view}), 12), pw_flag(${a1}), PW_VIEW(${view})); ${passed} = 1; }`;
     if (!passed) return uniformFloat32Array(20, h0, a2, a3, a4, a1);
   }
   createBuffer() {

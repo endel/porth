@@ -156,9 +156,9 @@ const arrayMethod = ([ name, fn, size, view, matrix ], at) => {
   const [ data, offset, length ] = matrix ? [ 'a2', 'a3', 'a4' ] : [ 'a1', 'a2', 'a3' ];
   return `  ${name}(a0, ${matrix ? 'a1, ' : ''}${data}, ${offset}, ${length}) {
     if (a0 == null) return;
-    const h0 = a0._h, type = Porffor.TYPES.${view.toLowerCase()};
+    const h0 = a0._h, type = Porffor.TYPES.${view.toLowerCase()}, view = ${data} instanceof ${view} ? ${data} : null;
     let passed = 0;
-    Porffor.c\`if (pw_whole(\${${data}}, (int)NUM(\${type}), \${${offset}}, \${${length}})${matrix ? ' && pw_flat(${a1})' : ''}) { ${fn}((GLint)NUM(\${h0}), pw_elements(PW_LENGTH(\${${data}}), ${size}), ${matrix ? 'pw_flag(${a1}), ' : ''}PW_VIEW(\${${data}})); \${passed} = 1; }\`;
+    Porffor.c\`if (pw_whole(\${view}, (int)NUM(\${type}), \${${offset}}, \${${length}})${matrix ? ' && pw_flat(${a1})' : ''}) { ${fn}((GLint)NUM(\${h0}), pw_elements(PW_LENGTH(\${view}), ${size}), ${matrix ? 'pw_flag(${a1}), ' : ''}PW_VIEW(\${view})); \${passed} = 1; }\`;
     if (!passed) return uniform${view}(${at}, h0, ${data}, ${offset}, ${length}${matrix ? ', a1' : ''});
   }
 `;
