@@ -5,14 +5,14 @@ import { createRequire } from 'node:module';
 
 // acorn, as sval has it
 const require = createRequire(createRequire(import.meta.url).resolve('sval'));
-const acorn = require('acorn');
+export const acorn = require('acorn');
 
 // a module system's names: the window has none of them, and a module bundler must not see them free
 const moduleNames = new Set([ 'module', 'exports', 'require', 'define' ]);
 const skippedKeys = new Set([ 'type', 'start', 'end', 'loc', 'range', 'raw' ]);
 
 /** The names a pattern (a declaration's or a parameter's) binds. */
-const bound = (pattern, out) => {
+export const bound = (pattern, out) => {
   if (pattern === null) return out;
   switch (pattern.type) {
     case 'Identifier': out.push(pattern.name); break;
@@ -24,7 +24,7 @@ const bound = (pattern, out) => {
   return out;
 };
 
-const isFunction = node => node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression';
+export const isFunction = node => node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression';
 
 /** The names var-declared in a function's body (or the program's), not in functions inside it. */
 const hoisted = (node, out) => {
