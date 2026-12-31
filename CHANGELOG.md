@@ -22,6 +22,8 @@
 - A loop over a `Set` or `Map` that deletes and adds entries as it goes no longer skips any.
 - Arrays follow the standard in rarer cases: frozen ones refuse stores, getters and setters on an index run, an own `Symbol.iterator` is used, and a method replaced in a subclass is called. `a[50000000] = 1` no longer takes memory for all that lies before it.
 - A `var` whose block never ran is `undefined` instead of 0.
+- An object keeps more than 65,535 properties: past that, properties were lost.
+- `WeakRef`, `WeakMap` and `WeakSet` let go of what nothing else holds, and `FinalizationRegistry` calls back.
 - `new Function` works at run time (interpreted).
 - A whole number taken through `>>> 0` and back, `(n >>> 0) | 0`, is signed again: for -8 it could give 4294967288.
 - iOS apps can reach servers on the local network: they were refused without a prompt.
