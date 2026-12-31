@@ -1,5 +1,8 @@
 {
   "skip": {
+    "compression/idlharness": "needs the WebIDL parser and interface objects",
+    "compression/compression-stream.any.js": "needs wpt's media files, which aren't checked out",
+    "compression/compression-output-length.any.js": "needs wpt's media files, which aren't checked out",
     "websockets/stream/": "WebSocketStream (tentative) is not implemented",
     "websockets/idlharness.any.js": "needs the WebIDL parser and interface objects",
     "websockets/Create-blocked-port.any.js": "needs a proxy auto-config file to reach its made-up hosts",
@@ -8,6 +11,102 @@
     "websockets/Create-on-worker-shutdown.any.js": "porth drops a worker's messages after close(): it fails or times out by timing"
   },
   "expected": {
+    "compression/compression-bad-chunks.any.js": {
+      "chunk of type undefined should error the stream for brotli": "FAIL",
+      "chunk of type null should error the stream for brotli": "FAIL",
+      "chunk of type numeric should error the stream for brotli": "FAIL",
+      "chunk of type object, not BufferSource should error the stream for brotli": "FAIL",
+      "chunk of type array should error the stream for brotli": "FAIL",
+      "chunk of type SharedArrayBuffer should error the stream for brotli": "FAIL",
+      "chunk of type shared Uint8Array should error the stream for brotli": "FAIL"
+    },
+    "compression/compression-including-empty-chunk.any.js": {
+      "the result of compressing [,Hello,Hello] with brotli should be 'HelloHello'": "FAIL",
+      "the result of compressing [Hello,,Hello] with brotli should be 'HelloHello'": "FAIL",
+      "the result of compressing [Hello,Hello,] with brotli should be 'HelloHello'": "FAIL"
+    },
+    "compression/compression-large-flush-output.any.js": {
+      "brotli compression with large flush output": "FAIL"
+    },
+    "compression/compression-multiple-chunks.any.js": {
+      "compressing 2 chunks with brotli should work": "FAIL",
+      "compressing 3 chunks with brotli should work": "FAIL",
+      "compressing 4 chunks with brotli should work": "FAIL",
+      "compressing 5 chunks with brotli should work": "FAIL",
+      "compressing 6 chunks with brotli should work": "FAIL",
+      "compressing 7 chunks with brotli should work": "FAIL",
+      "compressing 8 chunks with brotli should work": "FAIL",
+      "compressing 9 chunks with brotli should work": "FAIL",
+      "compressing 10 chunks with brotli should work": "FAIL",
+      "compressing 11 chunks with brotli should work": "FAIL",
+      "compressing 12 chunks with brotli should work": "FAIL",
+      "compressing 13 chunks with brotli should work": "FAIL",
+      "compressing 14 chunks with brotli should work": "FAIL",
+      "compressing 15 chunks with brotli should work": "FAIL",
+      "compressing 16 chunks with brotli should work": "FAIL"
+    },
+    "compression/decompression-bad-chunks.any.js": {
+      "chunk of type undefined should error the stream for brotli": "FAIL",
+      "chunk of type null should error the stream for brotli": "FAIL",
+      "chunk of type numeric should error the stream for brotli": "FAIL",
+      "chunk of type object, not BufferSource should error the stream for brotli": "FAIL",
+      "chunk of type array should error the stream for brotli": "FAIL",
+      "chunk of type SharedArrayBuffer should error the stream for brotli": "FAIL",
+      "chunk of type shared Uint8Array should error the stream for brotli": "FAIL",
+      "chunk of type invalid deflate bytes should error the stream for brotli": "FAIL",
+      "chunk of type invalid gzip bytes should error the stream for brotli": "FAIL"
+    },
+    "compression/decompression-brotli-large-window.tentative.any.js": {
+      "DecompressionStream should support brotli large window": "FAIL"
+    },
+    "compression/decompression-buffersource.any.js": {
+      "chunk of type ArrayBuffer should work for brotli": "FAIL",
+      "chunk of type Int8Array should work for brotli": "FAIL",
+      "chunk of type Uint8Array should work for brotli": "FAIL",
+      "chunk of type Uint8ClampedArray should work for brotli": "FAIL",
+      "chunk of type Int16Array should work for brotli": "FAIL",
+      "chunk of type Uint16Array should work for brotli": "FAIL",
+      "chunk of type Int32Array should work for brotli": "FAIL",
+      "chunk of type Uint32Array should work for brotli": "FAIL",
+      "chunk of type Float16Array should work for brotli": "FAIL",
+      "chunk of type Float32Array should work for brotli": "FAIL",
+      "chunk of type Float64Array should work for brotli": "FAIL",
+      "chunk of type DataView should work for brotli": "FAIL"
+    },
+    "compression/decompression-correct-input.any.js": {
+      "decompressing brotli input should work": "FAIL"
+    },
+    "compression/decompression-corrupt-input.any.js": {
+      "the unchanged input for 'brotli' should decompress successfully": "FAIL",
+      "truncating the input for 'brotli' should give an error": "FAIL",
+      "trailing junk for 'brotli' should give an error": "FAIL"
+    },
+    "compression/decompression-empty-input.any.js": {
+      "decompressing brotli empty input should work": "FAIL"
+    },
+    "compression/decompression-extra-input.any.js": {
+      "decompressing brotli input with extra pad should still give the output": "FAIL"
+    },
+    "compression/decompression-split-chunk.any.js": {
+      "decompressing splitted chunk into pieces of size 1 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 2 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 3 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 4 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 5 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 6 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 7 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 8 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 9 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 10 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 11 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 12 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 13 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 14 should work in brotli": "FAIL",
+      "decompressing splitted chunk into pieces of size 15 should work in brotli": "FAIL"
+    },
+    "compression/decompression-uint8array-output.any.js": {
+      "decompressing brotli output should give Uint8Array chunks": "FAIL"
+    },
     "websockets/bufferedAmount-unchanged-by-sync-xhr.any.js?default": {
       "bufferedAmount should not be updated during a sync XHR": "FAIL"
     },

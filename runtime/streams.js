@@ -1,6 +1,8 @@
 // WHATWG streams: ReadableStream (with byte sources and BYOB readers), WritableStream, TransformStream and the
-// text streams over them. The queues and promises follow the standard; transferring buffers does not happen, so
-// a view handed to a BYOB read stays usable.
+// text and compression streams over them. The queues and promises follow the standard; transferring buffers does
+// not happen, so a view handed to a BYOB read stays usable.
+
+import { flateClose, flateFinish, flateOpen, flateTake, flateWrite } from './native.js';
 
 const noop = () => {};
 
@@ -620,19 +622,36 @@ class TransformStreamDefaultController {
   }
 }
 
+// what a transformer throws fails both sides: the writable by the rejection, the readable here
+const transforming = (controller, run) => {
+  const failed = e => {
+    controller.error(e);
+    throw e;
+  };
+  try {
+    const result = run();
+    return typeof result?.then === 'function' ? Promise.resolve(result).catch(failed) : result;
+  } catch (e) {
+    failed(e);
+  }
+};
+
 export class TransformStream {
   constructor(transformer = {}, writableStrategy = {}, readableStrategy = {}) {
     if (transformer === null) transformer = {};
     let controller = null;
     this.readable = new ReadableStream({
       start: readable => { controller = new TransformStreamDefaultController(readable); },
-      cancel: reason => this.writable._state === 'writable' ? abortWritable(this.writable, reason) : undefined,
+      cancel: reason => this.writable._state === 'writable' ? abortWritable(this.writable, reason) : undefined, // ends in abort below
     }, { highWaterMark: readableStrategy?.highWaterMark ?? 0, size: readableStrategy?.size });
     this.writable = new WritableStream({
       start: () => typeof transformer.start === 'function' ? transformer.start(controller) : undefined,
-      write: chunk => typeof transformer.transform === 'function' ? transformer.transform(chunk, controller) : controller.enqueue(chunk),
-      close: () => Promise.resolve(typeof transformer.flush === 'function' ? transformer.flush(controller) : undefined).then(() => controller.terminate()),
-      abort: reason => controller.error(reason),
+      write: chunk => typeof transformer.transform === 'function' ? transforming(controller, () => transformer.transform(chunk, controller)) : controller.enqueue(chunk),
+      close: () => Promise.resolve(typeof transformer.flush === 'function' ? transforming(controller, () => transformer.flush(controller)) : undefined).then(() => controller.terminate()),
+      abort: reason => {
+        controller.error(reason);
+        return typeof transformer.cancel === 'function' ? transformer.cancel(reason) : undefined;
+      },
     }, writableStrategy);
   }
 }
@@ -673,6 +692,66 @@ export class TextEncoderStream {
   }
 }
 
+// --- compression: the work is platform/porth_flate.zig's
+
+const flateFormats = [ 'deflate-raw', 'deflate', 'gzip' ]; // by its numbers
+
+const flateStream = (name, given, format, inflating) => {
+  if (given === 0) throw new TypeError(`Failed to construct '${name}': 1 argument required, but only 0 present.`);
+  const number = flateFormats.indexOf(`${format}`);
+  if (number === -1) throw new TypeError(`Failed to construct '${name}': Unsupported compression format: '${format}'`);
+  const handle = flateOpen(number, inflating);
+  if (handle === -1) throw new RangeError('Out of memory');
+  let open = true;
+  const close = () => {
+    if (open) flateClose(handle);
+    open = false;
+  };
+  const refuse = why => {
+    close();
+    throw new TypeError(why);
+  };
+  return new TransformStream({
+    transform: (chunk, controller) => {
+      const view = ArrayBuffer.isView(chunk);
+      const shared = view && typeof SharedArrayBuffer === 'function' && chunk.buffer instanceof SharedArrayBuffer;
+      if (shared || !view && !(chunk instanceof ArrayBuffer)) refuse('A chunk must be an ArrayBuffer or a view of one.');
+      const bytes = view ? bytesOf(chunk) : new Uint8Array(chunk);
+      for (let at = 0; at < bytes.byteLength;) {
+        const used = flateWrite(handle, bytes, at);
+        if (used < 0) refuse('The compressed data was not valid.');
+        at += used;
+        const out = flateTake(handle);
+        if (out !== null) controller.enqueue(out);
+        else if (used === 0) refuse('Junk found after end of compressed data.');
+      }
+    },
+    flush: controller => {
+      if (!flateFinish(handle)) refuse('Compressed input was truncated.');
+      const out = flateTake(handle);
+      if (out !== null) controller.enqueue(out);
+      close();
+    },
+    cancel: close,
+  });
+};
+
+export class CompressionStream {
+  constructor(format) {
+    const stream = flateStream('CompressionStream', arguments.length, format, false);
+    this.readable = stream.readable;
+    this.writable = stream.writable;
+  }
+}
+
+export class DecompressionStream {
+  constructor(format) {
+    const stream = flateStream('DecompressionStream', arguments.length, format, true);
+    this.readable = stream.readable;
+    this.writable = stream.writable;
+  }
+}
+
 export class CountQueuingStrategy {
   constructor(init) {
     this.highWaterMark = init.highWaterMark;
@@ -686,12 +765,14 @@ export class ByteLengthQueuingStrategy {
   size(chunk) { return chunk.byteLength; }
 }
 
-// the first four are names porffor binds to its node runtime: the CLI points a page's uses here instead
+// the __porth_ ones are names porffor binds to its node runtime: the CLI points a page's uses here instead
 globalThis.__porth_ReadableStream = ReadableStream;
 globalThis.__porth_ReadableStreamDefaultReader = ReadableStreamDefaultReader;
 globalThis.__porth_WritableStream = WritableStream;
 globalThis.__porth_WritableStreamDefaultWriter = WritableStreamDefaultWriter;
 globalThis.__porth_TransformStream = TransformStream;
+globalThis.__porth_CompressionStream = CompressionStream;
+globalThis.__porth_DecompressionStream = DecompressionStream;
 globalThis.ReadableStreamBYOBReader = ReadableStreamBYOBReader;
 globalThis.TextDecoderStream = TextDecoderStream;
 globalThis.TextEncoderStream = TextEncoderStream;
