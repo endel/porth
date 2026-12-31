@@ -51,6 +51,19 @@ int porth_html_decode_svg(const uint8_t *bytes, size_t size, int *w, int *h, uns
 /** The CSS cursor of the element last under the pointer, "" for none. */
 const char *porth_html_cursor(void);
 
+/* A font-family list at a weight and style, for the canvas's text: kept for the program's life. porth_fonts_version
+ * moves when faces are registered, after which a list asked for again may have others. */
+struct plutovg_font_face;
+struct porth_font_list;
+extern int porth_fonts_version;
+struct porth_font_list *porth_font_list_of(const char *families, int weight, int italic);
+/** The face a character is drawn with; for a space the list's first, whose metrics a line has. */
+struct plutovg_font_face *porth_font_list_face(struct porth_font_list *list, uint32_t codepoint);
+/** Whether the first face draws every ASCII character. */
+int porth_font_list_ascii(const struct porth_font_list *list);
+/** Registers the @font-face rules in CSS text, each once. */
+void porth_font_faces(const char *css);
+
 /** Uploads the overlay's pixels to the texture porth.c composes over the canvas, or hides it when there are none. */
 void porth_overlay_update(void);
 /** For a part of the overlay whose pixels another thread makes: whether they can go to the texture from there (a GL

@@ -1,6 +1,7 @@
 // CanvasRenderingContext2D's drawing, on plutovg. The JS side keeps the DOM's state model (styles, fonts,
 // alignment) and calls in here with numbers; pixels come back as straight RGBA for texture uploads.
 #include "porth_canvas.h"
+#include "porth_html.h"
 #include "porth_ab.h"
 #include <plutovg.h>
 #include <SDL3/SDL.h>
@@ -19,14 +20,13 @@ static struct {
   // nothing drawn since the surface was made or wholly cleared: clearing it again changes nothing
   int blank;
 } canvases[MAX_CANVASES];
-static plutovg_font_face_cache_t *fonts;
 
 #define C(id) (canvases[id].canvas)
 
 // --- the drawing on a thread of its own (PORTH_CANVAS_THREAD=0 keeps it on the page's), as a browser rasterizes a canvas off the page's
 // thread: the page's calls that only draw go into a queue (with copies of what they point at) and the page goes on;
 // a call that answers or reads the pixels (create, read, copy, the overlay's surface, a cached image) waits for the
-// queue to empty and runs on the page's thread. Fonts are looked up on the page's thread (the face cache is the
+// queue to empty and runs on the page's thread. Fonts are looked up on the page's thread (the faces are the
 // overlay's too) and measured there from the face and size each canvas has, kept here through save and restore.
 // One producer: the thread that started the queue (the page's); a worker's thread draws its own canvases itself.
 
@@ -167,50 +167,30 @@ static void cq_drain(void) {
   if (cq_counting > 0) cq_waits++, cq_waited += SDL_GetPerformanceCounter() - t0;
 }
 
-// each canvas's font as the page's thread last set it, through save and restore, for measureText
+// each canvas's font as the page's thread last set it, through save and restore: the faces its text is drawn with and
+// measured from
 #define CQ_SAVES 32
-static struct { plutovg_font_face_t *face; float size; int depth, lost; struct { plutovg_font_face_t *face; float size; } saved[CQ_SAVES]; } cq_font[MAX_CANVASES];
+typedef struct { struct porth_font_list *list; plutovg_font_face_t *face; float size; } canvas_font;
+static struct { canvas_font now; int depth, lost; canvas_font saved[CQ_SAVES]; } cq_font[MAX_CANVASES];
 static void cq_font_reset(int id) {
   if (id <= 0 || id >= MAX_CANVASES) return;
-  cq_font[id].face = NULL;
-  cq_font[id].size = 12;
+  cq_font[id].now = (canvas_font){ NULL, NULL, 12 };
   cq_font[id].depth = 0;
   cq_font[id].lost = 0;
 }
 static void cq_font_save(int id) {
   if (id <= 0 || id >= MAX_CANVASES) return;
-  if (cq_font[id].depth < CQ_SAVES) {
-    cq_font[id].saved[cq_font[id].depth].face = cq_font[id].face;
-    cq_font[id].saved[cq_font[id].depth].size = cq_font[id].size;
-  }
+  if (cq_font[id].depth < CQ_SAVES) cq_font[id].saved[cq_font[id].depth] = cq_font[id].now;
   cq_font[id].depth++;
 }
 static void cq_font_restore(int id) {
   if (id <= 0 || id >= MAX_CANVASES || cq_font[id].depth == 0) return;
   // past the saves kept, the font is no longer known here
   if (--cq_font[id].depth >= CQ_SAVES) cq_font[id].lost = 1;
-  else {
-    cq_font[id].face = cq_font[id].saved[cq_font[id].depth].face;
-    cq_font[id].size = cq_font[id].saved[cq_font[id].depth].size;
-  }
+  else cq_font[id].now = cq_font[id].saved[cq_font[id].depth];
 }
 
-// the system's fonts, plus any the program ships in a fonts/ directory beside it
-static plutovg_font_face_cache_t *font_cache(void) {
-  if (fonts) return fonts;
-  fonts = plutovg_font_face_cache_create();
-  plutovg_font_face_cache_load_sys(fonts);
-  const char *base = SDL_GetBasePath();
-  if (base) {
-    char dir[1024];
-    snprintf(dir, sizeof(dir), "%sfonts", base);
-    plutovg_font_face_cache_load_dir(fonts, dir);
-  }
-  return fonts;
-}
-
-// for the overlay (porth_html.cpp): the same fonts, and a canvas's pixels as an image in the page
-plutovg_font_face_cache_t *porth_canvas_fonts(void) { return font_cache(); }
+// for the overlay (porth_html.cpp): a canvas's pixels as an image in the page
 plutovg_surface_t *porth_canvas_surface(int id) {
   if (cq_queued()) cq_drain();
   return id > 0 && id < MAX_CANVASES ? canvases[id].surface : NULL;
@@ -761,11 +741,6 @@ void porth_canvas_draw_canvas(int id, int src, float sx, float sy, float sw, flo
 
 // --- text
 
-// the faces that stand in for a family not found, in order: for the canvas's text and the page's (porth_html.cpp)
-const char *const porth_canvas_fallbacks[] = { "Helvetica Neue", "Helvetica", "Arial", "Segoe UI", "DejaVu Sans", "Liberation Sans", "Noto Sans", "Verdana" };
-const size_t porth_canvas_fallback_count = sizeof(porth_canvas_fallbacks) / sizeof(porth_canvas_fallbacks[0]);
-
-// 1 when the named family was found, 0 when a fallback face stands in, -1 when there is no face at all
 typedef struct { int id; float size; plutovg_font_face_t *face; } cq_font_set;
 static void run_font(void *p) {
   const cq_font_set *a = p;
@@ -773,32 +748,21 @@ static void run_font(void *p) {
   plutovg_canvas_set_font_size(C(a->id), a->size);
   if (a->face) plutovg_canvas_set_font_face(C(a->id), a->face);
 }
-int porth_canvas_font(int id, const char *family, float size, int bold, int italic) {
-  if (cq_queued()) {
-    // looked up here (the overlay's cache too), the face the canvas thread is given: what select_font_face does
-    plutovg_font_face_cache_t *cache = font_cache();
-    int found = 1;
-    plutovg_font_face_t *face = plutovg_font_face_cache_get(cache, family, bold != 0, italic != 0);
-    for (size_t i = 0; !face && i < porth_canvas_fallback_count; i++) {
-      face = plutovg_font_face_cache_get(cache, porth_canvas_fallbacks[i], bold != 0, italic != 0);
-      found = 0;
-    }
-    if (id > 0 && id < MAX_CANVASES) {
-      cq_font[id].size = size;
-      if (face) cq_font[id].face = face;
-    }
-    cq_font_set *a = cq_post(run_font, sizeof *a);
-    *a = (cq_font_set){ id, size, face };
-    cq_commit();
-    return face ? found : -1;
+static void set_font(int id, plutovg_font_face_t *face, float size) {
+  cq_font_set a = { id, size, face };
+  if (!cq_queued()) {
+    run_font(&a);
+    return;
   }
-  plutovg_canvas_set_font_face_cache(C(id), font_cache());
-  plutovg_canvas_set_font_size(C(id), size);
-  if (plutovg_canvas_select_font_face(C(id), family, bold != 0, italic != 0)) return 1;
-  for (size_t i = 0; i < porth_canvas_fallback_count; i++) {
-    if (plutovg_canvas_select_font_face(C(id), porth_canvas_fallbacks[i], bold != 0, italic != 0)) return 0;
-  }
-  return -1;
+  *(cq_font_set *)cq_post(run_font, sizeof a) = a;
+  cq_commit();
+}
+void porth_canvas_font(int id, struct porth_font_list *list, float size) {
+  if (id <= 0 || id >= MAX_CANVASES) return;
+  plutovg_font_face_t *face = porth_font_list_face(list, ' ');
+  cq_font[id].now = (canvas_font){ list, face ? face : cq_font[id].now.face, size };
+  cq_font[id].lost = 0;
+  set_font(id, face, size);
 }
 
 // --- glyphs: fillText's usual case (a plain colour drawn over what is there, upright and unclipped) blends each
@@ -932,58 +896,106 @@ static int fill_text_cached(int id, const char *utf8, float x, float y) {
 typedef struct { int id, stroke; float x, y; } cq_text;
 static void run_text(void *p) {
   const cq_text *a = p;
-  porth_canvas_text(a->id, (const char *)(a + 1), a->x, a->y, a->stroke);
-}
-void porth_canvas_text(int id, const char *utf8, float x, float y, int stroke) {
-  if (cq_queued()) {
-    const size_t bytes = strlen(utf8) + 1;
-    if (bytes <= CQ_LARGEST) {
-      cq_text *a = cq_post(run_text, sizeof *a + bytes);
-      *a = (cq_text){ id, stroke, x, y };
-      memcpy(a + 1, utf8, bytes);
-      cq_commit();
-      return;
-    }
-    cq_drain();
-  }
+  const char *utf8 = (const char *)(a + 1);
+  const int id = a->id;
   if (!plutovg_canvas_get_font_face(C(id))) return;
-  if (!stroke && fill_text_cached(id, utf8, x, y)) return;
+  if (!a->stroke && fill_text_cached(id, utf8, a->x, a->y)) return;
   plutovg_path_t *kept = park(id);
   canvases[id].blank = 0;
-  if (stroke) plutovg_canvas_stroke_text(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, x, y);
-    else plutovg_canvas_fill_text(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, x, y);
+  if (a->stroke) plutovg_canvas_stroke_text(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, a->x, a->y);
+    else plutovg_canvas_fill_text(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, a->x, a->y);
   unpark(id, kept);
+}
+static void draw_text(int id, const char *utf8, size_t bytes, float x, float y, int stroke) {
+  const int queued = cq_queued() && bytes < CQ_LARGEST;
+  if (!queued && cq_queued()) cq_drain();
+  cq_text *a = queued ? cq_post(run_text, sizeof *a + bytes + 1) : malloc(sizeof *a + bytes + 1);
+  *a = (cq_text){ id, stroke, x, y };
+  memcpy(a + 1, utf8, bytes);
+  ((char *)(a + 1))[bytes] = 0;
+  if (queued) {
+    cq_commit();
+    return;
+  }
+  run_text(a);
+  free(a);
+}
+
+// the start of a text one face draws: which, and how many bytes
+static plutovg_font_face_t *face_run(struct porth_font_list *list, const char *text, size_t *bytes) {
+  plutovg_font_face_t *face = NULL;
+  size_t at = 0;
+  for (size_t n; text[at]; at += n) {
+    const unsigned char *s = (const unsigned char *)text + at;
+    for (n = 1; (s[n] & 0xc0) == 0x80 && n < 4; n++) {}
+    const uint32_t codepoint = n == 1 ? s[0] : n == 2 ? (s[0] & 0x1fu) << 6 | (s[1] & 0x3fu) : n == 3 ? (s[0] & 0x0fu) << 12 | (s[1] & 0x3fu) << 6 | (s[2] & 0x3fu)
+      : (s[0] & 0x07u) << 18 | (s[1] & 0x3fu) << 12 | (s[2] & 0x3fu) << 6 | (s[3] & 0x3fu);
+    plutovg_font_face_t *want = porth_font_list_face(list, codepoint);
+    if (at > 0 && want != face) break;
+    face = want;
+  }
+  *bytes = at;
+  return face;
+}
+// whether the canvas's face draws all of a text, as it does nearly all text
+static int one_face(const canvas_font *font, const char *text) {
+  if (!font->list) return 1;
+  if (porth_font_list_ascii(font->list)) {
+    const char *p = text;
+    while (*p && (unsigned char)*p < 0x80) p++;
+    if (!*p) return 1;
+  }
+  size_t bytes;
+  return face_run(font->list, text, &bytes) == font->face && !text[bytes];
+}
+
+void porth_canvas_text(int id, const char *utf8, float x, float y, int stroke) {
+  if (id <= 0 || id >= MAX_CANVASES) return;
+  const canvas_font font = cq_font[id].now;
+  if (cq_font[id].lost || one_face(&font, utf8)) {
+    draw_text(id, utf8, strlen(utf8), x, y, stroke);
+    return;
+  }
+  for (size_t bytes; *utf8; utf8 += bytes) {
+    plutovg_font_face_t *face = face_run(font.list, utf8, &bytes);
+    set_font(id, face, font.size);
+    draw_text(id, utf8, bytes, x, y, stroke);
+    x += plutovg_font_face_text_extents(face, font.size, utf8, (int)bytes, PLUTOVG_TEXT_ENCODING_UTF8, NULL);
+  }
+  set_font(id, font.face, font.size);
 }
 
 // out: advance, font ascent, font descent (positive down), ink box x y w h
 void porth_canvas_measure(int id, const char *utf8, float *out) {
   memset(out, 0, sizeof(float) * 7);
-  // from the face and size the page's thread gave the canvas, as plutovg_canvas_text_extents and _font_metrics do;
-  // past the saves kept, the canvas's own after the queue
-  if (cq_queued()) {
-    if (id > 0 && id < MAX_CANVASES && !cq_font[id].lost) {
-      plutovg_font_face_t *face = cq_font[id].face;
-      const float size = cq_font[id].size;
-      if (!face || !(size > 0.f)) return;
-      plutovg_rect_t box = { 0, 0, 0, 0 };
-      out[0] = plutovg_font_face_text_extents(face, size, utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, &box);
-      float ascent = 0, descent = 0, gap = 0;
-      plutovg_font_face_get_metrics(face, size, &ascent, &descent, &gap, NULL);
-      out[1] = ascent;
-      out[2] = -descent;
-      out[3] = box.x; out[4] = box.y; out[5] = box.w; out[6] = box.h;
-      return;
-    }
-    cq_drain();
+  if (id <= 0 || id >= MAX_CANVASES) return;
+  canvas_font font = cq_font[id].now;
+  if (cq_font[id].lost) {
+    // the canvas's own, after the queue
+    if (cq_queued()) cq_drain();
+    font = (canvas_font){ NULL, plutovg_canvas_get_font_face(C(id)), plutovg_canvas_get_font_size(C(id)) };
   }
-  if (!plutovg_canvas_get_font_face(C(id))) return;
-  plutovg_rect_t box = { 0, 0, 0, 0 };
-  out[0] = plutovg_canvas_text_extents(C(id), utf8, -1, PLUTOVG_TEXT_ENCODING_UTF8, &box);
+  if (!font.face || !(font.size > 0.f)) return;
+  const int whole = one_face(&font, utf8);
+  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  int ink = 0;
+  for (size_t bytes = strlen(utf8); *utf8; utf8 += bytes) {
+    plutovg_font_face_t *face = whole ? font.face : face_run(font.list, utf8, &bytes);
+    plutovg_rect_t box = { 0, 0, 0, 0 };
+    const float pen = out[0];
+    out[0] += plutovg_font_face_text_extents(face, font.size, utf8, (int)bytes, PLUTOVG_TEXT_ENCODING_UTF8, &box);
+    if (!whole && !(box.w > 0 && box.h > 0)) continue;
+    x0 = ink ? fminf(x0, pen + box.x) : pen + box.x;
+    y0 = ink ? fminf(y0, box.y) : box.y;
+    x1 = ink ? fmaxf(x1, pen + box.x + box.w) : pen + box.x + box.w;
+    y1 = ink ? fmaxf(y1, box.y + box.h) : box.y + box.h;
+    ink = 1;
+  }
   float ascent = 0, descent = 0, gap = 0;
-  plutovg_canvas_font_metrics(C(id), &ascent, &descent, &gap, NULL);
+  plutovg_font_face_get_metrics(font.face, font.size, &ascent, &descent, &gap, NULL);
   out[1] = ascent;
   out[2] = -descent;
-  out[3] = box.x; out[4] = box.y; out[5] = box.w; out[6] = box.h;
+  out[3] = x0; out[4] = y0; out[5] = x1 - x0; out[6] = y1 - y0;
 }
 
 // one entry for the calls that take only numbers, so the JS side needs a single binding for them
@@ -993,11 +1005,13 @@ static void run_op(void *p) {
   porth_canvas_op(o->id, o->op, o->v[0], o->v[1], o->v[2], o->v[3], o->v[4], o->v[5]);
 }
 void porth_canvas_op(int id, int op, float a, float b, float c, float d, float e, float f) {
-  if (cq_queued()) {
-    // the font kept here follows save, restore and a resize's reset
+  // the font kept here follows save, restore and a resize's reset
+  if (!cq_here) {
     if (op == 0) cq_font_save(id);
     else if (op == 1) cq_font_restore(id);
     else if (op == 22 || op == 23) cq_font_reset(id);
+  }
+  if (cq_queued()) {
     if (op == 22) cq_sized(id, (int)a, (int)b);
     else if (op == 23 && id > 0 && id < MAX_CANVASES) cq_size[id].w = cq_size[id].h = 0;
     cq_op *o = cq_post(run_op, sizeof *o);

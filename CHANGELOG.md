@@ -18,6 +18,9 @@
 - Text with characters past ASCII (`·`, `é`) set from a script is no longer drawn as `�`, and `text-transform` leaves such characters whole.
 - `calc()`, `min()`, `max()` and `clamp()` work in `translate` and `transform` lengths: Tailwind's `-translate-y-1/2` no longer leaves its element unmoved.
 - Layout fixes: a column flex container taller than its `min-height`, a percentage width inside a padded column flex container, a grid row whose item has `min-height: 0`, a subgrid's rows, and gradient stops placed at `0` after the first.
+- Web fonts load from WOFF and WOFF2 files, split by `unicode-range` or variable ones too, and from `new FontFace(…)`. 2D canvas text draws with them.
+- 2D canvas text uses the whole family list of `font` (`monospace` and `serif` included) at any weight, and takes a character the first font lacks from the next that has it.
+- macOS: system fonts draw at the weight asked for. Default text came out in Helvetica Neue Thin and bold text in its Condensed Black.
 - JavaScript runs about seven times as fast, measured over 152 small programs: the crashcat example spends 16 ms a frame in it instead of 129. Walking a generator with `for…of` takes longer than before.
 - A program that gives a class methods under names it makes up at run time, in a way the compiler can't follow, stops with a message naming the method. `--porffor=--no-names` builds it.
 - A loop over a `Set` or `Map` that deletes and adds entries as it goes no longer skips any.

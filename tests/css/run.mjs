@@ -14,6 +14,7 @@ import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fetchStylesheet } from '../../bin/remote-sheets.js';
+import { readableFonts } from '../../bin/web-font.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
@@ -121,8 +122,8 @@ const instrument = html => {
   });
 };
 
-// porth's copy of a page: a stylesheet it links from elsewhere (a web font's) fetched with its files, as bin/porth.js
-// fetches them into a build, and linked from beside the page
+// porth's copy of a page: a stylesheet it links from elsewhere (a web font's) fetched with its files and its fonts
+// unpacked, as bin/porth.js has them in a build, and linked from beside the page
 const forPorth = async html => {
   let out = html;
   for (const [ link ] of html.matchAll(/<link\b[^>]*>/gi)) {
@@ -131,7 +132,11 @@ const forPorth = async html => {
     const dir = path.join(outDir, 'remote');
     const { css, from } = await fetchStylesheet(href, dir);
     const name = `${path.basename(from, '.css')}.porth.css`;
-    fs.writeFileSync(path.join(dir, name), css.replace(/url\("([^"]+)"\)/g, (_, file) => `url("remote/${file}")`));
+    const readable = readableFonts(css, url => fs.readFileSync(path.join(dir, url)), (file, bytes) => {
+      fs.writeFileSync(path.join(dir, file), bytes);
+      return file;
+    });
+    fs.writeFileSync(path.join(dir, name), readable.replace(/url\("([^"]+)"\)/g, (_, file) => `url("remote/${file}")`));
     out = out.replace(link, `<link rel="stylesheet" href="remote/${name}">`);
   }
   return out;

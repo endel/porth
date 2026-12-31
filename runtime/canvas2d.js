@@ -1,11 +1,12 @@
 // CanvasRenderingContext2D over platform/porth_canvas.c (plutovg): paths, gradients, patterns, images and text.
 // The DOM's state lives here; drawing calls go down as numbers, and pixels come back for texture uploads
-import './native.js';
+import { fontFaces } from './native.js';
 import { stats } from './stats.js';
-import { contextFactories } from './dom.js';
+import { contextFactories, document } from './dom.js';
 
 Porffor.c`
 #include "porth_canvas.h"
+#include "porth_html.h"
 `;
 
 // --- bindings
@@ -66,10 +67,20 @@ const pixelKey = (owner, pixels) => {
   }
   return owner._pixelKey;
 };
-const selectFont = (id, family, size, bold, italic) => {
+// the faces of a font-family list at a weight and style (porth_html.h's porth_font_list), and what moves when a list
+// asked for again may have others
+const fontList = (families, weight, italic) => {
   let out = 0;
-  Porffor.c`{ char *s = pw_cstr(${family}); ${out} = porth_canvas_font((int)NUM(${id}), s, (float)NUM(${size}), (int)NUM(${bold}), (int)NUM(${italic})); free(s); }`;
+  Porffor.c`{ char *s = pw_cstr(${families}); ${out} = (double)(uintptr_t)porth_font_list_of(s, (int)NUM(${weight}), (int)NUM(${italic})); free(s); }`;
   return out;
+};
+const fontsVersion = () => {
+  let out = 0;
+  Porffor.c`${out} = porth_fonts_version;`;
+  return out;
+};
+const selectFont = (id, list, size) => {
+  Porffor.c`porth_canvas_font((int)NUM(${id}), (struct porth_font_list *)(uintptr_t)NUM(${list}), (float)NUM(${size}));`;
 };
 const drawText = (id, text, x, y, stroke) => {
   Porffor.c`{ char *s = pw_cstr(${text}); porth_canvas_text((int)NUM(${id}), s, (float)NUM(${x}), (float)NUM(${y}), (int)NUM(${stroke})); free(s); }`;
@@ -181,25 +192,35 @@ const operators = {
 };
 const caps = { butt: 0, round: 1, square: 2 }, joins = { miter: 0, round: 1, bevel: 2 };
 
-// "italic bold 24px/1.2 'Lilita One', sans-serif" -> what a face is chosen by
+// "italic bold 24px/1.2 'Lilita One', sans-serif" -> what faces are chosen by
 const fontCache = new Map();
 const parseFont = font => {
   let out = fontCache.get(font);
   if (out) return out;
+  out = { size: 10, families: 'sans-serif', weight: 400, italic: 0, list: 0, version: -1 };
   const m = /^(.*?)(\d+(?:\.\d+)?)(px|pt|em|rem)(?:\s*\/\s*[\d.a-z%]+)?\s+(.+)$/i.exec(font.trim());
-  if (!m) out = { size: 10, family: 'sans-serif', bold: 0, italic: 0 };
-  else {
-    const before = m[1].toLowerCase(), weight = /\b([1-9]00)\b/.exec(before);
-    const scale = m[3] === 'pt' ? 4 / 3 : m[3] === 'px' ? 1 : 16;
-    out = {
-      size: parseFloat(m[2]) * scale,
-      family: m[4].split(',')[0].trim().replace(/^["']|["']$/g, ''),
-      bold: /\bbold(er)?\b/.test(before) || (weight && Number(weight[1]) >= 600) ? 1 : 0,
-      italic: /\b(italic|oblique)\b/.test(before) ? 1 : 0,
-    };
+  if (m) {
+    const before = m[1].toLowerCase(), weight = /\b(\d{1,4})\b/.exec(before);
+    out.size = parseFloat(m[2]) * (m[3] === 'pt' ? 4 / 3 : m[3] === 'px' ? 1 : 16);
+    out.families = m[4];
+    out.weight = weight ? Number(weight[1]) : /\bbold(er)?\b/.test(before) ? 700 : 400;
+    out.italic = /\b(italic|oblique)\b/.test(before) ? 1 : 0;
   }
   fontCache.set(font, out);
   return out;
+};
+
+// the @font-face rules of the page's stylesheets, for text drawn before the page is laid out, or by a page with none:
+// read again when the head has other children than it had
+let headNodes = 0;
+const readSheets = () => {
+  const nodes = document.head.childNodes;
+  if (nodes.length === headNodes) return;
+  headNodes = nodes.length;
+  for (const node of nodes) {
+    const css = node.localName === 'style' ? node.textContent : '';
+    if (css.includes('@font-face')) fontFaces(css);
+  }
 };
 
 // a canvas dimension as the platform sees it: a whole number of pixels, never negative
@@ -358,6 +379,7 @@ class CanvasRenderingContext2D {
     this._matrix = [ 1, 0, 0, 1, 0, 0 ];
     this._dash = [];
     this._fontSet = '';
+    this._fontsVersion = 0;
     this._penX = 0;
     this._penY = 0;
   }
@@ -625,10 +647,17 @@ class CanvasRenderingContext2D {
 
   // text
   _useFont(id) {
-    if (this._fontSet === this.font) return;
+    readSheets();
+    const version = fontsVersion();
+    if (this._fontSet === this.font && this._fontsVersion === version) return;
     const font = parseFont(this.font);
-    selectFont(id, font.family, font.size, font.bold, font.italic);
+    if (font.version !== version) {
+      font.list = fontList(font.families, font.weight, font.italic);
+      font.version = version;
+    }
+    selectFont(id, font.list, font.size);
     this._fontSet = this.font;
+    this._fontsVersion = version;
   }
   _metrics(id, text) {
     const out = new Float32Array(7);

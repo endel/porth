@@ -53,8 +53,9 @@ void porth_canvas_draw_image_kept(int id, const uint8_t *rgba, int w, int h, dou
 void porth_canvas_draw_canvas(int id, int src, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh);
 void porth_canvas_pattern_kept(int id, const uint8_t *rgba, int w, int h, double key);
 
-/** Selects a face by CSS family name: 1 found, 0 a fallback stands in, -1 no font at all. */
-int porth_canvas_font(int id, const char *family, float size, int bold, int italic);
+/** Sets the font: a font-family list's faces (porth_html.h) at a size. */
+struct porth_font_list;
+void porth_canvas_font(int id, struct porth_font_list *list, float size);
 /** Draws at the alphabetic baseline. */
 void porth_canvas_text(int id, const char *utf8, float x, float y, int stroke);
 /** out[7]: advance, font ascent, font descent, then the ink box x, y, w, h relative to the origin. */

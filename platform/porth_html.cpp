@@ -17,8 +17,10 @@
 #include <litehtml/el_para.h>
 #include <litehtml/el_table.h>
 #include <plutovg.h>
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_timer.h>
-#ifdef __APPLE__
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -45,11 +47,8 @@
 
 extern "C" {
 #include "porth_html.h"
-plutovg_font_face_cache_t *porth_canvas_fonts(void);
 unsigned char *stbi_load_from_memory(const unsigned char *bytes, int size, int *w, int *h, int *channels, int wanted);
 void stbi_image_free(void *pixels);
-extern const char *const porth_canvas_fallbacks[];
-extern const size_t porth_canvas_fallback_count;
 plutovg_surface_t *porth_canvas_surface(int id);
 int porth_canvas_queued_size(int id, int *w, int *h);
 int porth_canvas_post(void (*fn)(void *), const void *arg, size_t bytes);
@@ -73,6 +72,18 @@ static void clip_rect(plutovg_canvas_t *c, float x, float y, float w, float h) {
 #include "nanosvg.h"
 #include "nanosvgrast.h"
 
+// a font-family list at a weight and style: its first face, and the face of each character asked for since that the
+// first may not have
+struct porth_font_list {
+  std::string families;
+  int weight = 400;
+  bool italic = false;
+  plutovg_font_face_t *first = nullptr;
+  bool ascii = true;  // the first face draws every ASCII character
+  std::unordered_map<uint32_t, plutovg_font_face_t *> faces;
+};
+int porth_fonts_version = 0;
+
 namespace {
 
 using litehtml::pixel_t;
@@ -86,6 +97,7 @@ struct text_shadow {
 
 struct html_font {
   plutovg_font_face_t *face = nullptr;
+  porth_font_list *list = nullptr;  // the faces its text is drawn with, face the first
   float size = 16, ascent = 0, descent = 0, x_height = 0;
   int decoration = 0;
   litehtml::web_color decoration_color;
@@ -292,8 +304,21 @@ struct html_image {
   uint32_t color = 0;
 };
 
+#ifdef __APPLE__
+const char *const serif[] = { "Times", "Times New Roman", "Georgia" };
+const char *const sans[] = { "Helvetica", "Helvetica Neue", "Arial", "Verdana" };
+const char *const mono[] = { "Menlo", "Courier New", "Courier" };
+const char *const system_ui[] = { "Helvetica Neue", "Helvetica", "Arial" };
+const char *const cursive[] = { "Apple Chancery", "Comic Sans MS", "Chalkboard", "Snell Roundhand" };
+const char *const fantasy[] = { "Papyrus", "Impact", "Luminari" };
+#else
 const char *const serif[] = { "Times New Roman", "Times", "Georgia", "DejaVu Serif", "Liberation Serif", "Noto Serif" };
+const char *const sans[] = { "Helvetica Neue", "Helvetica", "Arial", "Segoe UI", "DejaVu Sans", "Liberation Sans", "Noto Sans", "Verdana" };
 const char *const mono[] = { "Consolas", "Menlo", "Courier New", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono" };
+const char *const system_ui[] = { "Segoe UI", "Helvetica Neue", "Roboto", "Ubuntu", "Cantarell", "Noto Sans", "Arial" };
+const char *const cursive[] = { "Comic Sans MS", "Comic Neue", "Chalkboard", "URW Chancery L" };
+const char *const fantasy[] = { "Impact", "Papyrus", "Luminari" };
+#endif
 
 std::string lower(std::string s) {
   for (auto &c : s) c = (char)std::tolower((unsigned char)c);
@@ -409,10 +434,33 @@ struct font_source {
   int weight_low = 400, weight_high = 400;
   bool italic = false;
   std::vector<std::string> urls;
+  std::vector<std::pair<uint32_t, uint32_t>> ranges;  // unicode-range: the characters it is for, all when empty
   plutovg_font_face_t *face = nullptr;
   bool tried = false;
+  bool covers(uint32_t cp) const {
+    return ranges.empty() || std::any_of(ranges.begin(), ranges.end(), [&](const auto &r) { return cp >= r.first && cp <= r.second; });
+  }
 };
 std::vector<font_source> font_sources;
+
+// a unicode-range: U+26, U+0-7F, U+4??
+std::vector<std::pair<uint32_t, uint32_t>> unicode_ranges(const std::string &value) {
+  std::vector<std::pair<uint32_t, uint32_t>> out;
+  for (size_t at = 0; (at = value.find_first_of("uU", at)) != std::string::npos && at + 1 < value.size();) {
+    if (value[++at] != '+') continue;
+    std::string low, high;
+    for (at++; at < value.size() && (std::isxdigit((unsigned char)value[at]) || value[at] == '?'); at++) {
+      low += value[at] == '?' ? '0' : value[at];
+      high += value[at] == '?' ? 'f' : value[at];
+    }
+    if (at < value.size() && value[at] == '-') {
+      high.clear();
+      for (at++; at < value.size() && std::isxdigit((unsigned char)value[at]); at++) high += value[at];
+    }
+    if (!low.empty() && !high.empty()) out.emplace_back((uint32_t)std::strtoul(low.c_str(), nullptr, 16), (uint32_t)std::strtoul(high.c_str(), nullptr, 16));
+  }
+  return out;
+}
 
 // a font-weight: a number, normal or bold
 int weight_value(const std::string &value) {
@@ -454,11 +502,15 @@ std::string unquote(std::string s) {
   return s;
 }
 
+// the font lists made so far (below) know none of the faces registered after them
+void forget_font_lists();
+
 // the @font-face rules in CSS text, each one registered once. Their urls are read as the page's other files are
-// (a remote one, as fonts.googleapis.com's, is fetched into the build by bin/porth.js); a WOFF or WOFF2 file is
-// passed over for the rule's next source, a TrueType or OpenType one
+// (a remote one, as fonts.googleapis.com's, is fetched into the build by bin/porth.js, which also unpacks WOFF and
+// WOFF2: one met here is passed over for the rule's next source)
 void register_font_faces(const std::string &css) {
   const std::string text = lower(css);
+  bool added = false;
   for (size_t at = 0; (at = text.find("@font-face", at)) != std::string::npos;) {
     const size_t open = css.find('{', at), close = open == std::string::npos ? open : css.find('}', open);
     if (close == std::string::npos) break;
@@ -478,19 +530,20 @@ void register_font_faces(const std::string &css) {
           const size_t end = value.find(')', u);
           if (end == std::string::npos) break;
           std::string url = unquote(value.substr(u + 4, end - u - 4));
-          const size_t next = low.find("url(", end);
-          const std::string rest = low.substr(end, next == std::string::npos ? std::string::npos : next - end);
-          if (rest.find("woff") == std::string::npos && !url.empty()) f.urls.push_back(url);
+          if (!url.empty()) f.urls.push_back(url);
           u = end;
         }
-      }
+      } else if (name == "unicode-range") f.ranges = unicode_ranges(value);
     }
     if (f.family.empty() || f.urls.empty()) continue;
     const bool known = std::any_of(font_sources.begin(), font_sources.end(), [&](const font_source &o) {
-      return o.family == f.family && o.weight_low == f.weight_low && o.weight_high == f.weight_high && o.italic == f.italic && o.urls == f.urls;
+      return o.family == f.family && o.weight_low == f.weight_low && o.weight_high == f.weight_high && o.italic == f.italic && o.urls == f.urls && o.ranges == f.ranges;
     });
-    if (!known) font_sources.push_back(f);
+    if (known) continue;
+    font_sources.push_back(f);
+    added = true;
   }
+  if (added) forget_font_lists();
 }
 
 plutovg_font_face_t *load_font_source(font_source &f) {
@@ -498,8 +551,12 @@ plutovg_font_face_t *load_font_source(font_source &f) {
   f.tried = true;
   for (const auto &url : f.urls) {
     std::string bytes;
-    if (!read_url(url, bytes) || bytes.size() < 12) continue;
-    if (bytes.compare(0, 4, "wOFF") == 0 || bytes.compare(0, 4, "wOF2") == 0) continue;
+    // a font the build did not see named: made readable beside it, at each weight it has (unpackLooseFonts in bin/porth.js)
+    const std::string file = url.rfind("data:", 0) == 0 ? std::string() : url.substr(0, url.find_first_of("?#"));
+    if (file.empty() || !read_url(file + "." + std::to_string(f.weight_low) + ".ttf", bytes)) {
+      if (!read_url(url, bytes) || bytes.size() < 12) continue;
+      if ((bytes.compare(0, 4, "wOFF") == 0 || bytes.compare(0, 4, "wOF2") == 0) && (file.empty() || !read_url(file + ".ttf", bytes))) continue;
+    }
     void *copy = std::malloc(bytes.size());
     if (!copy) continue;
     std::memcpy(copy, bytes.data(), bytes.size());
@@ -522,19 +579,283 @@ int weight_distance(int want, int low, int high) {
   return near < want ? 500 + want - near : 1000 + near - want;
 }
 
-// the page's face for a family (lower case) nearest the weight and style, or null when it has none that reads
-plutovg_font_face_t *page_font(const std::string &family, int weight, bool italic) {
+// whether a face draws a character: its glyph is not the one it draws for none (.notdef)
+bool has_glyph(plutovg_font_face_t *face, uint32_t cp) {
+  static std::unordered_map<uint64_t, bool> known;
+  const uint64_t key = ((uint64_t)(uintptr_t)face << 21) ^ cp;
+  const auto found = known.find(key);
+  if (found != known.end()) return found->second;
+  float advance = 0, bearing = 0, none_advance = 0, none_bearing = 0;
+  plutovg_rect_t box{}, none{};
+  plutovg_font_face_get_glyph_metrics(face, 64, cp, &advance, &bearing, &box);
+  plutovg_font_face_get_glyph_metrics(face, 64, 0xffff, &none_advance, &none_bearing, &none);
+  const bool has = advance != none_advance || bearing != none_bearing || box.x != none.x || box.y != none.y || box.w != none.w || box.h != none.h;
+  if (known.size() > 65536) known.clear();
+  return known[key] = has;
+}
+
+// the page's face for a character in a family (lower case), at the weight and style nearest to those asked for: null
+// when none there reads, or none is for it. A space asks for no glyph: the face for it is the family's first, which
+// gives a line its height. Of several faces for one character the last declared has it
+plutovg_font_face_t *page_font(const std::string &family, int weight, bool italic, uint32_t cp) {
+  const auto distance = [&](const font_source &f) { return (f.italic != italic ? 10000 : 0) + weight_distance(weight, f.weight_low, f.weight_high); };
   for (;;) {
-    font_source *best = nullptr;
+    int best = -1;
+    for (const auto &f : font_sources) {
+      if (f.family == family && !(f.tried && !f.face)) best = best < 0 ? distance(f) : std::min(best, distance(f));
+    }
+    if (best < 0) return nullptr;
+    bool failed = false;
+    for (auto f = font_sources.rbegin(); f != font_sources.rend(); ++f) {
+      if (f->family != family || (f->tried && !f->face) || distance(*f) != best || !f->covers(cp)) continue;
+      auto *face = load_font_source(*f);
+      if (face && (cp == ' ' || has_glyph(face, cp))) return face;
+      failed = failed || !face;
+    }
+    if (!failed) return nullptr;
+  }
+}
+
+// --- the fonts installed, and those in the program's fonts/ folder: each face's file, its place in it, and the weight,
+// width and style the file gives it. A family's faces are found by any name the file has for them. (plutovg's own cache
+// tells bold faces from others and no more: regular Helvetica Neue would be its Thin)
+
+struct installed_face {
+  std::string file;
+  int index = 0, weight = 400, width = 5;
+  bool italic = false, tried = false, tall = false;
+  plutovg_font_face_t *face = nullptr;
+};
+// macOS's Times, Helvetica and Courier, whose lines browsers there make as tall as their Windows counterparts'
+std::unordered_set<const plutovg_font_face_t *> tall_faces;
+struct installed_fonts {
+  std::vector<installed_face> faces;
+  std::unordered_map<std::string, std::vector<int>> names;  // lower case
+};
+
+// reads the names and the style of each font in a file
+void index_fonts(installed_fonts &out, const std::string &file) {
+  SDL_IOStream *io = SDL_IOFromFile(file.c_str(), "rb");
+  if (!io) return;
+  const auto read = [&](uint64_t at, size_t size) {
+    std::string bytes(size, 0);
+    if (SDL_SeekIO(io, (Sint64)at, SDL_IO_SEEK_SET) < 0) return std::string();
+    bytes.resize(SDL_ReadIO(io, bytes.data(), size));
+    return bytes;
+  };
+  const auto u16 = [](const std::string &b, size_t at) { return at + 2 <= b.size() ? (uint32_t)(uint8_t)b[at] << 8 | (uint8_t)b[at + 1] : 0u; };
+  const auto u32 = [&](const std::string &b, size_t at) { return u16(b, at) << 16 | u16(b, at + 2); };
+  std::string head = read(0, 12);
+  std::vector<uint32_t> fonts{ 0 };
+  if (head.compare(0, 4, "ttcf") == 0) {
+    const uint32_t count = std::min(u32(head, 8), 256u);
+    const std::string offsets = read(12, count * 4);
+    fonts.clear();
+    for (uint32_t i = 0; i < count; i++) fonts.push_back(u32(offsets, i * 4));
+  }
+  for (size_t index = 0; index < fonts.size(); index++) {
+    const std::string start = read(fonts[index], 12), tables = read(fonts[index] + 12, u16(start, 4) * 16);
+    std::string name, os2, style;
+    for (size_t i = 0; i + 16 <= tables.size(); i += 16) {
+      const uint32_t at = u32(tables, i + 8), size = u32(tables, i + 12);
+      if (tables.compare(i, 4, "name") == 0) name = read(at, std::min(size, 1u << 20));
+      else if (tables.compare(i, 4, "OS/2") == 0) os2 = read(at, std::min(size, 96u));
+      else if (tables.compare(i, 4, "head") == 0) style = read(at, std::min(size, 54u));
+    }
+    installed_face f;
+    f.file = file;
+    f.index = (int)index;
+    const uint32_t mac = u16(style, 44), selection = u16(os2, 62);
+    f.weight = u16(os2, 4) ? (int)u16(os2, 4) : mac & 1 ? 700 : 400;
+    f.width = u16(os2, 6) ? (int)u16(os2, 6) : 5;
+    f.italic = (mac & 2) || (selection & 0x201);
+    std::vector<std::string> names;
+    for (uint32_t i = 0, count = u16(name, 2), strings = u16(name, 4); i < count; i++) {
+      const size_t at = 6 + (size_t)i * 12;
+      const uint32_t platform = u16(name, at), id = u16(name, at + 6), size = u16(name, at + 8), from = strings + u16(name, at + 10);
+      // family, style, full name, PostScript name, then the family and style where the first two are of one weight
+      if ((id != 1 && id != 2 && id != 4 && id != 6 && id != 16 && id != 17) || from + size > name.size()) continue;
+      std::string text;
+      if (platform == 1) text = name.substr(from, size);
+      else for (uint32_t k = 0; k + 1 < size; k += 2) {
+        const uint32_t c = u16(name, from + k);
+        if (c < 0x80) text += (char)c;
+        else if (c < 0x800) text += (char)(0xc0 | c >> 6), text += (char)(0x80 | (c & 63));
+        else text += (char)(0xe0 | c >> 12), text += (char)(0x80 | (c >> 6 & 63)), text += (char)(0x80 | (c & 63));
+      }
+      text = lower(text);
+      if (id == 2 || id == 17) f.italic = f.italic || text.find("italic") != std::string::npos || text.find("oblique") != std::string::npos;
+      else if (!text.empty() && std::find(names.begin(), names.end(), text) == names.end()) names.push_back(text);
+    }
+    for (const auto &key : names) {
+      out.names[key].push_back((int)out.faces.size());
+#ifdef __APPLE__
+      f.tall = f.tall || key == "times" || key == "helvetica" || key == "courier";
+#endif
+    }
+    out.faces.push_back(f);
+  }
+  SDL_CloseIO(io);
+}
+
+installed_fonts &installed() {
+  static installed_fonts fonts;
+  static bool read = false;
+  if (read) return fonts;
+  read = true;
+  std::vector<std::string> folders;
+#if defined(_WIN32)
+  folders = { "C:/Windows/Fonts" };
+#elif defined(__APPLE__)
+  folders = { "/Library/Fonts", "/System/Library/Fonts" };
+#else
+  folders = { "/usr/share/fonts", "/usr/local/share/fonts" };
+#endif
+  if (const char *base = porth_base_path()) folders.push_back(std::string(base) + "fonts");
+  for (const auto &folder : folders) {
+    int count = 0;
+    char **files = SDL_GlobDirectory(folder.c_str(), nullptr, 0, &count);
+    for (int i = 0; files && i < count; i++) {
+      const std::string file = files[i], type = lower(file.substr(std::min(file.size(), file.rfind('.') + 1)));
+      if (type == "ttf" || type == "otf" || type == "ttc" || type == "otc") index_fonts(fonts, folder + "/" + file);
+    }
+    SDL_free(files);
+  }
+  return fonts;
+}
+
+plutovg_font_face_t *load_installed(installed_face &f) {
+  if (f.tried) return f.face;
+  f.tried = true;
+#ifdef _WIN32
+  f.face = plutovg_font_face_load_from_file(f.file.c_str(), f.index);
+#else
+  // mapped for the program's life, not read: a collection may be a hundred MB, of which a few glyphs are drawn
+  const int fd = open(f.file.c_str(), O_RDONLY);
+  struct stat st;
+  void *at = fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0 ? mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+  if (fd >= 0) close(fd);
+  if (at != MAP_FAILED) f.face = plutovg_font_face_load_from_data(at, (unsigned)st.st_size, f.index, nullptr, nullptr);
+#endif
+  if (f.face && f.tall) tall_faces.insert(f.face);
+  return f.face;
+}
+
+// the installed face of a family nearest a weight and style, as CSS picks one: of a normal width first. Faces named
+// after the family and a weight are of it too, as "Segoe UI Semibold" is on Windows, elsewhere when they share its file
+plutovg_font_face_t *system_face(const std::string &name, int weight, bool italic) {
+  static std::unordered_map<std::string, std::vector<int>> families;
+  installed_fonts &fonts = installed();
+  const std::string key = lower(name);
+  auto known = families.find(key);
+  if (known == families.end()) {
+    std::vector<int> faces;
+    const auto own = fonts.names.find(key);
+    if (own != fonts.names.end()) {
+      faces = own->second;
+      static const char *const suffixes[] = { "black", "heavy", "extrabold", "extra bold", "semibold", "demibold", "demi bold", "medium", "semilight", "book",
+        "light", "extralight", "extra light", "ultralight", "ultra light", "thin" };
+      for (const char *suffix : suffixes) {
+        const auto more = fonts.names.find(key + " " + suffix);
+        if (more == fonts.names.end()) continue;
+        for (const int i : more->second) {
+#ifndef _WIN32
+          if (fonts.faces[i].file != fonts.faces[own->second[0]].file) continue;
+#endif
+          if (std::find(faces.begin(), faces.end(), i) == faces.end()) faces.push_back(i);
+        }
+      }
+    }
+    known = families.emplace(key, faces).first;
+  }
+  for (;;) {
+    installed_face *best = nullptr;
     int best_score = 0;
-    for (auto &f : font_sources) {
-      if (f.family != family || (f.tried && !f.face)) continue;
-      const int score = (f.italic != italic ? 10000 : 0) + weight_distance(weight, f.weight_low, f.weight_high);
+    for (const int i : known->second) {
+      installed_face &f = fonts.faces[i];
+      if (f.tried && !f.face) continue;
+      const int score = std::abs(f.width - 5) * 100000 + (f.italic != italic ? 10000 : 0) + weight_distance(weight, f.weight, f.weight);
       if (!best || score < best_score) best = &f, best_score = score;
     }
     if (!best) return nullptr;
-    if (auto *face = load_font_source(*best)) return face;
+    if (auto *face = load_installed(*best)) return face;
   }
+}
+
+// the face for a character (as page_font's) in a font-family list at a weight and style: the page's own (@font-face)
+// before an installed font of the name, and the generic families as Chrome has them on Windows and macOS
+plutovg_font_face_t *pick_face(const std::string &families, int weight, bool italic, uint32_t cp) {
+  const auto installed = [&](const std::string &name) {
+    auto *f = system_face(name, weight, italic);
+    return f && (cp == ' ' || has_glyph(f, cp)) ? f : nullptr;
+  };
+  auto try_list = [&](const char *const *names, size_t n) -> plutovg_font_face_t * {
+    for (size_t i = 0; i < n; i++) if (auto *f = installed(names[i])) return f;
+    return nullptr;
+  };
+  size_t start = 0;
+  while (start <= families.size()) {
+    size_t comma = families.find(',', start);
+    if (comma == std::string::npos) comma = families.size();
+    const std::string name = unquote(families.substr(start, comma - start)), key = lower(name);
+    plutovg_font_face_t *face = nullptr;
+    if (key == "serif") face = try_list(serif, std::size(serif));
+    else if (key == "monospace" || key == "ui-monospace") face = try_list(mono, std::size(mono));
+    else if (key == "sans-serif" || key == "ui-sans-serif") face = try_list(sans, std::size(sans));
+    else if (key == "system-ui" || key == "-apple-system" || key == "blinkmacsystemfont") face = try_list(system_ui, std::size(system_ui));
+    else if (key == "cursive") face = try_list(cursive, std::size(cursive));
+    else if (key == "fantasy") face = try_list(fantasy, std::size(fantasy));
+    else if (!name.empty()) {
+      face = page_font(key, weight, italic, cp);
+      if (!face) face = installed(name);
+    }
+    if (face) return face;
+    start = comma + 1;
+  }
+  if (auto *f = try_list(sans, std::size(sans))) return f;
+  return weight != 400 || italic ? pick_face(families, 400, false, cp) : nullptr;
+}
+
+std::map<std::tuple<std::string, int, bool>, std::unique_ptr<porth_font_list>> font_lists;
+// those fonts were made with before a face was added, which they keep
+std::vector<std::unique_ptr<porth_font_list>> former_font_lists;
+void forget_font_lists() {
+  porth_fonts_version++;
+  for (auto &entry : font_lists) former_font_lists.push_back(std::move(entry.second));
+  font_lists.clear();
+}
+
+porth_font_list *list_of(const std::string &families, int weight, bool italic) {
+  auto &list = font_lists[{ families, weight, italic }];
+  if (list) return list.get();
+  list = std::make_unique<porth_font_list>();
+  list->families = families;
+  list->weight = weight;
+  list->italic = italic;
+  list->first = pick_face(families, weight, italic, ' ');
+  // with fonts of the page's in it, a character may have another: one of a unicode-range, or none in an icon font
+  bool own = false;
+  const std::string names = lower(families);
+  for (const auto &f : font_sources) own = own || names.find(f.family) != std::string::npos;
+  for (uint32_t cp = '!'; own && list->ascii && cp <= '~'; cp++) list->ascii = pick_face(families, weight, italic, cp) == list->first;
+  return list.get();
+}
+
+// a character's face: the first in the list that has it, as a browser falls back, then the system's symbol and script
+// faces (the list's first when none has it)
+plutovg_font_face_t *face_for(porth_font_list &list, uint32_t cp) {
+  if (cp < 0x80 && list.ascii) return list.first;
+  const auto known = list.faces.find(cp);
+  if (known != list.faces.end()) return known->second;
+  static const char *const names[] = { "Segoe UI Symbol", "Segoe UI", "Segoe UI Emoji", "Arial", "Segoe UI Historic", "Microsoft YaHei", "Yu Gothic", "Malgun Gothic",
+    "Nirmala UI", "Ebrima", "Gadugi", "Leelawadee UI", "Microsoft Himalaya", "Mongolian Baiti", "Microsoft Yi Baiti", "Javanese Text", "Apple Symbols",
+    "Helvetica Neue", "Hiragino Sans", "PingFang SC", "DejaVu Sans", "Noto Sans Symbols", "Noto Sans Symbols2", "Noto Sans", "Noto Sans CJK SC" };
+  plutovg_font_face_t *out = pick_face(list.families, list.weight, list.italic, cp);
+  for (size_t i = 0; !out && i < std::size(names); i++) {
+    plutovg_font_face_t *f = system_face(names[i], 400, false);
+    if (f && has_glyph(f, cp)) out = f;
+  }
+  return list.faces[cp] = out ? out : list.first;
 }
 
 // CSS litehtml does not know, rewritten before it reads a page or a stylesheet (below)
@@ -1003,64 +1324,11 @@ class container : public litehtml::document_container {
 
   // --- fonts
 
-  // a system font's face nearest a weight: its regular or bold face, or one its name gives the weight of ("Segoe UI
-  // Black" is 900, "Segoe UI Semibold" 600: Windows names a family's other weights so), tried as CSS picks weights
-  static plutovg_font_face_t *system_face(plutovg_font_face_cache_t *cache, const std::string &name, int weight, bool italic) {
-    struct named { int weight; const char *suffix; };
-    static const named weights[] = { { 400, nullptr }, { 700, nullptr }, { 900, "Black" }, { 900, "Heavy" }, { 800, "ExtraBold" }, { 800, "Extra Bold" },
-      { 600, "Semibold" }, { 600, "SemiBold" }, { 600, "DemiBold" }, { 500, "Medium" }, { 350, "Semilight" }, { 300, "Light" }, { 200, "ExtraLight" },
-      { 200, "Extra Light" }, { 100, "Thin" } };
-    if (weight == 400 || weight == 700) return plutovg_font_face_cache_get(cache, name.c_str(), weight == 700, italic);
-    std::vector<named> order(std::begin(weights), std::end(weights));
-    std::stable_sort(order.begin(), order.end(), [&](const named &a, const named &b) {
-      return weight_distance(weight, a.weight, a.weight) < weight_distance(weight, b.weight, b.weight);
-    });
-    for (const auto &w : order) {
-      plutovg_font_face_t *face = w.suffix ? plutovg_font_face_cache_get(cache, (name + " " + w.suffix).c_str(), false, italic)
-                                           : plutovg_font_face_cache_get(cache, name.c_str(), w.weight == 700, italic);
-      if (face) return face;
-    }
-    return nullptr;
-  }
-
-  // the face for a font-family list at a weight and style: the page's own (@font-face) before an installed font of
-  // the name, and the generic families as a browser has them on Windows (system-ui is Segoe UI, cursive Comic Sans)
-  plutovg_font_face_t *pick_face(const std::string &families, int weight, bool italic) {
-    plutovg_font_face_cache_t *cache = porth_canvas_fonts();
-    auto try_list = [&](const char *const *names, size_t n) -> plutovg_font_face_t * {
-      for (size_t i = 0; i < n; i++) if (auto *f = system_face(cache, names[i], weight, italic)) return f;
-      return nullptr;
-    };
-    static const char *const system_ui[] = { "Segoe UI", "Helvetica Neue", "Roboto", "Ubuntu", "Cantarell", "Noto Sans", "Arial" };
-    static const char *const cursive[] = { "Comic Sans MS", "Comic Neue", "Chalkboard", "URW Chancery L" };
-    static const char *const fantasy[] = { "Impact", "Papyrus", "Luminari" };
-    size_t start = 0;
-    while (start <= families.size()) {
-      size_t comma = families.find(',', start);
-      if (comma == std::string::npos) comma = families.size();
-      const std::string name = unquote(families.substr(start, comma - start)), key = lower(name);
-      plutovg_font_face_t *face = nullptr;
-      if (key == "serif") face = try_list(serif, std::size(serif));
-      else if (key == "monospace" || key == "ui-monospace") face = try_list(mono, std::size(mono));
-      else if (key == "sans-serif" || key == "ui-sans-serif") face = try_list(porth_canvas_fallbacks, porth_canvas_fallback_count);
-      else if (key == "system-ui" || key == "-apple-system" || key == "blinkmacsystemfont") face = try_list(system_ui, std::size(system_ui));
-      else if (key == "cursive") face = try_list(cursive, std::size(cursive));
-      else if (key == "fantasy") face = try_list(fantasy, std::size(fantasy));
-      else if (!name.empty()) {
-        face = page_font(key, weight, italic);
-        if (!face) face = system_face(cache, name, weight, italic);
-      }
-      if (face) return face;
-      start = comma + 1;
-    }
-    if (auto *f = try_list(porth_canvas_fallbacks, porth_canvas_fallback_count)) return f;
-    return weight != 400 || italic ? pick_face(families, 400, false) : nullptr;
-  }
-
   litehtml::uint_ptr create_font(const litehtml::font_description &d, const litehtml::document *, litehtml::font_metrics *fm) override {
     auto *f = new html_font;
     f->size = d.size;
-    f->face = pick_face(d.family, d.weight, d.style == litehtml::font_style_italic);
+    f->list = list_of(d.family, d.weight, d.style == litehtml::font_style_italic);
+    f->face = f->list->first;
     f->decoration = d.decoration_line;
     f->decoration_color = d.decoration_color;
     float ascent = f->size * 0.8f, descent = -f->size * 0.2f, gap = 0;
@@ -1069,6 +1337,7 @@ class container : public litehtml::document_container {
     ascent = std::round(ascent);
     descent = std::round(descent);
     gap = std::round(gap);
+    if (tall_faces.count(f->face)) ascent += std::floor((ascent - descent) * 0.15f + 0.5f);
     f->ascent = ascent;
     f->descent = -descent;
     float x_height = f->size * 0.5f, zero = f->size * 0.5f;
@@ -1115,43 +1384,6 @@ class container : public litehtml::document_container {
     if (n == 2) return ((s[0] & 0x1f) << 6) | (s[1] & 0x3f);
     if (n == 3) return ((s[0] & 0x0f) << 12) | ((s[1] & 0x3f) << 6) | (s[2] & 0x3f);
     return ((s[0] & 0x07) << 18) | ((s[1] & 0x3f) << 12) | ((s[2] & 0x3f) << 6) | (s[3] & 0x3f);
-  }
-
-  // whether a face draws a character: its glyph is not the one it draws for none (.notdef)
-  static bool has_glyph(plutovg_font_face_t *face, uint32_t cp) {
-    static std::unordered_map<uint64_t, bool> known;
-    const uint64_t key = ((uint64_t)(uintptr_t)face << 21) ^ cp;
-    const auto found = known.find(key);
-    if (found != known.end()) return found->second;
-    float advance = 0, bearing = 0, none_advance = 0, none_bearing = 0;
-    plutovg_rect_t box{}, none{};
-    plutovg_font_face_get_glyph_metrics(face, 64, cp, &advance, &bearing, &box);
-    plutovg_font_face_get_glyph_metrics(face, 64, 0xffff, &none_advance, &none_bearing, &none);
-    const bool has = advance != none_advance || bearing != none_bearing || box.x != none.x || box.y != none.y || box.w != none.w || box.h != none.h;
-    if (known.size() > 65536) known.clear();
-    return known[key] = has;
-  }
-
-  // the face for a character the font's face has no glyph for, as a browser falls back: the system's symbol and script
-  // faces, then its sans-serif ones (the face itself when none has it)
-  static plutovg_font_face_t *fallback_face(plutovg_font_face_t *face, uint32_t cp) {
-    if (cp < 0x80 || has_glyph(face, cp)) return face;
-    static const char *const names[] = { "Segoe UI Symbol", "Segoe UI", "Segoe UI Emoji", "Arial", "Segoe UI Historic", "Microsoft YaHei", "Yu Gothic", "Malgun Gothic",
-      "Nirmala UI", "Ebrima", "Gadugi", "Leelawadee UI", "Microsoft Himalaya", "Mongolian Baiti", "Microsoft Yi Baiti", "Javanese Text", "Apple Symbols",
-      "Helvetica Neue", "Hiragino Sans", "PingFang SC", "DejaVu Sans", "Noto Sans Symbols", "Noto Sans Symbols2", "Noto Sans", "Noto Sans CJK SC" };
-    static std::unordered_map<uint32_t, plutovg_font_face_t *> chosen;
-    const auto found = chosen.find(cp);
-    if (found != chosen.end()) return found->second ? found->second : face;
-    plutovg_font_face_t *out = nullptr;
-    for (const char *name : names) {
-      plutovg_font_face_t *f = plutovg_font_face_cache_get(porth_canvas_fonts(), name, false, false);
-      if (f && has_glyph(f, cp)) {
-        out = f;
-        break;
-      }
-    }
-    chosen[cp] = out;
-    return out ? out : face;
   }
 
   static bool text_ascii(const char *text) {
@@ -1232,14 +1464,12 @@ class container : public litehtml::document_container {
   // what joins the emoji before it rather than standing alone: the variation selectors, the joiner, a skin tone
   static bool emoji_part(uint32_t cp) { return cp == 0xfe0f || cp == 0xfe0e || cp == 0x200d || (cp >= 0x1f3fb && cp <= 0x1f3ff); }
   // drawn as a picture: what the emoji font has, from the emoji blocks, or anywhere when no face has a glyph for it
-  static bool emoji_char(plutovg_font_face_t *face, uint32_t cp) {
+  static bool emoji_char(porth_font_list &list, uint32_t cp) {
     if (cp < 0x203c) return false;
     static std::unordered_map<uint32_t, bool> known;
     const auto found = known.find(cp);
-    if (found != known.end()) return found->second;
-    bool is = emojis().glyph(cp) != 0;
-    if (is && cp < 0x1f000) is = !has_glyph(fallback_face(face, cp), cp);
-    return known[cp] = is;
+    const bool is = found != known.end() ? found->second : known[cp] = emojis().glyph(cp) != 0;
+    return is && (cp >= 0x1f000 || !has_glyph(face_for(list, cp), cp));
   }
   // an emoji's picture at least px pixels tall (the largest there is otherwise), or null
   static plutovg_surface_t *emoji_picture(uint32_t cp, float px) {
@@ -1320,7 +1550,7 @@ class container : public litehtml::document_container {
   static void face_runs(const html_font *f, const char *text, Run run) {
     bool ascii = true;
     for (const char *p = text; *p && ascii; p++) ascii = (unsigned char)*p < 0x80;
-    if (ascii) {
+    if (ascii && f->list->ascii) {
       run((size_t)0, std::strlen(text), f->face);
       return;
     }
@@ -1329,7 +1559,7 @@ class container : public litehtml::document_container {
     for (size_t i = 0; text[i];) {
       const size_t next = next_char(text, i);
       const uint32_t cp = codepoint(text, i, next);
-      plutovg_font_face_t *want = face == emoji_face() && emoji_part(cp) ? face : emoji_char(f->face, cp) ? emoji_face() : fallback_face(f->face, cp);
+      plutovg_font_face_t *want = face == emoji_face() && emoji_part(cp) ? face : emoji_char(*f->list, cp) ? emoji_face() : face_for(*f->list, cp);
       if (face && want != face) {
         run(start, i, face);
         start = i;
@@ -1380,12 +1610,12 @@ class container : public litehtml::document_container {
     return at - x;
   }
 
-  // a text shadow's shape, named by what draws it: the string, the face (kept for the program's life) at its size and
+  // a text shadow's shape, named by what draws it: the string, the faces (kept for the program's life) at their size and
   // spacing. Where the text sits in its shadow's surface is fixed by the bounds draw_text gives, whatever its place
   static uint64_t text_name(const html_font *f, const char *text) {
     uint64_t hash = 0xcbf29ce484222325ull;
     const auto mix = [&](uint64_t v) { hash = (hash ^ v) * 0x100000001b3ull; hash ^= hash >> 29; };
-    mix((uint64_t)(uintptr_t)f->face);
+    mix((uint64_t)(uintptr_t)f->list);
     uint32_t sb, pb;
     std::memcpy(&sb, &f->size, 4);
     std::memcpy(&pb, &f->spacing, 4);
@@ -5469,6 +5699,11 @@ int porth_html_update(double width, double height, double scale, const int *canv
 int porth_html_tick(void) { return doc && tick_motions() ? 1 : 0; }
 
 void porth_html_data(int id, const char *url) { data_urls[id] = url; }
+
+struct porth_font_list *porth_font_list_of(const char *families, int weight, int italic) { return list_of(families, weight, italic != 0); }
+struct plutovg_font_face *porth_font_list_face(struct porth_font_list *list, uint32_t codepoint) { return codepoint == ' ' ? list->first : face_for(*list, codepoint); }
+int porth_font_list_ascii(const struct porth_font_list *list) { return list->ascii; }
+void porth_font_faces(const char *css) { register_font_faces(css); }
 
 int porth_html_decode_svg(const uint8_t *bytes, size_t size, int *w, int *h, unsigned char **rgba) {
   const std::string text((const char *)bytes, size);
