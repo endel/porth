@@ -274,6 +274,8 @@ const handlerCode = markup => {
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
 const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'ReadableStreamDefaultReader', 'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream', 'WebAssembly', 'navigator' ];
+// "fetch" in window: esbuild renames no names in quotes
+const askedFor = new RegExp(`"(${browserGlobals.join('|')})" in (globalThis|window|self)\\b`, 'g');
 
 const prepare = () => {
   const out = path.join(work, 'src');
@@ -592,7 +594,7 @@ const prepare = () => {
       } catch {
         die(`could not transform ${source}`);
       }
-      code = embedSources(code);
+      code = embedSources(code.replace(askedFor, '"__porth_$1" in $2'));
     }
     // every specifier becomes the path esbuild resolved it to. Matched by what it says, not how it is spelt:
     // esbuild writes backslashes and non-ASCII characters as escapes
