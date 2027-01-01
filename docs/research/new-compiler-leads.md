@@ -125,6 +125,15 @@ PORTH_PORFFOR=$PWD/../porffor-lead npm run bench -- micro physics js --only nati
 Leads 1 to 5 are about webgpu-cubes, the one page behind Chrome. There a cube costs the main thread about 70,000 instructions a frame: 54% of them in three.js's own functions, 10% finding
 properties, 9% calls of what was found, 8% the rest of the library, 7% Maps, 6% arrays and computed keys. Where the profile is as flat as this, no single function is worth a lead any more.
 
+### Before speed: lodash and MobX stop without `--no-names`
+
+- **Seen:** both stop at run time with "The name drop was given to a class or a function of the language by code the compiler could not follow" (MobX: `toggle`, and symbols). Built with
+  `--porffor=--no-names` they work, but that gives up the calls by name, which webgl-cubes needs: about twice the time there.
+- **Why:** they put methods on a prototype in a loop over names, and the compiler takes each of these names for one nobody knows.
+- **First step:** lodash goes over a list written in its source (`[ 'drop', 'take' ]`). The names in such a list are known, so the store can only be one of them: follow it into those, as
+  it is done for a name held in a variable. Then see what MobX still needs.
+- **Until then** the message could name the switch's price, and a package known to need it could be built with it by itself.
+
 ### 1. Where the code lies: a profile (webgpu-cubes, and everything big)
 
 - **Seen:** one cube runs through 147 KB of code, of which only 93 KB are instructions that run: the rest lies between them on the same cache lines. A simulated instruction cache
