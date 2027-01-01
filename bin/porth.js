@@ -54,7 +54,7 @@ const usage = () => {
   --release      optimize for speed (slower build)
   --debug        name the function in runtime error messages, keep symbols
   --symbols      keep symbols only: the code a profile samples is a plain build's (--debug changes it)
-  --porffor=<flag>  pass a flag to the porffor compiler (repeatable), like --porffor=--no-ic
+  --porffor=<flag>  pass a flag to the porffor compiler (repeatable), like --porffor=--no-names
   --no-gc        never collect garbage (memory only grows): to tell a collector fault from a program's
   --full-gc      only full collections, no minor ones
   --keep-pages   never return freed heap pages to the system
@@ -642,31 +642,29 @@ const emitUnits = script => {
   }
   fs.writeFileSync(stub, `${address}import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${compiledWasm}${webgpu}${webtransport}${xr}import ${JSON.stringify(script)};\n`);
 
-  // emitted aside: only what changed replaces the last build's units. The static data's layout is kept from build to
-  // build (--layout): data that did not change keeps its address, and units nobody edited keep their text, so zig
-  // compiles only what an edit touched
+  // emitted aside: only what changed replaces the last build's units, so zig compiles only what an edit touched
   const units = path.join(work, 'units'), fresh = path.join(work, 'units.new');
   fs.rmSync(fresh, { recursive: true, force: true });
   const porf = spawnSync(process.execPath, [
-    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', fresh + '/', '--quiet', `--layout=${path.join(work, 'layout.json')}`,
+    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', fresh + '/', '--quiet',
     ...(options.debug ? [ '-d' ] : []), ...(options.noGc ? [ '--no-gc' ] : []), ...options.porffor,
   ], { stdio: 'inherit', cwd: path.dirname(entry) });
   if (porf.status === 9) die(`node ${process.version} lacks --experimental-import-text, which porffor needs: use a newer node`);
   if (porf.status !== 0) die('porffor could not compile the program');
-  if (options.keepPages) {
-    // freed heap pages stay mapped: the collector never hands memory back to the system
-    const file = path.join(fresh, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
-    const discard = 'void porf_gc_madv_dontneed(u8* lo, u8* hi) {';
-    if (!source.includes(discard)) die('--keep-pages: the collector in this porffor is not the one this option knows');
-    fs.writeFileSync(file, source.replace(discard, discard + '\n  return;'));
-  }
-  if (options.fullGc) {
-    // every collection a full one: porffor's emitted runtime switches to minor collections past 8MB live
-    const file = path.join(fresh, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
-    const minor = 'const int full = porf_gc_last_live_bytes < 8388608ull || porf_gc_survival > 50;';
-    if (!source.includes(minor)) die('--full-gc: the collector in this porffor is not the one this option knows');
-    fs.writeFileSync(file, source.replace(minor, 'const int full = 1;'));
-  }
+  // these two change the text of porffor's collector: one written another way stops the build
+  const inCollector = (option, changes) => {
+    const file = path.join(fresh, 'porf_runtime_gc.c');
+    let source = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    for (const [ from, to ] of changes) {
+      if (!source.includes(from)) die(`${option}: the collector in this porffor is not the one this option knows`);
+      source = source.replace(from, to);
+    }
+    fs.writeFileSync(file, source);
+  };
+  // freed heap pages stay mapped: the collector never hands memory back to the system
+  if (options.keepPages) inCollector('--keep-pages', [ 'porf_gc_madv_dontneed(u8* lo, u8* hi) {', 'porf_gc_maybe_trim_memory(void) {' ].map(x => [ x, `${x}\n  return;` ]));
+  // every collection a full one: porffor's runtime chooses minor ones while little of what is new survives
+  if (options.fullGc) inCollector('--full-gc', [ [ 'int full = porf_gc_survival > 50;', 'int full = 1;' ] ]);
   // a unit that came out the same stays the file it was: zig compiles again whatever has a new timestamp,
   // the same bytes or not
   fs.mkdirSync(units, { recursive: true });

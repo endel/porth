@@ -18,7 +18,8 @@
 - Text with characters past ASCII (`·`, `é`) set from a script is no longer drawn as `�`, and `text-transform` leaves such characters whole.
 - `calc()`, `min()`, `max()` and `clamp()` work in `translate` and `transform` lengths: Tailwind's `-translate-y-1/2` no longer leaves its element unmoved.
 - Layout fixes: a column flex container taller than its `min-height`, a percentage width inside a padded column flex container, a grid row whose item has `min-height: 0`, a subgrid's rows, and gradient stops placed at `0` after the first.
-- JavaScript runs about twice as fast, measured over 133 small programs: language features, data structures, maths and physics.
+- JavaScript runs about six times as fast, measured over 154 small programs: the crashcat example spends 22 ms a frame in it instead of 129. Entering a `try` block and stepping a generator take longer than before.
+- A program that gives a class methods under names it makes up at run time, in a way the compiler can't follow, stops with a message naming the method. `--porffor=--no-names` builds it.
 - A loop over a `Set` or `Map` that deletes and adds entries as it goes no longer skips any.
 - Arrays follow the standard in rarer cases: frozen ones refuse stores, getters and setters on an index run, an own `Symbol.iterator` is used, and a method replaced in a subclass is called. `a[50000000] = 1` no longer takes memory for all that lies before it.
 - A `var` whose block never ran is `undefined` instead of 0.
