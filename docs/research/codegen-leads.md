@@ -1,5 +1,7 @@
 # Leads in porffor's code generation (2026-12-21)
 
+> About the compiler porth used until 30 December 2026. What comes next is in [new-compiler-leads.md](new-compiler-leads.md).
+
 From two suites of isolated kernels, `examples/bench/micro/kernels-math.js` and `kernels-data.js`: whole small algorithms
 with no page around them. Each returns a checksum, compared between the two sides. M1 Pro, porffor `da48fc88`
 (`porth-speed`), headless Chrome 158, the desktop in use: read differences under about 15% as noise.
