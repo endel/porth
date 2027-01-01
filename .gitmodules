@@ -1,4 +1,4 @@
 [submodule "vendor/porffor"]
 	path = vendor/porffor
-	url = git@github.com:endel/porffor.git
+	url = https://github.com/endel/porffor.git
 	branch = patches-32
