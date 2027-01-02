@@ -1,5 +1,7 @@
 # Where porffor's code is slower than a browser's
 
+> About the compiler porth used until 30 December 2026. Upstream has since written a new one; what is slow there, and what to do about it, is in [research/new-compiler-leads.md](research/new-compiler-leads.md).
+
 Measured on 2026-11-28 against Chrome on an M1 Pro, `--release` builds, porffor at `72f584c3` (fork `endel/porffor`, branch `porth`).
 porth's own layers (WebGL, WebGPU, the frame loop) are at or near parity; what is left is how fast the compiled JavaScript runs.
 A page that does little script per frame already wins (minecraft: 0.10 ms a frame against Chrome's 0.20). One that does a lot loses by the factors below (4000 three.js meshes: 29.5 ms against 4.0).

@@ -18,7 +18,15 @@
 - Text with characters past ASCII (`·`, `é`) set from a script is no longer drawn as `�`, and `text-transform` leaves such characters whole.
 - `calc()`, `min()`, `max()` and `clamp()` work in `translate` and `transform` lengths: Tailwind's `-translate-y-1/2` no longer leaves its element unmoved.
 - Layout fixes: a column flex container taller than its `min-height`, a percentage width inside a padded column flex container, a grid row whose item has `min-height: 0`, a subgrid's rows, and gradient stops placed at `0` after the first.
+- JavaScript runs about seven times as fast, measured over 152 small programs: the crashcat example spends 16 ms a frame in it instead of 129. Walking a generator with `for…of` takes longer than before.
+- A program that gives a class methods under names it makes up at run time, in a way the compiler can't follow, stops with a message naming the method. `--porffor=--no-names` builds it.
+- A loop over a `Set` or `Map` that deletes and adds entries as it goes no longer skips any.
+- Arrays follow the standard in rarer cases: frozen ones refuse stores, getters and setters on an index run, an own `Symbol.iterator` is used, and a method replaced in a subclass is called. `a[50000000] = 1` no longer takes memory for all that lies before it.
+- A `var` whose block never ran is `undefined` instead of 0.
+- An object keeps more than 65,535 properties: past that, properties were lost.
+- `WeakRef`, `WeakMap` and `WeakSet` let go of what nothing else holds, and `FinalizationRegistry` calls back.
 - `new Function` works at run time (interpreted).
+- A whole number taken through `>>> 0` and back, `(n >>> 0) | 0`, is signed again: for -8 it could give 4294967288.
 - iOS apps can reach servers on the local network: they were refused without a prompt.
 - `porth build --url <address>` sets the page's address at build time, for an app opened from its icon, where no `PORTH_URL` can be given.
 

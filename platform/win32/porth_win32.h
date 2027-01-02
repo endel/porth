@@ -177,12 +177,29 @@ struct winsize { unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel; };
 #define TIOCGWINSZ 0x5413
 int ioctl(int fd, unsigned long request, ...);
 
+// the runtime waits so for room in a pipe it writes to, and a write waits by itself here
+static inline int poll(struct pollfd *fds, unsigned long count, int timeout) { (void)fds; (void)count; (void)timeout; Sleep(1); return 1; }
+// a flush that fails has already dropped what it could not write
+#define __fpurge(file) ((void)(file))
+
 struct utsname { char sysname[65], nodename[65], release[65], version[65], machine[65]; };
 int uname(struct utsname *out);
 
 struct rusage { struct timeval ru_utime, ru_stime; long ru_maxrss, ru_minflt, ru_majflt, ru_inblock, ru_oublock, ru_nvcsw, ru_nivcsw; };
 #define RUSAGE_SELF 0
 int getrusage(int who, struct rusage *out);
+
+struct rlimit { unsigned long long rlim_cur, rlim_max; };
+#define RLIMIT_STACK 3
+#define RLIM_INFINITY (~0ull)
+// the stack only, as what is left of it: a thread's size counts from its top, which the caller doesn't know
+static inline int getrlimit(int what, struct rlimit *out) {
+  ULONG_PTR low, high;
+  if (what != RLIMIT_STACK) return -1;
+  GetCurrentThreadStackLimits(&low, &high);
+  out->rlim_cur = out->rlim_max = (uintptr_t)__builtin_frame_address(0) - low;
+  return 0;
+}
 
 #endif
 #endif

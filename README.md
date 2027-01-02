@@ -97,7 +97,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - `platform/include/stub/`: libuv and OpenSSL headers only. Porffor's node runtime includes them, a browser-style program never calls them, and the linker strips the code. On Windows, where the linker resolves symbols first, the CLI generates trap stubs for them.
 - `scripts/bench.js`, `examples/bench/`: the same pages and microbenchmarks run in a porth build and in a browser, side by side (`npm run bench -- pages`, `npm run bench -- micro js three physics webgl canvas2d webgpu`). Results stay in `dist/bench/results.json`.
 - `scripts/wpt.js`, `tests/`: [web-platform-tests](https://github.com/web-platform-tests/wpt)' WebSocket and WebTransport tests and porth's own protocol tests (`tests/net/`), compiled into one native program and run against wpt's server (`npm run test:wpt`, or `npm run test:wpt -- Close --verbose` for the tests whose path has `Close`). The tests are fetched into `~/.cache/porth/wpt` on first use, and the server needs a Python with TLS 1.3; for the WebTransport tests it installs aioquic into `~/.cache/porth/wpt-venv`. `tests/wpt/expectations.json` lists the files left out and every subtest that fails; `--update` rewrites it.
-- `vendor/porffor`: the compiler, pinned and unmodified.
+- `vendor/porffor`: the compiler, pinned: upstream's with a list of patches on top, one commit each, which moves along with upstream's releases.
 
 ## How a browser page becomes a native one
 
@@ -139,7 +139,7 @@ A program that names `navigator.gpu` gets [Dawn](https://dawn.googlesource.com/d
 - **A window draws with one API.** The first context opens it, for WebGL or for WebGPU; a context of the other kind is then `null`.
 - **Mapped ranges are copies.** `getMappedRange` returns an `ArrayBuffer` in porffor's heap, written back by `unmap`. `queue.writeBuffer` and `writeTexture` read the page's memory in place.
 - **Pipelines compile where they are created.** The `Async` variants resolve at once, having blocked.
-- **Nothing is freed by garbage collection.** Porffor has no finalizers, so `destroy()` is what releases buffers, textures and query sets; encoders, passes, command buffers and the window's texture are released as they are used up. Bind groups, samplers, layouts, pipelines and shader modules live as long as the process. A texture hands back the same view for the same description.
+- **Nothing is freed by garbage collection.** `destroy()` is what releases buffers, textures and query sets; encoders, passes, command buffers and the window's texture are released as they are used up. Bind groups, samplers, layouts, pipelines and shader modules live as long as the process. A texture hands back the same view for the same description.
 - **The display paces frames, capped or not.** Metal hands out the window's texture when the display frees one, so `getCurrentTexture()` can sleep up to a refresh interval even under `PORTH_MAX_FPS=0` or `PORTH_BENCH`. That wait is left out of the script time `PORTH_DEBUG` and `PORTH_BENCH` report, and is in their whole-frame time.
 - **Not there:** external textures (`importExternalTexture`, video), labels and debug groups, compilation messages (errors go to stderr), `copyExternalImageToTexture` from a WebGL or WebGPU canvas or into formats other than 8-bit rgba, bgra and `rgba16float`. The window is opaque whatever `alphaMode` asks for.
 
@@ -215,4 +215,4 @@ Where it differs from a browser in ways a page can trip on:
 
 ## Writing inline C in `runtime/`
 
-`Porffor.c` text refers to JS locals by name, and porffor renames some of them: block-scoped `let`/`const`, and names that clash with libc (`index`, `open`, `time`...). Keep C-visible locals at function level with plain names. `NUM(x)` reads a local whether porffor typed it as a number or a JS value. Set globals with direct `globalThis.x = ...` writes: porffor binds free reads of `x` to those.
+`Porffor.c` text takes JS values through `${…}`, and writes to a local the same way: `${out} = 1`. `NUM(${x})` reads one whether porffor typed it as a number or a JS value. Set globals with direct `globalThis.x = ...` writes: porffor binds free reads of `x` to those.

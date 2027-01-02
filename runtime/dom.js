@@ -1,4 +1,5 @@
 // the slice of the DOM that rendering code touches: elements, events with bubbling, document and window
+import { handlerOf } from './handlers.js';
 import { decodeImageBytes, encodePng, pngUrl, screenScale, setPointerLock, setFullscreen, safeArea, touchPrimary } from './native.js';
 import { readUrl, fileUrlPath } from './resources.js';
 import { touch, ATTRS, CONTENT, transitionWatch } from './dom-changes.js';
@@ -47,7 +48,7 @@ export class DOMEventTarget {
   _invoke(event, thisArg) {
     event.currentTarget = thisArg;
     // image.onload = ... style handlers
-    const handler = thisArg['on' + event.type];
+    const handler = handlerOf(thisArg, event.type);
     if (typeof handler === 'function') this._call(handler, thisArg, event);
     const list = this._listeners?.get(event.type);
     if (!list || list.length === 0 || event._stopped) return;
@@ -94,7 +95,7 @@ export class DOMEventTarget {
 
 const windowTarget = new DOMEventTarget();
 /** Whether an event of the type sent to the window would be heard: by a listener, or by an on<type> handler. */
-export const windowHears = type => typeof globalThis['on' + type] === 'function' || (windowTarget._listeners?.get(type)?.length ?? 0) > 0;
+export const windowHears = type => typeof handlerOf(globalThis, type) === 'function' || (windowTarget._listeners?.get(type)?.length ?? 0) > 0;
 
 // the element whose activation a click runs: its target's own, else (when it bubbles) its nearest ancestor's
 const activationTarget = (path, bubbles) => {
@@ -834,8 +835,8 @@ const dataName = key => {
 const dataKey = name => name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
 const datasetHandler = {
   get(target, key) {
-    if (typeof key !== 'string') return undefined;
-    return target.element._attributes.get(dataName(key));
+    const value = typeof key === 'string' ? target.element._attributes.get(dataName(key)) : undefined;
+    return typeof value === 'string' ? value : undefined; // never a function, or any method of anything could come from here
   },
   set(target, key, value) {
     if (typeof key === 'string') target.element.setAttribute(dataName(key), value);
@@ -1170,10 +1171,10 @@ export const windowFullscreen = on => {
 };
 
 // elements another module makes, by tag: audio by the audio module
-export const elementFactories = {};
+export const elementFactories = { __proto__: null };
 
 // canvas contexts are registered by type: webgl2 by the webgl module, 2d by canvas2d
-export const contextFactories = {};
+export const contextFactories = { __proto__: null };
 
 export class HTMLCanvasElement extends HTMLElement {
   constructor() {

@@ -1,5 +1,7 @@
 # Porffor issues found while bringing porth to Windows
 
+> Commit hashes and file names are those of the compiler porth used until 30 December 2026. Upstream has since written a new one, whose faults are listed in [research/new-compiler-leads.md](research/new-compiler-leads.md).
+
 Notes from compiling three.js examples natively on Windows 11 (x64, zig 0.17.1, node 26.12.1) in November 2026, and from items 7 on, a pixi.js v8 + `@pixi/3d` + Colyseus game (`~/Projects/birds`: 73 000 lines of TypeScript, 1391 C units) on 2026-12-01.
 Each entry says what went wrong, where it stands on the fork's `porth` branch, and what an upstream issue could ask for.
 Commit hashes are on `endel/porffor`, branch `porth`.

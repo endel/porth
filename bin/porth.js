@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import { buildSync, transformSync } from 'esbuild';
 import { fetchStylesheet } from './remote-sheets.js';
 import { classicScript } from './classic.js';
+import { embedSources } from './function-text.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cache = path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache'), 'porth');
@@ -53,7 +54,7 @@ const usage = () => {
   --release      optimize for speed (slower build)
   --debug        name the function in runtime error messages, keep symbols
   --symbols      keep symbols only: the code a profile samples is a plain build's (--debug changes it)
-  --porffor=<flag>  pass a flag to the porffor compiler (repeatable), like --porffor=--no-ic
+  --porffor=<flag>  pass a flag to the porffor compiler (repeatable), like --porffor=--no-names
   --no-gc        never collect garbage (memory only grows): to tell a collector fault from a program's
   --full-gc      only full collections, no minor ones
   --keep-pages   never return freed heap pages to the system
@@ -274,6 +275,8 @@ const handlerCode = markup => {
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
 const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'ReadableStreamDefaultReader', 'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream', 'WebAssembly', 'navigator' ];
+// "fetch" in window: esbuild renames no names in quotes
+const askedFor = new RegExp(`"(${browserGlobals.join('|')})" in (globalThis|window|self)\\b`, 'g');
 
 const prepare = () => {
   const out = path.join(work, 'src');
@@ -415,42 +418,6 @@ const prepare = () => {
   // such URL, so each script is resolved here and its own imports joined to the graph, until no new one turns up.
   // runtime/web.js runs each on the main thread
   const workerUrl = /new\s+Worker\s*\(\s*new\s+URL\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n])*)\1\s*,\s*import\.meta\.url\s*\)/g;
-  // `F.toString()` gives F's source, where F is a function or class the module defines: a library that builds a
-  // worker from a function's text (three's DRACOLoader and KTX2Loader) needs it, and porffor keeps no source
-  const embedSources = code => {
-    if (!/\.toString\(\s*\)/.test(code)) return code;
-    const require = createRequire(createRequire(import.meta.url).resolve('sval'));
-    let tree;
-    try {
-      tree = require('acorn').parse(code, { ecmaVersion: 'latest', sourceType: 'module' });
-    } catch {
-      return code;
-    }
-    const nameOf = node => node.type === 'Identifier' ? node.name
-      : node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier' && nameOf(node.object) ? `${nameOf(node.object)}.${node.property.name}` : null;
-    const isCode = node => node && /^(Function|ArrowFunction|Class)(Expression|Declaration)$/.test(node.type);
-    const defs = new Map(), calls = [];
-    const walk = node => {
-      if (!node || typeof node.type !== 'string') return;
-      if ((node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') && node.id) defs.set(node.id.name, node);
-      else if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && isCode(node.init)) defs.set(node.id.name, node.init);
-      else if (node.type === 'AssignmentExpression' && isCode(node.right) && nameOf(node.left)) defs.set(nameOf(node.left), node.right);
-      else if (node.type === 'CallExpression' && node.arguments.length === 0 && node.callee.type === 'MemberExpression' && !node.callee.computed
-        && node.callee.property.name === 'toString' && nameOf(node.callee.object)) calls.push(node);
-      for (const key in node) {
-        const value = node[key];
-        if (Array.isArray(value)) for (const x of value) walk(x);
-          else if (value && typeof value === 'object' && key !== 'loc') walk(value);
-      }
-    };
-    walk(tree);
-    let out = code;
-    for (const call of calls.filter(x => defs.has(nameOf(x.callee.object))).sort((a, b) => b.start - a.start)) {
-      const def = defs.get(nameOf(call.callee.object));
-      out = out.slice(0, call.start) + JSON.stringify(code.slice(def.start, def.end)) + out.slice(call.end);
-    }
-    return out;
-  };
   const metaUrl = /new\s+URL\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n$])*)\1\s*,\s*import\.meta\.url\s*\)/g;
   const workerScript = (from, text) => {
     const script = path.resolve(path.dirname(from), unescape(text));
@@ -592,7 +559,7 @@ const prepare = () => {
       } catch {
         die(`could not transform ${source}`);
       }
-      code = embedSources(code);
+      code = embedSources(code.replace(askedFor, '"__porth_$1" in $2'));
     }
     // every specifier becomes the path esbuild resolved it to. Matched by what it says, not how it is spelt:
     // esbuild writes backslashes and non-ASCII characters as escapes
@@ -675,31 +642,29 @@ const emitUnits = script => {
   }
   fs.writeFileSync(stub, `${address}import ${JSON.stringify(path.join(root, 'runtime/index.js'))};\n${wasm}${compiledWasm}${webgpu}${webtransport}${xr}import ${JSON.stringify(script)};\n`);
 
-  // emitted aside: only what changed replaces the last build's units. The static data's layout is kept from build to
-  // build (--layout): data that did not change keeps its address, and units nobody edited keep their text, so zig
-  // compiles only what an edit touched
+  // emitted aside: only what changed replaces the last build's units, so zig compiles only what an edit touched
   const units = path.join(work, 'units'), fresh = path.join(work, 'units.new');
   fs.rmSync(fresh, { recursive: true, force: true });
   const porf = spawnSync(process.execPath, [
-    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', fresh + '/', '--quiet', `--layout=${path.join(work, 'layout.json')}`,
+    '--experimental-import-text', '--disable-warning=ExperimentalWarning', porffor, 'c', stub, '-o', fresh + '/', '--quiet',
     ...(options.debug ? [ '-d' ] : []), ...(options.noGc ? [ '--no-gc' ] : []), ...options.porffor,
   ], { stdio: 'inherit', cwd: path.dirname(entry) });
   if (porf.status === 9) die(`node ${process.version} lacks --experimental-import-text, which porffor needs: use a newer node`);
   if (porf.status !== 0) die('porffor could not compile the program');
-  if (options.keepPages) {
-    // freed heap pages stay mapped: the collector never hands memory back to the system
-    const file = path.join(fresh, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
-    const discard = 'void porf_gc_madv_dontneed(u8* lo, u8* hi) {';
-    if (!source.includes(discard)) die('--keep-pages: the collector in this porffor is not the one this option knows');
-    fs.writeFileSync(file, source.replace(discard, discard + '\n  return;'));
-  }
-  if (options.fullGc) {
-    // every collection a full one: porffor's emitted runtime switches to minor collections past 8MB live
-    const file = path.join(fresh, 'porf_runtime.c'), source = fs.readFileSync(file, 'utf8');
-    const minor = 'const int full = porf_gc_last_live_bytes < 8388608ull || porf_gc_survival > 50;';
-    if (!source.includes(minor)) die('--full-gc: the collector in this porffor is not the one this option knows');
-    fs.writeFileSync(file, source.replace(minor, 'const int full = 1;'));
-  }
+  // these two change the text of porffor's collector: one written another way stops the build
+  const inCollector = (option, changes) => {
+    const file = path.join(fresh, 'porf_runtime_gc.c');
+    let source = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    for (const [ from, to ] of changes) {
+      if (!source.includes(from)) die(`${option}: the collector in this porffor is not the one this option knows`);
+      source = source.replace(from, to);
+    }
+    fs.writeFileSync(file, source);
+  };
+  // freed heap pages stay mapped: the collector never hands memory back to the system
+  if (options.keepPages) inCollector('--keep-pages', [ 'porf_gc_madv_dontneed(u8* lo, u8* hi) {', 'porf_gc_maybe_trim_memory(void) {' ].map(x => [ x, `${x}\n  return;` ]));
+  // every collection a full one: porffor's runtime chooses minor ones while little of what is new survives
+  if (options.fullGc) inCollector('--full-gc', [ [ 'int full = porf_gc_survival > 50;', 'int full = 1;' ] ]);
   // a unit that came out the same stays the file it was: zig compiles again whatever has a new timestamp,
   // the same bytes or not
   fs.mkdirSync(units, { recursive: true });
