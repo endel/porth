@@ -2,7 +2,7 @@
 // bin/porth.js renames the page's free uses of the fetch and crypto globals to the __porth_ names set here,
 // which keeps porffor's node versions (and the network stack behind them) out of the program
 import { DOMParser } from './xml.js';
-import { decodeImageBytes, randomFill, touchPoints, workerCores } from './native.js';
+import { decodeImageBytes, fontFaces, randomFill, touchPoints, workerCores } from './native.js';
 import { createObjectURL, revokeObjectURL, readUrl, isRemote } from './resources.js';
 import { ReadableStream as ByteStream, collectBytes } from './streams.js';
 
@@ -335,28 +335,66 @@ globalThis.ResizeObserver = class ResizeObserver {
 globalThis.MutationObserver = class MutationObserver extends Observer {};
 globalThis.IntersectionObserver = class IntersectionObserver extends Observer {};
 
-// --- fonts: text is drawn with the built-in face, so every font is as loaded as it gets
+// --- fonts: a face given to document.fonts is a @font-face rule more (porth_html.cpp reads its file when text first
+// asks for it), so every one is as loaded as it gets
 
+const fontSource = source => {
+  if (typeof source === 'string') return source;
+  const bytes = new Uint8Array(source.buffer ?? source, source.byteOffset ?? 0, source.byteLength);
+  let text = '';
+  for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+  return `url("data:font/ttf;base64,${btoa(text)}")`;
+};
 class FontFace {
-  constructor(family, source, descriptors) {
-    this.family = family;
+  constructor(family, source, descriptors = {}) {
+    this.family = String(family);
+    this.style = descriptors.style ?? 'normal';
+    this.weight = String(descriptors.weight ?? 'normal');
+    this.stretch = descriptors.stretch ?? 'normal';
+    this.unicodeRange = descriptors.unicodeRange ?? 'U+0-10FFFF';
+    this.featureSettings = descriptors.featureSettings ?? 'normal';
+    this.display = descriptors.display ?? 'auto';
     this.status = 'loaded';
     this.loaded = Promise.resolve(this);
+    this._source = fontSource(source);
   }
-  load() { return Promise.resolve(this); }
+  load() { return this.loaded; }
 }
 globalThis.FontFace = FontFace;
-document.fonts = {
-  ready: Promise.resolve(),
-  status: 'loaded',
-  add() {},
-  delete() { return true; },
-  check: () => true,
-  load: () => Promise.resolve([]),
-  forEach() {},
-  addEventListener() {},
-  removeEventListener() {},
-};
+
+class FontFaceSet extends DOMEventTarget {
+  constructor() {
+    super();
+    this.status = 'loaded';
+    this.ready = Promise.resolve(this);
+    this._faces = new Set();
+  }
+  get size() { return this._faces.size; }
+  add(face) {
+    if (this._faces.has(face)) return this;
+    this._faces.add(face);
+    const family = face.family.replace(/^\s*["']|["']\s*$/g, ''), [ low, high ] = face.weight.trim().split(/\s+/).map(Number);
+    // a variable font: a file for each weight (load_font_source)
+    const weights = high > low ? [ low ] : [ face.weight ];
+    for (let w = (Math.floor(low / 100) + 1) * 100; w <= high; w += 100) weights.push(w);
+    for (const weight of weights) {
+      fontFaces(`@font-face { font-family: "${family}"; font-style: ${face.style}; font-weight: ${weight}; unicode-range: ${face.unicodeRange}; src: ${face._source} }`);
+    }
+    return this;
+  }
+  delete(face) { return this._faces.delete(face); }
+  clear() { this._faces.clear(); }
+  has(face) { return this._faces.has(face); }
+  forEach(fn, self) { this._faces.forEach(face => fn.call(self, face, face, this)); }
+  values() { return this._faces.values(); }
+  keys() { return this._faces.values(); }
+  entries() { return this._faces.entries(); }
+  [Symbol.iterator]() { return this._faces.values(); }
+  check() { return true; }
+  load() { return Promise.resolve([ ...this._faces ]); }
+}
+globalThis.FontFaceSet = FontFaceSet;
+document.fonts = new FontFaceSet();
 
 // --- workers: there is no second thread to start, and no compiler to run a blob of script on one. A worker named
 // the way bundlers find one, new Worker(new URL('./x.js', import.meta.url)), is compiled into the program by

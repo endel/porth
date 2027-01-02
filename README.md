@@ -114,7 +114,7 @@ For finding faults: `--debug` names the function in runtime errors and keeps sym
 - **Gamepads** are SDL's, in the standard mapping, with rumble through `vibrationActuator`. They report while the window has focus.
 - **An unhandled promise rejection ends the program**, where a browser only logs it.
 - **Sound needs no gesture.** An `AudioContext` starts running. Ogg Vorbis, MP3 and WAV decode; `canPlayType` says no to AAC, so a page that ships both picks the one that plays.
-- **Fonts** come from the system, plus any `.ttf`/`.otf` in a `fonts/` folder beside the executable, matched by family name. A family that isn't found falls back to a system sans.
+- **Fonts** are the page's own (`@font-face` rules and `FontFace` objects), then the system's and any `.ttf`/`.otf` in a `fonts/` folder beside the executable, matched by family name, for the page's text and a 2d canvas's. The build unpacks WOFF and WOFF2 files, and makes a variable font one file for each weight. A family that isn't found falls back to a system sans, and a character a font lacks comes from the next in the list that has it.
 
 ## The page's elements
 

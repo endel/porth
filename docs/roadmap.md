@@ -462,7 +462,7 @@ Gain, both panners, biquad filter, delay, wave shaper, analyser, the sources and
 - **Compressed textures.** No `WEBGL_compressed_texture_*` extension is offered, so KTX2/Basis assets have to transcode to plain RGBA, which costs memory.
 - **three.js's Basis and Draco decoders.** `KTX2Loader` and `DRACOLoader` fetch their decoder's script as text from `three/examples/jsm/libs`, paste it after a function's own source (`fn.toString()`) and start the result as a `Worker` from a blob URL. The fetch that fails in the example pages is only the first of three things missing: there is no `Worker`, and no code is compiled at run time. They need a prelude each (`runtime/preludes/`, as pixi has) that runs the decoder's WebAssembly on the main thread.
 - **Images.** PNG, JPEG, GIF and BMP only: no WebP, AVIF or SVG.
-- **Fonts.** A family named in CSS or loaded with `FontFace` is not fetched: only system fonts and files in `fonts/`.
+- **Fonts.** Letters are not kerned, so a line of text can be a percent wider than a browser's; a family without a bold or an italic face has none made for it; of a variable font only the weight is used. A WOFF2 file fetched by a script and given to `FontFace` as bytes is not read (one named by its URL is).
 - **Video.** No `<video>`: no cutscenes, no video textures, no `importExternalTexture`.
 - **2d canvas.** Shadows, `Path2D`, conic gradients, `letterSpacing`, per-corner `roundRect` radii.
 

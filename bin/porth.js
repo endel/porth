@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { buildSync, transformSync } from 'esbuild';
 import { fetchStylesheet } from './remote-sheets.js';
+import { atWeight, readableFonts, unpackFont, weightsOf } from './web-font.js';
 import { classicScript } from './classic.js';
 import { embedSources } from './function-text.js';
 
@@ -211,21 +212,21 @@ const step = (label, fn) => {
 
 const assetExtensions = [ 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'glb', 'gltf', 'bin', 'ktx2', 'mp3', 'ogg', 'wav', 'woff', 'woff2', 'ttf', 'wasm' ];
 const scriptLoaders = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.json': 'json' };
-const importedAssets = path.join(work, 'assets');
+const importedAssets = path.join(work, 'assets'), looseFonts = path.join(work, 'fonts');
 // esbuild names the graph's files relative to this: '/', or the entry's drive on Windows
 const fsRoot = path.parse(entry).root;
 
 // a graph file's path on disk
 const onDisk = file => path.resolve(fsRoot, file.replace(/[?#].*$/, ''));
 
-// a file served from the page's root, as a bundler's asset url: copied in, named after it and a hash of its bytes
-const emitAsset = file => {
-  const bytes = fs.readFileSync(file), ext = path.extname(file);
-  const name = `${path.basename(file, ext)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${ext}`;
+// a file served from the page's root, as a bundler's asset url: written there under its name and a hash of its bytes
+const emitBytes = (file, bytes) => {
+  const ext = path.extname(file), name = `${path.basename(file, ext)}-${crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8)}${ext}`;
   fs.mkdirSync(importedAssets, { recursive: true });
   fs.writeFileSync(path.join(importedAssets, name), bytes);
   return `/assets/${name}`;
 };
+const emitAsset = file => emitBytes(file, fs.readFileSync(file));
 
 // a stylesheet's url()s of files beside it, served from the page's root like imported assets
 const rootUrls = (css, from) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (whole, quote, ref) => {
@@ -233,6 +234,48 @@ const rootUrls = (css, from) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, 
   const asset = path.resolve(path.dirname(from), ref.replace(/[?#].*$/, ''));
   return fs.existsSync(asset) ? `url("${emitAsset(asset)}")` : whole;
 });
+
+// what a stylesheet's url() of a font names: a file beside it, one served from the page's root, or its own bytes
+const fontBytes = (ref, from) => {
+  const data = /^data:[^,]*?(;base64)?,/i.exec(ref);
+  if (data) return Buffer.from(data[1] ? ref.slice(data[0].length) : decodeURIComponent(ref.slice(data[0].length)), data[1] ? 'base64' : 'latin1');
+  if (/^([a-z]+:|#|\/\/)/i.test(ref)) return null;
+  const file = decodeURIComponent(ref.replace(/[?#].*$/, '')), beside = path.dirname(pageFile);
+  const places = file[0] === '/' ? [ options.assets, beside, path.join(beside, 'public') ].filter(Boolean).map(x => path.join(x, file)) : [ path.resolve(path.dirname(from), file) ];
+  const found = places.find(x => fs.existsSync(x) && fs.statSync(x).isFile());
+  if (found) sheetFonts.add(path.resolve(found));
+  return found ? fs.readFileSync(found) : null;
+};
+const sheetFonts = new Set();
+// the fonts none of the build's stylesheets named, for a script that does (new FontFace('x', 'url(/fonts/x.woff2)')) or
+// a stylesheet loaded later: porth reads beside a WOFF or WOFF2 file x.woff2.ttf, made here, and beside a variable
+// font one for each weight, x.woff2.500.ttf
+const unpackLooseFonts = () => {
+  const made = (file, to) => {
+    if (!/\.(woff2?|ttf|otf)$/i.test(file) || sheetFonts.has(file)) return;
+    try {
+      const bytes = fs.readFileSync(file), unpacked = unpackFont(bytes), font = unpacked ?? bytes, covered = weightsOf(font);
+      if (!unpacked && !covered) return;
+      const beside = path.join(looseFonts, to);
+      fs.mkdirSync(path.dirname(beside), { recursive: true });
+      if (unpacked) fs.writeFileSync(`${beside}.ttf`, font);
+      for (let w = covered ? Math.ceil(covered[0] / 100) * 100 : Infinity; w <= covered?.[1]; w += 100) fs.writeFileSync(`${beside}.${w}.ttf`, atWeight(font, w));
+    } catch (err) {
+      console.warn(`porth: ${file} not read: ${err.message}`);
+    }
+  };
+  const walk = (dir, to) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), `${to}${entry.name}/`);
+        else made(path.join(dir, entry.name), to + entry.name);
+    }
+  };
+  if (options.assets) walk(path.resolve(options.assets), '');
+  if (fs.existsSync(importedAssets)) walk(importedAssets, 'assets/');
+};
+// a stylesheet as the build has it: its fonts in files porth reads, those beside it served from the page's root
+const builtSheet = (css, from) => rootUrls(readableFonts(css, ref => fontBytes(ref, from), emitBytes), from);
 
 // a stylesheet as the project's Tailwind compiles it (bin/tailwind.js), or as it is where the project has none:
 // utilities are made for the class names found under the package the sheet is in, as a bundler's plugin does
@@ -282,6 +325,7 @@ const prepare = () => {
   const out = path.join(work, 'src');
   fs.rmSync(out, { recursive: true, force: true });
   fs.rmSync(importedAssets, { recursive: true, force: true });
+  fs.rmSync(looseFonts, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
 
   // vite's env: VITE_* from the environment, production mode
@@ -301,7 +345,7 @@ const prepare = () => {
     // what the markup gave the page, then its scripts in order: an inline one is a module beside the build
     const prelude = path.join(work, 'page.js');
     let code = page.title !== null ? `document.title = ${JSON.stringify(page.title)};\n` : '';
-    for (const sheet of page.sheets) code += styleCode(rootUrls(sheet.file ? sheetText(sheet.file) : sheet.css, sheet.from), sheet.file ? `/${path.relative(path.dirname(page.file), sheet.file).replaceAll('\\', '/')}` : null);
+    for (const sheet of page.sheets) code += styleCode(builtSheet(sheet.file ? sheetText(sheet.file) : sheet.css, sheet.from), sheet.file ? `/${path.relative(path.dirname(page.file), sheet.file).replaceAll('\\', '/')}` : null);
     for (const [ key, value ] of Object.entries(page.bodyAttributes)) code += `document.body.setAttribute(${JSON.stringify(key)}, ${JSON.stringify(value)});\n`;
     if (page.body.trim() !== '') code += `document.body.innerHTML = ${JSON.stringify(page.body)};\n`;
     code += handlerCode(page.body);
@@ -547,7 +591,7 @@ const prepare = () => {
       code = `export default ${JSON.stringify(emitAsset(source))};\n`;
     } else if (extension === '.css') {
       if (file.includes('?raw')) code = `export default ${JSON.stringify(fs.readFileSync(source, 'utf8'))};\n`;
-      else code = styleCode(rootUrls(sheetText(source), source));
+      else code = styleCode(builtSheet(sheetText(source), source));
     } else {
       const loader = scriptLoaders[extension] ?? 'js';
       if (keepsTypes(file)) code = texts.get(source) ?? fs.readFileSync(source, 'utf8');
@@ -604,6 +648,7 @@ const prepare = () => {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.writeFileSync(to, code);
   }
+  unpackLooseFonts();
   // (the list grows while it is gone through: a module of types alone imports others)
   for (const file in graph) {
     if (twinned(file) && !listed.has(file)) {
@@ -1482,6 +1527,7 @@ const bundleIos = lib => {
     <key>NSLocalNetworkUsageDescription</key><string>Connects to servers on your local network.</string>
     <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortrait</string></array>`));
   if (options.assets) fs.cpSync(options.assets, app, { recursive: true });
+  if (fs.existsSync(looseFonts)) fs.cpSync(looseFonts, app, { recursive: true });
   if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(app, 'assets'), { recursive: true });
   const entitlements = options.sign === '-' ? [] : provision(app, id);
   const sign = spawnSync('codesign', [ '--force', '--sign', options.sign, path.join(app, 'Frameworks/SDL3.framework') ], { stdio: 'inherit' });
@@ -1520,6 +1566,7 @@ if (app) {
   for (const dir of [ 'MacOS', 'Frameworks', 'Resources' ]) fs.mkdirSync(inApp(dir), { recursive: true });
 }
 if (options.assets) fs.cpSync(options.assets, inApp('Resources'), { recursive: true });
+if (fs.existsSync(looseFonts)) fs.cpSync(looseFonts, inApp('Resources'), { recursive: true });
 // files the script imported: it refers to them as /assets/<name>
 if (fs.existsSync(importedAssets)) fs.cpSync(importedAssets, path.join(inApp('Resources'), 'assets'), { recursive: true });
 for (const file of fs.readdirSync(bin)) {

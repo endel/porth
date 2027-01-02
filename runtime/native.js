@@ -244,6 +244,11 @@ export const htmlRender = (html, width, height, scale) => {
   return out === 1;
 };
 
+/** Registers the @font-face rules in CSS text, each once, for the page's text and the canvases'. */
+export const fontFaces = css => {
+  Porffor.c`{ char *s = pw_cstr(${css}); porth_font_faces(s); free(s); }`;
+};
+
 /** Makes the content of the element numbered id (data-porth) again from its markup: whether it could (the page is
  * written whole when not). Laid out at the next htmlUpdate. */
 export const htmlPatch = (id, inner) => {
