@@ -480,6 +480,45 @@ export const tcpClose = handle => {
   Porffor.c`porth_tcp_close((int)NUM(${handle}));`;
 };
 
+// --- gzip, zlib and raw deflate: see platform/porth_flate.zig
+
+// format: 0 raw deflate, 1 zlib, 2 gzip
+export const flateOpen = (format, inflating) => {
+  const flag = inflating ? 1 : 0;
+  let out = -1;
+  Porffor.c`${out} = porth_flate_open((int)NUM(${format}), (int)NUM(${flag}));`;
+  return out;
+};
+
+// bytes used from view[offset..], -1 when they aren't valid
+export const flateWrite = (handle, view, offset) => {
+  const size = view.byteLength - offset;
+  let out = 0;
+  Porffor.c`${out} = (f64)porth_flate_write((int)NUM(${handle}), (const uint8_t *)PW_VIEW(${view}) + (size_t)NUM(${offset}), (size_t)NUM(${size}));`;
+  return out;
+};
+
+// false when the compressed data isn't whole
+export const flateFinish = handle => {
+  let out = 0;
+  Porffor.c`${out} = porth_flate_finish((int)NUM(${handle}));`;
+  return out === 0;
+};
+
+// what waits, null when nothing does
+export const flateTake = handle => {
+  let size = 0;
+  Porffor.c`${size} = (f64)porth_flate_waiting((int)NUM(${handle}));`;
+  if (size === 0) return null;
+  const bytes = new Uint8Array(size);
+  Porffor.c`porth_flate_take((int)NUM(${handle}), (uint8_t *)PW_VIEW(${bytes}));`;
+  return bytes;
+};
+
+export const flateClose = handle => {
+  Porffor.c`porth_flate_close((int)NUM(${handle}));`;
+};
+
 // --- webtransport: see platform/porth_wt.zig
 
 // headers: name, NUL, value, NUL... as bytes; hashes: 32-byte certificate fingerprints, end to end;

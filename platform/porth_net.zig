@@ -10,6 +10,7 @@ const posix = std.posix;
 
 comptime {
     _ = @import("porth_wt.zig"); // its exports ride in this object
+    _ = @import("porth_flate.zig");
 }
 
 const gpa = std.heap.c_allocator;

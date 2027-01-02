@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // node scripts/wpt.js [filter...] [--update] [--no-build] [--verbose]
-// Runs web-platform-tests' network tests, and porth's own in tests/net (listed as porth/...), as one native porth
-// program against wpt's server and tests/net/server.js. Every subtest is compared with tests/wpt/expectations.json.
-// A filter is a part of a test's path.
+// Runs web-platform-tests' network and compression tests, and porth's own in tests/net (listed as porth/...), as one
+// native porth program against wpt's server and tests/net/server.js. Every subtest is compared with
+// tests/wpt/expectations.json. A filter is a part of a test's path.
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
@@ -19,7 +19,7 @@ const harness = path.join(root, 'tests/wpt/testharness.js'), expectationsFile = 
 
 const host = 'localhost';
 const ports = { http: [ 8000, 8001 ], https: [ 8443, 8444 ], ws: [ 8666 ], wss: [ 8667 ], 'webtransport-h3': [ 8668 ], h2: [], 'websocket-h3': [] };
-const suites = [ 'websockets', 'webtransport' ];
+const suites = [ 'compression', 'websockets', 'webtransport' ];
 
 const args = process.argv.slice(2);
 const flag = name => args.includes(name);
@@ -38,8 +38,8 @@ const checkout = () => {
     console.error('wpt: fetching web-platform-tests');
     fs.mkdirSync(cache, { recursive: true });
     if (spawnSync('git', [ 'clone', '--depth', '1', '--filter=blob:none', '--sparse', 'https://github.com/web-platform-tests/wpt.git', wpt ], { stdio: 'inherit' }).status !== 0) die('could not clone web-platform-tests');
-    git('sparse-checkout', 'set', '--cone', 'tools', 'resources', 'common', 'docs/_static', ...suites);
   }
+  if (!suites.every(x => fs.existsSync(path.join(wpt, x)))) git('sparse-checkout', 'set', '--cone', 'tools', 'resources', 'common', 'docs/_static', ...suites);
   if (git('rev-parse', 'HEAD').stdout.trim() === wptCommit) return;
   if (git('fetch', '--depth', '1', 'origin', wptCommit).status !== 0 || git('checkout', '--quiet', wptCommit).status !== 0) die(`could not check out ${wptCommit}`);
 };

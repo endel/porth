@@ -274,7 +274,7 @@ const handlerCode = markup => {
 };
 
 // names porffor would bind to its node runtime, which runtime/web.js provides the browser's version of
-const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'ReadableStreamDefaultReader', 'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream', 'WebAssembly', 'navigator' ];
+const browserGlobals = [ 'fetch', 'Headers', 'Request', 'Response', 'FormData', 'crypto', 'MessageChannel', 'Function', 'ReadableStream', 'ReadableStreamDefaultReader', 'WritableStream', 'WritableStreamDefaultWriter', 'TransformStream', 'CompressionStream', 'DecompressionStream', 'WebAssembly', 'navigator' ];
 // "fetch" in window: esbuild renames no names in quotes
 const askedFor = new RegExp(`"(${browserGlobals.join('|')})" in (globalThis|window|self)\\b`, 'g');
 

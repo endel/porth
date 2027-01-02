@@ -27,6 +27,7 @@
 - `WeakRef`, `WeakMap` and `WeakSet` let go of what nothing else holds, and `FinalizationRegistry` calls back.
 - `new Function` works at run time (interpreted).
 - A whole number taken through `>>> 0` and back, `(n >>> 0) | 0`, is signed again: for -8 it could give 4294967288.
+- `CompressionStream` and `DecompressionStream` work with `gzip`, `deflate` and `deflate-raw`; a page that named one did not build. `Response` takes a `Blob`, and a `Blob`'s `stream()` pipes through a page's other streams.
 - iOS apps can reach servers on the local network: they were refused without a prompt.
 - `porth build --url <address>` sets the page's address at build time, for an app opened from its icon, where no `PORTH_URL` can be given.
 

@@ -120,6 +120,20 @@ long porth_tcp_recv(int handle, uint8_t *buffer, size_t capacity);
 void porth_tcp_close(int handle);
 
 /**
+ * gzip, zlib and raw deflate a chunk at a time (platform/porth_flate.zig). porth_flate_open returns a handle, -1
+ * without memory; format is 0 for raw deflate, 1 for zlib, 2 for gzip.
+ */
+int porth_flate_open(int format, int inflating);
+/** Bytes used, fewer than given when output waits to be taken first or the compressed data has ended; -1 when invalid. */
+long porth_flate_write(int handle, const uint8_t *bytes, size_t size);
+/** The end of the input: 0, or -1 when the compressed data isn't whole. */
+int porth_flate_finish(int handle);
+/** Bytes of output that wait; porth_flate_take moves them all. */
+size_t porth_flate_waiting(int handle);
+void porth_flate_take(int handle, uint8_t *to);
+void porth_flate_close(int handle);
+
+/**
  * WebTransport sessions (platform/porth_wt.zig), one QUIC connection each. porth_wt_connect returns a handle, or -1
  * when the host cannot be resolved: headers is name, NUL, value, NUL... for the CONNECT request, hashes hash_count
  * SHA-256 certificate fingerprints to accept in place of the trust store, bidi_streams and uni_streams how many

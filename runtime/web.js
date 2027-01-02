@@ -50,13 +50,14 @@ const contentType = url => contentTypes[/\.([a-z0-9]+)(?:[?#]|$)/i.exec(url)?.[1
 class FetchResponse {
   constructor(body, init = {}) {
     // a stream's bytes arrive later: readers wait on _ready
-    this._ready = body instanceof ByteStream ? collectBytes(body).then(bytes => { this._bytes = bytes; }) : null;
+    this._ready = body instanceof ByteStream ? collectBytes(body).then(bytes => { this._bytes = bytes; }) : body instanceof Blob ? body.arrayBuffer().then(bytes => { this._bytes = new Uint8Array(bytes); }) : null;
     this._bytes = body == null || this._ready ? new Uint8Array(0) : typeof body === 'string' ? new TextEncoder().encode(body) :
       body instanceof Uint8Array ? body : new Uint8Array(body.buffer ?? body);
     this.status = init.status ?? 200;
     this.statusText = init.statusText ?? '';
     this.ok = this.status >= 200 && this.status < 300;
     this.headers = new FetchHeaders(init.headers);
+    if (body instanceof Blob && body.type !== '' && !this.headers.has('content-type')) this.headers.set('content-type', body.type);
     this.url = init.url ?? '';
     this.type = 'basic';
     this.redirected = false;
@@ -92,6 +93,17 @@ class FetchResponse {
   blob() { return this.arrayBuffer().then(x => new Blob([ x ], { type: this.headers.get('content-type') ?? '' })); }
   clone() { return new FetchResponse(this._bytes, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url }); }
 }
+
+// porffor's gives a stream of its node runtime, which doesn't go through these
+Blob.prototype.stream = function () {
+  return new ByteStream({
+    type: 'bytes',
+    start: controller => this.arrayBuffer().then(bytes => {
+      if (bytes.byteLength > 0) controller.enqueue(new Uint8Array(bytes));
+      controller.close();
+    }),
+  });
+};
 
 class FetchRequest {
   constructor(input, init = {}) {
